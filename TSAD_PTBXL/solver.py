@@ -3,6 +3,7 @@ import torch.nn as nn
 import numpy as np
 import os
 import time
+import json
 from utils.cost import EvaluationCost
 from utils.utils import *
 from utils.deploy import Detector, save_bundle
@@ -13,6 +14,7 @@ from tsadmetrics.metrics.spm import PointwiseFScore, PointwiseAucRoc, PointwiseA
 from tsadmetrics.metrics.tem.tpdm import PointadjustedFScore, RangebasedFScore
 from tsadmetrics.metrics.tem.tstm import VusRoc, VusPr, AffiliationbasedFScore
 from utils.metric_support import _RANGE_KW, _point_adjust, _pr_f1_from_fbeta
+from utils.eval_report import threshold_free, at_threshold, scaler_mismatch
 
 
 class EarlyStopping:
@@ -54,6 +56,7 @@ class Solver(object):
     # Giá trị mặc định cho các khóa config mới, để Solver vẫn chạy được khi config thiếu chúng.
     DEFAULTS = {
         "mode": "train",
+        "sets": None,
         "val_ratio": 0.2,
         "holdout_val": True,
         "threshold_percentile": 92.5,
@@ -84,7 +87,7 @@ class Solver(object):
         return get_loader_segment(self.data_path, batch_size=self.batch_size, win_size=self.win_size,
                                   step=self.train_step, mode=mode, dataset=self.dataset,
                                   val_ratio=self.val_ratio, holdout_val=self.holdout_val,
-                                  load_test=load_test, sampling_rate=self.sampling_rate)
+                                  load_test=load_test, sampling_rate=self.sampling_rate, sets=self.sets)
 
     def _build_data(self):
         """Chỉ dựng loader mà mode hiện tại thật sự dùng (mỗi loader phải nạp và fit scaler lại)."""
@@ -194,6 +197,9 @@ class Solver(object):
     def bundle_path(self):
         return os.path.join(self.model_save_path, f"{self.dataset}_wsize{self.win_size}_deploy.pt")
 
+    def results_path(self):
+        return os.path.join(self.model_save_path, f"{self.dataset}_wsize{self.win_size}_test_results.json")
+
     def train(self):
         print("======================TRAIN MODE======================")
 
@@ -301,15 +307,37 @@ class Solver(object):
 
         print("======================TEST MODE (OPTIMIZING RATIO)======================")
         ds = self.train_loader.dataset
-        detector = Detector(self.model, ds.scaler.center_, ds.scaler.scale_, self.win_size, self.device)
 
-        # --- Bước 1: Energy trên train set ---
-        train_energy = []
-        with torch.no_grad():
-            for input_data, _ in self.train_loader:
-                x = input_data.float().to(self.device)
-                train_energy.append(self.model.anomaly_score(x).cpu().numpy())
-        train_energy = np.concatenate(train_energy, axis=0).reshape(-1)
+        # Scaler + ngưỡng deploy lấy từ BUNDLE (đúng thứ đã dùng lúc train). Scaler dựng lại từ dữ liệu theo cấu hình
+        # dòng lệnh chỉ được chấp nhận khi khớp bundle; lệch (vd. quên --val_ratio) -> báo lỗi thay vì chấm điểm lệch.
+        center, scale, cal, deploy_thr = ds.scaler.center_, ds.scaler.scale_, None, None
+        if os.path.isfile(self.bundle_path()):
+            bundle = torch.load(self.bundle_path(), map_location="cpu", weights_only=True)
+            msg = scaler_mismatch(bundle["scaler"]["center"].numpy(), bundle["scaler"]["scale"].numpy(),
+                                  ds.scaler.center_, ds.scaler.scale_, bundle.get("data_info", {}),
+                                  dict(val_ratio=self.val_ratio, holdout_val=self.holdout_val,
+                                       sets=list(ds.set_names)))
+            if msg:
+                raise RuntimeError(msg)
+            center, scale = bundle["scaler"]["center"].numpy(), bundle["scaler"]["scale"].numpy()
+            cal = bundle["calibration"]
+            deploy_thr = cal.get("threshold")
+        else:
+            print(f"[WARN] Không thấy bundle {self.bundle_path()}: dùng scaler dựng lại từ dữ liệu "
+                  "và bỏ qua kết quả DEPLOYED")
+        detector = Detector(self.model, center, scale, self.win_size, self.device,
+                            threshold=deploy_thr, calibration=cal)
+
+        # --- Bước 1: Energy trên train set — CÙNG pipeline (Detector.score) và CÙNG seed với test ---
+        # ds.train đã được scale nên dùng detector scaler đơn vị; mỗi tập train chấm riêng, window không băng ranh giới.
+        ident = Detector(self.model, np.zeros(ds.n_features), np.ones(ds.n_features), self.win_size,
+                         self.device, calibration=cal)
+        train_energy, off = [], 0
+        for n in ds.train_lengths:
+            if n >= self.win_size:
+                train_energy.append(ident.score(ds.train[off:off + n]))
+            off += n
+        train_energy = np.concatenate(train_energy, axis=0)
 
         # --- Bước 2: Inference trên TỪNG tập test (không nối, window không băng ranh giới) ---
         energy_sets, label_sets = [], []
@@ -386,52 +414,97 @@ class Solver(object):
         best_no_pa.update(common_metrics)
         best_pa.update(common_metrics)
 
-        self.print_results(best_no_pa, best_pa)
+        # --- DEPLOYED: ngưỡng calibrate trên validation (không dùng nhãn), áp cho toàn bộ test ---
+        deployed = None
+        if deploy_thr is not None:
+            pred_dep = (test_energy > deploy_thr).astype(int)
+            deployed = at_threshold(gt, pred_dep, with_range=True)
+            deployed.update(threshold=float(deploy_thr), percentile=cal.get("percentile"),
+                            flagged_pct=float(pred_dep.mean() * 100))
+
+        self.print_results(best_no_pa, best_pa, deployed)
 
         ratio_thresh = float(np.percentile(combined_energy, 100 - best_no_pa["ratio"]))
-        self.print_per_set(ds.test_sets, energy_sets, ratio_thresh)
+        global_free = {"auc_roc": auc_roc, "auc_pr": auc_pr, "vus_roc": vus_roc_val, "vus_pr": vus_pr_val}
+        per_set = self.print_per_set(ds.test_sets, energy_sets, ratio_thresh,
+                                     deploy_thr=deploy_thr, global_free=global_free)
+        self.save_results(ds.set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed)
 
-    def print_per_set(self, test_sets, energy_sets, ratio_thresh):
+    def save_results(self, set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed=None):
+        """Ghi kết quả test ra JSON (cạnh checkpoint) để run_per_set.py tổng hợp, không phải parse log."""
+        def py(v):
+            if isinstance(v, dict):
+                return {k: py(x) for k, x in v.items()}
+            if isinstance(v, (list, tuple)):
+                return [py(x) for x in v]
+            if isinstance(v, np.generic):
+                return v.item()
+            return v
+
+        out = {"sets": list(set_names), "ratio_threshold": float(ratio_thresh),
+               "best_raw": py(best_no_pa), "best_pa": py(best_pa), "per_set": py(per_set),
+               "deployed": py(deployed)}
+        with open(self.results_path(), "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
+        print(f"Đã ghi kết quả test: {self.results_path()}")
+
+    def print_per_set(self, test_sets, energy_sets, ratio_thresh, deploy_thr=None, global_free=None):
         """
-        Kết quả theo từng tập test, ở 2 ngưỡng:
-          - ratio : ngưỡng tối ưu F1 trên label (chỉ để nghiên cứu, lạc quan)
-          - deploy: ngưỡng calibrate trên validation, KHÔNG dùng label -> sát thực tế production nhất
+        Kết quả theo từng tập test (+ dòng ALL).
+          - AUC-ROC / AUC-PR / VUS-ROC / VUS-PR : chỉ số chính, không phụ thuộc ngưỡng
+          - @ratio  : ngưỡng chọn bằng nhãn test (oracle, cận trên — KHÔNG phải hiệu năng triển khai)
+          - @deploy : ngưỡng calibrate trên validation, không dùng nhãn
+        PA / Affiliation luôn in cạnh F1 không-PA. Trả về list dict để ghi JSON.
         """
-        deploy_thresh = None
-        if os.path.isfile(self.bundle_path()):
-            bundle = torch.load(self.bundle_path(), map_location="cpu", weights_only=True)
-            deploy_thresh = bundle["calibration"].get("threshold")
+        def fmt(v):
+            return f"{v:>9.4f}"
 
-        def prf(gt, pred):
-            p = precision_score(gt, pred, zero_division=0)
-            r = recall_score(gt, pred, zero_division=0)
-            return p, r, (2 * p * r / (p + r) if p + r > 0 else 0.0)
-
-        def auc(fn, gt, e):
-            return float(fn().compute(gt, e)) if 0 < gt.sum() < len(gt) else float("nan")
-
-        header = f"{'set':<6}{'steps':>8}{'anom%':>8}{'AUC-ROC':>9}{'AUC-PR':>8}{'P@ratio':>9}{'R@ratio':>9}{'F1@ratio':>9}"
-        if deploy_thresh is not None:
+        header = (f"{'set':<6}{'steps':>8}{'anom%':>8}{'AUC-ROC':>9}{'AUC-PR':>8}{'VUS-ROC':>9}{'VUS-PR':>8}"
+                  f"{'P@ratio':>9}{'R@ratio':>9}{'F1@ratio':>9}")
+        if deploy_thr is not None:
             header += f"{'P@deploy':>10}{'R@deploy':>10}{'F1@deploy':>10}"
-        print("\n---------------- PER-SET RESULTS ----------------")
-        print(header)
+        header2 = f"{'set':<6}{'F1-PA@ratio':>13}{'AffF1@ratio':>13}"
+        if deploy_thr is not None:
+            header2 += f"{'F1-PA@deploy':>14}{'AffF1@deploy':>14}"
 
         rows = list(zip([n for n, _, _ in test_sets], [y for _, _, y in test_sets], energy_sets))
         rows.append(("ALL", np.concatenate([y for _, y, _ in rows]), np.concatenate([e for _, _, e in rows])))
-        for name, y, e in rows:
-            p1, r1, f1 = prf(y, (e > ratio_thresh).astype(int))
-            line = (f"{name:<6}{len(y):>8}{y.mean() * 100:>8.2f}"
-                    f"{auc(PointwiseAucRoc, y, e):>9.4f}{auc(PointwiseAucPr, y, e):>8.4f}"
-                    f"{p1:>9.4f}{r1:>9.4f}{f1:>9.4f}")
-            if deploy_thresh is not None:
-                p2, r2, f2 = prf(y, (e > deploy_thresh).astype(int))
-                line += f"{p2:>10.4f}{r2:>10.4f}{f2:>10.4f}"
-            print(line)
-        if deploy_thresh is not None:
-            print(f"(deploy threshold = {deploy_thresh:.6f}, calibrate trên validation, không dùng label)")
-        print("-------------------------------------------------\n")
 
-    def print_results(self, res_no_pa: dict, res_pa: dict) -> None:
+        records, lines, lines2 = [], [], []
+        for name, y, e in rows:
+            if name == "ALL" and global_free is not None:      # đã tính ở test(): không chấm VUS lại lần nữa
+                free = {k: float(v) for k, v in global_free.items()}
+            else:
+                free = threshold_free(y, e)
+            rec = {"set": name, "steps": int(len(y)), "anom_pct": float(y.mean() * 100), **free}
+
+            m1 = at_threshold(y, (e > ratio_thresh).astype(int))
+            rec.update({f"{k}_ratio": v for k, v in m1.items()})
+            line = (f"{name:<6}{len(y):>8}{y.mean() * 100:>8.2f}{free['auc_roc']:>9.4f}{free['auc_pr']:>8.4f}"
+                    f"{free['vus_roc']:>9.4f}{free['vus_pr']:>8.4f}{fmt(m1['p'])}{fmt(m1['r'])}{fmt(m1['f1'])}")
+            line2 = f"{name:<6}{m1['pa_f1']:>13.4f}{m1['aff_f1']:>13.4f}"
+            if deploy_thr is not None:
+                m2 = at_threshold(y, (e > deploy_thr).astype(int))
+                rec.update({f"{k}_deploy": v for k, v in m2.items()})
+                line += f"{m2['p']:>10.4f}{m2['r']:>10.4f}{m2['f1']:>10.4f}"
+                line2 += f"{m2['pa_f1']:>14.4f}{m2['aff_f1']:>14.4f}"
+            records.append(rec)
+            lines.append(line)
+            lines2.append(line2)
+
+        print("\n---------------- PER-SET RESULTS ----------------")
+        print(header)
+        print("\n".join(lines))
+        print("\n--- PA / Affiliation theo từng tập (đọc cạnh F1 không-PA ở bảng trên) ---")
+        print(header2)
+        print("\n".join(lines2))
+        print("@ratio = ngưỡng chọn bằng nhãn test (oracle, cận trên).")
+        if deploy_thr is not None:
+            print(f"@deploy = ngưỡng calibrate trên validation, không dùng label (threshold = {deploy_thr:.6f}).")
+        print("-------------------------------------------------\n")
+        return records
+
+    def print_results(self, res_no_pa: dict, res_pa: dict, deployed: dict = None) -> None:
         # ---------------- 1. FORMATTING HELPERS ----------------
         def format_large_num(val) -> str:
             """K, M, G cho Params / MACs / FLOPs."""
@@ -498,22 +571,22 @@ class Solver(object):
         single_pass = res_no_pa.get("single_pass_time", 0.0)
 
         # ---------------- 3. PRINT ----------------
-        print("\n====================== BEST RESULTS ======================")
+        print("\n====================== MAIN METRICS (không phụ thuộc ngưỡng) ======================")
+        print(f"AUC-ROC        : {auc_roc:.4f} | AUC-PR: {auc_pr:.4f}")
+        print(f"VUS-ROC        : {vus_roc:.4f} | VUS-PR: {vus_pr:.4f}")
+
+        print("\n====================== BEST RESULTS (ngưỡng chọn bằng nhãn test: oracle, cận trên) ======================")
         print("--- 1. OPTIMIZED BY RAW (NO PA) ---")
         print(f"Best Ratio : {ratio_no_pa:.1f}")
         print(f"Precision  : {prec_no_pa:.4f}")
         print(f"Recall     : {rec_no_pa:.4f}")
         print(f"F1 Score   : {f1_no_pa:.4f}\n")
 
-        print("--- 2. OPTIMIZED BY POINT ADJUSTMENT (PA) ---")
+        print("--- 2. OPTIMIZED BY POINT ADJUSTMENT (PA) --- (đọc cạnh F1 không-PA; PA điều chỉnh dự đoán theo cả đoạn)")
         print(f"Best Ratio : {ratio_pa:.1f}")
         print(f"Precision  : {prec_pa:.4f}")
         print(f"Recall     : {rec_pa:.4f}")
         print(f"F1 Score   : {f1_pa:.4f}")
-
-        print("---------------- GLOBAL METRICS ----------------")
-        print(f"AUC-ROC        : {auc_roc:.4f} | AUC-PR: {auc_pr:.4f}")
-        print(f"VUS-ROC        : {vus_roc:.4f} | VUS-PR: {vus_pr:.4f}")
 
         print("------- RANGE-BASED / AFFILIATION (at best raw ratio) -------")
         print(f"Range-P        : {range_p:.4f}")
@@ -522,6 +595,25 @@ class Solver(object):
         print(f"Aff-P          : {aff_p:.4f}")
         print(f"Aff-R          : {aff_r:.4f}")
         print(f"Aff-F1         : {aff_f1:.4f}")
+
+        print("\n====================== DEPLOYED RESULTS (ngưỡng calibrate trên validation, không dùng nhãn) ======================")
+        if deployed is None:
+            print("(không có bundle deploy -> không có kết quả DEPLOYED)")
+        else:
+            d = deployed
+            print(f"Threshold      : {d['threshold']:.6f} (p{d.get('percentile')} của điểm validation) | "
+                  f"flagged: {d['flagged_pct']:.2f}% điểm test")
+            print("--- NO PA ---")
+            print(f"Precision      : {d['p']:.4f}")
+            print(f"Recall         : {d['r']:.4f}")
+            print(f"F1 Score       : {d['f1']:.4f}")
+            print("--- POINT ADJUSTMENT (PA) ---")
+            print(f"Precision      : {d['pa_p']:.4f}")
+            print(f"Recall         : {d['pa_r']:.4f}")
+            print(f"F1 Score       : {d['pa_f1']:.4f}")
+            print("--- RANGE-BASED / AFFILIATION ---")
+            print(f"Range-P / R / F1 : {d['range_p']:.4f} / {d['range_r']:.4f} / {d['range_f1']:.4f}")
+            print(f"Aff-P / R / F1   : {d['aff_p']:.4f} / {d['aff_r']:.4f} / {d['aff_f1']:.4f}")
 
         print("---------------- MODEL SIZE ----------------")
         print(f"Parameters     : {format_large_num(params)} ({format_num(params, ',.0f', 'params')})")

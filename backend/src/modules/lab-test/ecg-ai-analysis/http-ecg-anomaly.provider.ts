@@ -62,38 +62,43 @@ export class HttpEcgAnomalyProvider implements EcgAnomalyProvider {
         form.append('metadata', JSON.stringify(metadata));
         form.append('signal', new Blob([new Uint8Array(input.signal)]), input.fileName);
 
+        // Timer bao trùm CẢ việc đọc body (không chỉ tới khi nhận header): AI gửi header rồi treo thì vẫn bị cắt đúng hạn.
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+        const timeoutError = () => new EcgAiError('AI_TIMEOUT', `Dịch vụ AI không phản hồi trong ${this.config.timeoutMs}ms.`);
 
-        let response: Response;
         try {
-            response = await fetch(`${this.config.baseUrl.replace(/\/+$/, '')}${ENDPOINT_PATH}`, {
-                method: 'POST',
-                body: form,
-                headers: this.config.apiKey ? { Authorization: `Bearer ${this.config.apiKey}` } : undefined,
-                signal: controller.signal,
-            });
-        } catch (err) {
-            if ((err as Error)?.name === 'AbortError') {
-                throw new EcgAiError('AI_TIMEOUT', `Dịch vụ AI không phản hồi trong ${this.config.timeoutMs}ms.`);
+            let response: Response;
+            try {
+                response = await fetch(`${this.config.baseUrl.replace(/\/+$/, '')}${ENDPOINT_PATH}`, {
+                    method: 'POST',
+                    body: form,
+                    headers: this.config.apiKey ? { Authorization: `Bearer ${this.config.apiKey}` } : undefined,
+                    signal: controller.signal,
+                });
+            } catch (err) {
+                if ((err as Error)?.name === 'AbortError' || controller.signal.aborted) throw timeoutError();
+                throw new EcgAiError('AI_UNAVAILABLE', `Không kết nối được dịch vụ AI: ${(err as Error)?.message ?? err}`);
             }
-            throw new EcgAiError('AI_UNAVAILABLE', `Không kết nối được dịch vụ AI: ${(err as Error)?.message ?? err}`);
+
+            if (!response.ok) {
+                const body = (await response.text().catch(() => '')).slice(0, MAX_ERROR_BODY_CHARS);
+                if (controller.signal.aborted) throw timeoutError();
+                throw new EcgAiError(`AI_HTTP_${response.status}`, `Dịch vụ AI trả HTTP ${response.status}: ${body}`);
+            }
+
+            let json: unknown;
+            try {
+                json = await response.json();
+            } catch (err) {
+                // Body bị cắt vì hết hạn timeout -> AI_TIMEOUT; còn lại là nội dung không phải JSON.
+                if (controller.signal.aborted || (err as Error)?.name === 'AbortError') throw timeoutError();
+                throw new EcgAiError('AI_INVALID_RESPONSE', 'Dịch vụ AI trả về nội dung không phải JSON.');
+            }
+            return parseAnalyzeResult(json);
         } finally {
             clearTimeout(timer);
         }
-
-        if (!response.ok) {
-            const body = (await response.text().catch(() => '')).slice(0, MAX_ERROR_BODY_CHARS);
-            throw new EcgAiError(`AI_HTTP_${response.status}`, `Dịch vụ AI trả HTTP ${response.status}: ${body}`);
-        }
-
-        let json: unknown;
-        try {
-            json = await response.json();
-        } catch {
-            throw new EcgAiError('AI_INVALID_RESPONSE', 'Dịch vụ AI trả về nội dung không phải JSON.');
-        }
-        return parseAnalyzeResult(json);
     }
 }
 

@@ -26,14 +26,17 @@ py main.py --mode train --dataset ECG --data_path dataset --win_size 100 \
 
 # ---- Bước 3: TEST trên từng tập ECG riêng (cần dataset/ECG_x/ECG_test.npy và ECG_test_label.npy) ----
 # Bảng PER-SET RESULTS in ra ở cuối.
+# LƯU Ý: --val_ratio/--holdout_val PHẢI giống bước 2 (scaler được dựng lại từ train; lệch sẽ báo lỗi so với bundle).
 # py main.py --mode test --dataset ECG --data_path dataset --win_size 100 \
 #   --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
-#   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false
+#   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
+#   --val_ratio 0.3 --holdout_val true
 
 # Suy luận production + đánh giá (ngưỡng calibrate trên validation, không dùng label):
 # py predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset
 # py predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --input signal.npy
 #
-# Bundle calibrate ở percentile khác -> tạo bundle p92.5 mà không cần train lại:
+# Bundle calibrate ở percentile khác -> tạo bundle p92.5 mà không cần train lại.
+# (Trường hợp DEPLOYED: percentile chỉ được chọn dựa trên validation, không nhìn kết quả test.)
 # py recalibrate.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset --val_frac 0.2 --percentile 92.5 \
 #   --out checkpoints/ECG_wsize100_deploy_p92.5.pt

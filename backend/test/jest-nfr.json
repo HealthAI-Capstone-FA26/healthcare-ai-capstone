@@ -1,0 +1,18 @@
+{
+  "moduleFileExtensions": ["js", "json", "ts"],
+  "rootDir": "..",
+  "modulePaths": ["<rootDir>"],
+  "testRegex": "test/non-functional/.*\\.nfr-spec\\.ts$",
+  "transform": { "^.+\\.(t|j)s$": "ts-jest" },
+  "testEnvironment": "node",
+  "testTimeout": 900000,
+  "maxWorkers": 1,
+  "forceExit": true,
+  "reporters": [
+    "default",
+    [
+      "<rootDir>/test/reporters/log-reporter.js",
+      { "outputDir": "logs", "baseDir": "test" }
+    ]
+  ]
+}
