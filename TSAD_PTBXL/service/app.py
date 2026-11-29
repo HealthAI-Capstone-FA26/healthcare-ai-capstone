@@ -63,14 +63,23 @@ def _auth(authorization):
         raise HTTPException(status_code=401, detail="API key không hợp lệ")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD", "OPTIONS"])
 def health():
     det = _state["detector"]
     if det is None:
-        raise HTTPException(status_code=503, detail={"status": "model_not_loaded", "error": _state["error"], "bundle": BUNDLE_PATH})
-    return {"status": "ok", "model": os.getenv("ECG_AI_MODEL_NAME", "tcn-vae-diff"), "version": os.getenv("ECG_AI_MODEL_VERSION", "1.0.0"),
-            "winSize": det.win_size, "numLeads": det.n_features, "bundleThreshold": det.threshold,
-            "calibration": {k: det.calibration.get(k) for k in ("percentile", "stride")}}
+        raise HTTPException(
+            status_code=503, 
+            detail={"status": "model_not_loaded", "error": _state["error"], "bundle": BUNDLE_PATH}
+        )
+    return {
+        "status": "ok", 
+        "model": os.getenv("ECG_AI_MODEL_NAME", "tcn-vae-diff"), 
+        "version": os.getenv("ECG_AI_MODEL_VERSION", "1.0.0"),
+        "winSize": det.win_size, 
+        "numLeads": det.n_features, 
+        "bundleThreshold": det.threshold,
+        "calibration": {k: det.calibration.get(k) for k in ("percentile", "stride")}
+    }
 
 
 @app.post("/v1/ecg/analyze")
