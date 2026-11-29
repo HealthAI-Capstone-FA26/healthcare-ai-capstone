@@ -30,3 +30,4 @@ TSAD_PTBXL/dataset
 backend/datasets/ecg/
 
 backend/logs/
+TSAD_PTBXL/checkpoints/

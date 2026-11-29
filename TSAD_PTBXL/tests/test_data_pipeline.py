@@ -99,3 +99,27 @@ def test_label_length_mismatch_rejected(ecg_dir):
 def test_wrong_data_path_gives_clear_error(tmp_path):
     with pytest.raises(FileNotFoundError, match="ECG_A"):
         ECGSegLoader(str(tmp_path), 20, 1, "train")
+
+
+def test_sets_option_selects_single_set(ecg_dir):
+    ds = ECGSegLoader(ecg_dir, 20, 1, "train", load_test=True, sets=["C"])
+    assert ds.set_names == ["C"] and len(ds.train_lengths) == 1
+    raw = np.load(os.path.join(ecg_dir, "ECG_C", "ECG_train.npy"))
+    assert ds.train_lengths[0] + len(ds.raw_val_segments[0]) == len(raw)
+    assert [n for n, _, _ in ds.test_sets] == ["C"]
+    assert ds.test_sets[0][1].shape == (70, C)
+
+
+def test_sets_option_accepts_prefix_and_lowercase(ecg_dir):
+    ds = ECGSegLoader(ecg_dir, 20, 1, "train", sets=["ecg_b", "E"], load_test=True)
+    assert ds.set_names == ["B", "E"] and [n for n, _, _ in ds.test_sets] == ["B", "E"]
+
+
+def test_sets_option_rejects_unknown_set(ecg_dir):
+    with pytest.raises(ValueError, match="không hợp lệ"):
+        ECGSegLoader(ecg_dir, 20, 1, "train", sets=["Z"])
+
+
+def test_get_loader_segment_forwards_sets(ecg_dir):
+    dl = get_loader_segment(ecg_dir, 8, win_size=20, step=1, mode="train", dataset="ECG", sets=["A"])
+    assert dl.dataset.set_names == ["A"]

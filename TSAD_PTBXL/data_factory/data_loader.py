@@ -50,7 +50,7 @@ class ECGSegLoader(object):
     """
 
     def __init__(self, data_path, win_size, step, mode="train", val_ratio=0.2, holdout_val=True,
-                 load_test=False):
+                 load_test=False, sets=None):
         if mode not in ("train", "val"):
             raise ValueError(f"mode phải là 'train' hoặc 'val', nhận '{mode}'")
         if not 0.0 < val_ratio < 1.0:
@@ -62,9 +62,16 @@ class ECGSegLoader(object):
         self.holdout_val = holdout_val
         self.scaler = RobustScaler()
 
-        # ---------- Đọc 6 tập, tách train/val cho từng tập ----------
+        # sets=None: dùng cả 6 tập (gộp). sets=["A"]: chỉ train/test trên riêng ECG_A (mỗi tập một model).
+        use_sets = [str(n).upper().replace("ECG_", "") for n in sets] if sets else list(ECG_SETS)
+        bad = [n for n in use_sets if n not in ECG_SETS]
+        if bad:
+            raise ValueError(f"Tập không hợp lệ: {bad}. Hợp lệ: {ECG_SETS}")
+        self.use_sets = use_sets
+
+        # ---------- Đọc các tập, tách train/val cho từng tập ----------
         train_raw, val_raw, self.set_names = [], [], []
-        for name in ECG_SETS:
+        for name in use_sets:
             arr = np.load(_set_file(data_path, name, "ECG_train.npy"))
             if arr.ndim != 2:
                 raise ValueError(f"ECG_{name}: cần shape (T, C), nhận {arr.shape}")
@@ -115,7 +122,7 @@ class ECGSegLoader(object):
         # ---------- TEST: từng tập riêng, không nối ----------
         self.test_sets = []        # [(tên, x_raw (T, C), label (T,))]
         if load_test:
-            for name in ECG_SETS:
+            for name in use_sets:
                 x = np.load(_set_file(data_path, name, "ECG_test.npy"))
                 y = np.load(_set_file(data_path, name, "ECG_test_label.npy")).reshape(-1)
                 if x.ndim != 2 or x.shape[1] != self.n_features:
@@ -149,11 +156,11 @@ class ECGSegLoader(object):
 
 
 def get_loader_segment(data_path, batch_size, win_size=127, step=None, mode='train', dataset='ECG',
-                       val_ratio=0.2, holdout_val=True, load_test=False, sampling_rate=100):
+                       val_ratio=0.2, holdout_val=True, load_test=False, sampling_rate=100, sets=None):
     """step=None: ECG dùng 1 (như cũ), PTBXL dùng win_size//2 (step=1 trên PTB-XL cho hàng triệu window)."""
     if dataset == 'ECG':
         ds = ECGSegLoader(data_path, win_size, step or 1, mode, val_ratio=val_ratio,
-                          holdout_val=holdout_val, load_test=load_test)
+                          holdout_val=holdout_val, load_test=load_test, sets=sets)
     elif dataset == 'PTBXL':      # train thẳng trên PTB-XL (12 kênh, chỉ bản ghi NORM), xem ptbxl_loader.py
         from data_factory.ptbxl_loader import PTBXLSegLoader
         ds = PTBXLSegLoader(data_path, win_size, step or max(1, win_size // 2), mode,

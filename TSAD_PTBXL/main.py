@@ -5,6 +5,7 @@ from torch.backends import cudnn
 from utils.utils import *
 
 from solver import Solver
+from data_factory.data_loader import ECG_SETS
 
 
 
@@ -12,6 +13,14 @@ def str2bool(v):
     if isinstance(v, bool):
         return v
     return v.lower() in ('true', '1', 'yes', 'y')
+
+
+def parse_sets(v):
+    """'A' / 'a' / 'ECG_A' -> 'A'"""
+    name = v.upper().replace('ECG_', '')
+    if name not in ECG_SETS:
+        raise argparse.ArgumentTypeError(f"tập '{v}' không hợp lệ, chọn trong {ECG_SETS}")
+    return name
 
 
 def main(config):
@@ -60,6 +69,9 @@ if __name__ == '__main__':
     parser.add_argument('--input_c', type=int, default=None,
                         help='Số kênh; mặc định tự lấy từ dữ liệu (nếu đặt mà sai sẽ báo lỗi)')
     parser.add_argument('--output_c', type=int, default=None)
+    parser.add_argument('--sets', type=parse_sets, nargs='+', default=None,
+                        help="Chỉ dùng các tập ECG này (vd. --sets A). Mặc định: gộp cả A..F. "
+                             "Train/test từng tập riêng: chạy mỗi lần một tập, xem run_per_set.py")
     parser.add_argument('--val_ratio', type=float, default=0.2,
                         help='Tỉ lệ đuôi của MỖI tập ECG dùng làm validation')
     parser.add_argument('--holdout_val', type=str2bool, default=True,

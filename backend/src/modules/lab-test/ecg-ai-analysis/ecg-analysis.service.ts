@@ -19,6 +19,14 @@ const MAX_EVENTS_PER_ANALYSIS = 500;
 /** Gửi thông báo ecg_anomaly_alert cho bác sĩ khi có bất thường từ mức này trở lên. */
 const NOTIFY_MIN_SEVERITY = 'high';
 const MAX_ERROR_MESSAGE = 500;
+/**
+ * Analysis 'queued'/'running' quá lâu coi là KẸT (backend restart làm mất event in-memory, hoặc DB lỗi đúng lúc ghi trạng thái lỗi).
+ * enqueue() sẽ đóng nó thành 'failed'/AI_STALE thay vì trả 409 mãi mãi. Mặc định 15 phút (timeout AI mặc định chỉ 60s); chỉnh bằng ECG_AI_STALE_MINUTES.
+ */
+const readStaleMs = () => {
+    const minutes = Number(process.env.ECG_AI_STALE_MINUTES);
+    return (Number.isFinite(minutes) && minutes > 0 ? minutes : 15) * 60_000;
+};
 
 const severityRank = (s: string) => ECG_SEVERITIES.indexOf(s as (typeof ECG_SEVERITIES)[number]);
 
@@ -91,10 +99,20 @@ export class EcgAnalysisService {
 
         const inflight = await this.prisma.ecgAiAnalysis.findFirst({
             where: { ecgRecordingId, status: { in: ['queued', 'running'] } },
-            select: { analysisId: true },
+            select: { analysisId: true, status: true, createdAt: true, startedAt: true },
         });
         if (inflight) {
-            throw new ConflictException(`Bản ghi đang có phân tích chưa xong (${inflight.analysisId}).`);
+            const since = inflight.startedAt ?? inflight.createdAt;
+            const isStale = !!since && Date.now() - new Date(since).getTime() > readStaleMs();
+            if (!isStale) {
+                throw new ConflictException(`Bản ghi đang có phân tích chưa xong (${inflight.analysisId}).`);
+            }
+            // Analysis kẹt: đóng lại để không chặn chạy lại. Điều kiện status giữ cho thao tác an toàn khi có worker khác vừa hoàn tất.
+            this.logger.warn(`Analysis ${inflight.analysisId} kẹt ở '${inflight.status}' quá ${readStaleMs() / 60_000} phút — đóng lại (AI_STALE) để chạy phân tích mới.`);
+            await this.prisma.ecgAiAnalysis.updateMany({
+                where: { analysisId: inflight.analysisId, status: { in: ['queued', 'running'] } },
+                data: { status: 'failed', errorCode: 'AI_STALE', errorMessage: 'Phân tích không hoàn tất (tiến trình bị gián đoạn) — đã đóng tự động.', completedAt: new Date() },
+            });
         }
 
         const spec = (model.inputSpec ?? {}) as { windowMs?: number; strideMs?: number };
