@@ -38,6 +38,7 @@ export function client(app: INestApplication, token?: string) {
   return {
     get: (url: string) => withAuth(request(server).get(API_PREFIX + url)),
     post: (url: string, body: object = {}) => withAuth(request(server).post(API_PREFIX + url)).send(body),
+    put: (url: string, body: object = {}) => withAuth(request(server).put(API_PREFIX + url)).send(body),
     patch: (url: string, body: object = {}) => withAuth(request(server).patch(API_PREFIX + url)).send(body),
     /** multipart/form-data: dùng cho upload tệp (ECG, ảnh X-quang). Trả về Test để tự .field()/.attach(). */
     multipart: (url: string) => withAuth(request(server).post(API_PREFIX + url)),
