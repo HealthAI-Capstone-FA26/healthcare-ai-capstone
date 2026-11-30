@@ -261,5 +261,20 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
       await expect(service.verifyOtp(verifyDto)).rejects.toThrow(ConflictException);
       expect(otpStore.delete).not.toHaveBeenCalled();
     });
+
+    it('UTCID12 [A]: guest gửi priority=emergency vẫn bị ép về normal', async () => {
+      otpStore.find.mockResolvedValue(
+        pending({ appointmentData: { ...baseDto, priority: 'emergency' } }),
+      );
+      prisma.appointment.create.mockImplementation(async ({ data }: any) => ({
+        appointmentId: 'apt-guest-1',
+        ...data,
+      }));
+      prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 1 });
+
+      const res = await service.verifyOtp(verifyDto);
+
+      expect(res.priority).toBe('normal');
+    });
   });
 });

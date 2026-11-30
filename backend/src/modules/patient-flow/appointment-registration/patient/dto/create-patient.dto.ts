@@ -3,10 +3,15 @@ import {
   IsDateString,
   IsEmail,
   IsEnum,
+  IsNotEmpty,
   IsOptional,
   IsString,
+  Matches,
   MaxLength,
 } from 'class-validator';
+import { IsNotFutureDate } from '../../../../../common/validators/is-not-future-date.validator';
+
+const VN_PHONE_REGEX = /^(0|\+84)[0-9]{8,10}$/;
 
 export enum PatientGender {
   MALE = 'male',
@@ -20,11 +25,13 @@ export enum PatientGender {
 export class CreatePatientDto {
   @ApiProperty({ example: 'Nguyễn Văn A' })
   @IsString()
+  @IsNotEmpty()
   @MaxLength(255)
   fullName: string;
 
   @ApiProperty({ example: '1990-05-20' })
   @IsDateString()
+  @IsNotFutureDate({ message: 'Ngày sinh không được ở tương lai' })
   dateOfBirth: string;
 
   @ApiProperty({ enum: PatientGender, example: PatientGender.MALE })
@@ -33,6 +40,7 @@ export class CreatePatientDto {
 
   @ApiProperty({ example: '079090001234' })
   @IsString()
+  @IsNotEmpty()
   @MaxLength(20)
   identityNumber: string;
 
@@ -44,6 +52,8 @@ export class CreatePatientDto {
 
   @ApiProperty({ example: '0901234567' })
   @IsString()
+  @IsNotEmpty()
+  @Matches(VN_PHONE_REGEX, { message: 'Số điện thoại không đúng định dạng' })
   @MaxLength(20)
   phoneNumber: string;
 
