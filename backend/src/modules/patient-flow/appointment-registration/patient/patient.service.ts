@@ -236,8 +236,8 @@ export class PatientService {
       const profile = await this.prisma.userProfile.findUnique({
         where: { userId: currentUser.userId }
       })
-      phoneNumber = profile?.phoneNumber ?? undefined
-    } console.log(currentUser.userId, currentUser.permissions);
+      phoneNumber = profile?.phoneNumber ?? undefined;
+    }
 
     if (!query.identityNumber && !query.insuranceNumber && !phoneNumber) {
       throw new BadRequestException(

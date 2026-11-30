@@ -1,7 +1,16 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  HttpException,
+  HttpStatus,
+  Injectable,
+  Logger,
+  NotFoundException,
+  Optional,
+} from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Appointment, Prisma, QueueTicket } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
+import { RedisService } from '../../../../redis/redis.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import {
   compareQueueTickets,
@@ -24,6 +33,9 @@ import { CallQueueTicketDto } from './dto/call-queue-ticket.dto';
 import { ServeQueueTicketDto } from './dto/serve-queue-ticket.dto';
 import { FindQueueTicketsQueryDto } from './dto/find-queue-tickets-query.dto';
 
+const WALK_IN_TICKET_RATE_LIMIT = 30;
+const WALK_IN_TICKET_RATE_WINDOW_SECONDS = 60;
+
 @Injectable()
 export class QueueTicketService {
   private readonly logger = new Logger(QueueTicketService.name);
@@ -34,6 +46,7 @@ export class QueueTicketService {
     private readonly invoiceService: InvoiceService, // lập hoá đơn phí khám trước khi tạo encounter
     private readonly eventEmitter: EventEmitter2, // đẩy realtime tới màn hình hiển thị hàng đợi (QueueTicketGateway)
     private readonly notificationService: NotificationService, // thông báo 'queue_called' đa kênh cho bệnh nhân
+    @Optional() private readonly redis?: RedisService, // rate-limit endpoint public kiosk bốc số
   ) { }
 
   private ticketLabel(ticket: Pick<QueueTicket, 'ticketPrefix' | 'ticketNumber'>): string {
@@ -94,12 +107,34 @@ export class QueueTicketService {
 
   // [MỚI] Bốc số at-hospital (prefix B): bệnh nhân chưa có hồ sơ/appointment gì cả, ticket chỉ giữ chỗ
   // trong hàng đợi (appointmentId = null). Appointment walk_in + patient được tạo ngầm ở done().
-  async issueWalkInTicket(): Promise<QueueTicket> {
+  async issueWalkInTicket(clientIp?: string): Promise<QueueTicket> {
+    await this.enforceWalkInRateLimit(clientIp);
     const ticket = await this.prisma.$transaction((tx) =>
       this.createTicket(tx, QueueTicketPrefix.AT_HOSPITAL, null),
     );
     await this.emitQueueEvent(QUEUE_TICKET_EVENT.ISSUED, ticket);
     return ticket;
+  }
+
+  private async enforceWalkInRateLimit(clientIp?: string): Promise<void> {
+    if (!this.redis || !clientIp) return;
+    try {
+      const client = this.redis.getClient();
+      const key = `queue-ticket:walk-in-rl:${clientIp}`;
+      const count = await client.incr(key);
+      if (count === 1) {
+        await client.expire(key, WALK_IN_TICKET_RATE_WINDOW_SECONDS);
+      }
+      if (count > WALK_IN_TICKET_RATE_LIMIT) {
+        throw new HttpException(
+          'Bạn thao tác bốc số quá nhanh, vui lòng thử lại sau ít phút',
+          HttpStatus.TOO_MANY_REQUESTS,
+        );
+      }
+    } catch (err) {
+      if (err instanceof HttpException) throw err;
+      this.logger.warn(`Bỏ qua rate-limit bốc số do lỗi Redis: ${(err as Error)?.message}`);
+    }
   }
 
   // Phần sinh số + chống race giữ nguyên như cũ, chỉ khác appointmentId có thể null (walk-in).

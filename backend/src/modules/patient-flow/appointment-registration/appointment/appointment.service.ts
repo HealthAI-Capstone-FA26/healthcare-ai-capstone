@@ -26,9 +26,8 @@ import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strate
 import { Action, Resource, Scope } from '../../../../common/constants/permissions.dictionary';
 import { hasPermissionScope } from '../../../../common/utils/permission.util';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
-import { CreateAppointmentDto } from './dto/create-appointment.dto';
+import { AppointmentPriority, CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
-import { UpdateAppointmentStatusDto } from './dto/update-appointment-status.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
 import { SyncPatientDto } from './dto/sync-patient.dto';
@@ -93,6 +92,18 @@ export class AppointmentService {
 
     const appointmentCode = await this.generateAppointmentCode();
 
+    // Chỉ nhân viên có quyền CREATE:ALL mới được đặt mức ưu tiên (urgent/emergency);
+    // bệnh nhân tự đặt online luôn mặc định 'normal' để tránh vượt hàng đợi.
+    const canSetPriority = hasPermissionScope(
+      currentUser.permissions,
+      Resource.APPOINTMENT,
+      Action.CREATE,
+      Scope.ALL,
+    );
+    const resolvedPriority = canSetPriority
+      ? (dto.priority ?? AppointmentPriority.NORMAL)
+      : AppointmentPriority.NORMAL;
+
     const createdAppointment = await this.prisma.$transaction(async (tx) => {
       const appointment = await tx.appointment.create({
         data: {
@@ -106,7 +117,7 @@ export class AppointmentService {
           appointmentDate: slot.slotStartTime,
           appointmentTime: slot.slotStartTime,
           reasonForVisit: dto.reasonForVisit,
-          priority: dto.priority,
+          priority: resolvedPriority,
         },
       });
 
@@ -156,7 +167,7 @@ export class AppointmentService {
     return createdAppointment;
   }
 
-  async findById(appointmentId: string) {
+  async findById(appointmentId: string, currentUser?: RequestUser) {
     const appointment = await this.prisma.appointment.findUnique({
       where: { appointmentId },
       include: {
@@ -173,6 +184,22 @@ export class AppointmentService {
     if (!appointment) {
       throw new NotFoundException('Không tìm thấy lịch hẹn');
     }
+
+    if (currentUser) {
+      const isStaff =
+        hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.ALL) ||
+        hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.GROUP);
+
+      if (!isStaff) {
+        const isOwner =
+          appointment.bookedByUserId === currentUser.userId ||
+          appointment.patient?.userId === currentUser.userId;
+        if (!isOwner) {
+          throw new ForbiddenException('Bạn không có quyền xem lịch hẹn này');
+        }
+      }
+    }
+
     return appointment;
   }
 

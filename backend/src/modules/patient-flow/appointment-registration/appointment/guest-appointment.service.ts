@@ -13,6 +13,7 @@ import { PatientStatus } from '../../../../common/constants/patient-status.const
 import { PatientService } from '../patient/patient.service';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
 import { GuestAppointmentOtpStore } from './guest-appointment-otp.store';
+import { AppointmentPriority } from './dto/create-appointment.dto';
 import { GuestRequestOtpDto, GuestVerifyMethod } from './dto/guest-request-otp.dto';
 import { GuestVerifyOtpDto } from './dto/guest-verify-otp.dto';
 
@@ -148,7 +149,8 @@ export class GuestAppointmentService {
           appointmentDate: slot.slotStartTime,
           appointmentTime: slot.slotStartTime,
           reasonForVisit: appointmentDto.reasonForVisit,
-          priority: appointmentDto.priority,
+          // Guest không được tự chọn mức ưu tiên (tránh tự đặt emergency vượt hàng đợi).
+          priority: AppointmentPriority.NORMAL,
         },
       });
 
