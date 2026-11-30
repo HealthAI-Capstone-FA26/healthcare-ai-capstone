@@ -87,7 +87,7 @@ describe('Workflow 4: post-test consultation, e-prescription & follow-up', () =>
     const existing = await prisma.appointmentSlot.findFirst({
       where: {
         status: 'free',
-        slotStartTime: { gt: new Date() },
+        slotStartTime: { gt: workDate },
         schedule: { doctorId, status: 'active' },
       },
       orderBy: { slotStartTime: 'asc' },
