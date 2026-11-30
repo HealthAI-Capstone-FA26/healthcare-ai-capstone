@@ -384,7 +384,7 @@ model PatientIdentityVerification {
   verificationId     String   @id @default(uuid()) @map("verification_id") @db.Char(36)
   encounterId        String   @map("encounter_id") @db.Char(36)
   verifiedByUserId   String   @map("verified_by_user_id") @db.Char(36)
-  verificationMethod String   @map("verification_method") @db.VarChar(50) // national_id_card | health_insurance_card | patient_card | manual
+  verificationMethod String   @map("verification_method") @db.VarChar(50) // national_id_card | birth_certificate
   verificationStatus String   @map("verification_status") @db.VarChar(20) // verified | failed | pending
   mismatchNotes      String?  @map("mismatch_notes") @db.VarChar(255)
   verifiedAt         DateTime @map("verified_at")
