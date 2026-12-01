@@ -10,6 +10,7 @@ import { PrescriptionService } from './prescription.service';
 import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
 import { FindPrescriptionsQueryDto } from './dtos/find-prescriptions-query.dto';
+import { SignPrescriptionDto } from './dtos/sign-prescription.dto';
 
 @ApiTags('Prescription')
 @ApiBearerAuth()
@@ -38,9 +39,13 @@ export class PrescriptionController {
 
     @Post(':id/sign')
     @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.UPDATE}:${Scope.OWN}`)
-    @ApiOperation({ summary: 'Bác sĩ ký xác nhận đơn thuốc (chuyển trạng thái draft -> signed)' })
-    sign(@Param('id') id: string, @CurrentUser() user: RequestUser) {
-        return this.prescriptionService.sign(id, user);
+    @ApiOperation({ summary: 'Bác sĩ ký xác nhận đơn thuốc (xác thực mật khẩu bác sĩ, chuyển trạng thái draft -> signed)' })
+    sign(
+        @Param('id') id: string,
+        @Body() dto: SignPrescriptionDto,
+        @CurrentUser() user: RequestUser,
+    ) {
+        return this.prescriptionService.sign(id, dto, user);
     }
 
     @Post(':id/cancel')
