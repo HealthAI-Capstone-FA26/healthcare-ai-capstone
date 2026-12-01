@@ -73,7 +73,7 @@ class Model(nn.Module):
         z = mu + torch.randn_like(mu) * (0.5 * logvar).exp()
         return self.decode(z), mu, logvar
 
-    # ---------- Diffusion branch ----------
+    # ---------- [ABLATION] Diffusion branch ----------
     def sinusoidal_t(self, t):                              # (B,) -> (B, z_dim)
         half = self.z_dim // 2
         freqs = torch.exp(-math.log(10000) * torch.arange(half, device=t.device) / half)
@@ -101,6 +101,8 @@ class Model(nn.Module):
             return x_gen.permute(0, 2, 1)
 
         x_den = self.diffusion_branch(x)
+        # [ABLATION] giữ key "denoised" = x_gen để training loop không lỗi
+        # [ABLATION] x_den = x_gen
         loss, parts = self.compute_loss(x, x_gen, x_den, mu, logvar)
         # loss, parts = self.compute_loss(x, x_gen, x_den, mu, logvar, lat)
         return {
@@ -111,20 +113,17 @@ class Model(nn.Module):
         }
     
     def compute_loss(self, x, x_gen, x_den, mu, logvar):
-        ## Main version
-        # ctx = self.freq_gate.prepare(x)                      # Haar + FFT + w, no grad, tính một lần
-        # l_rec, rec_trend, rec_trans = self.freq_gate.loss_from(ctx, x_gen)
-        # l_diff, den_trend, den_trans = self.freq_gate.loss_from(ctx, x_den)
-
         # --- [ABLATION] change by MSE ---
         l_rec = F.mse_loss(x_gen, x)
         l_diff = F.mse_loss(x_den, x)
-        zero = x.new_zeros(())                             # giữ key log để training loop không lỗi
+        zero = x.new_zeros(())                              # giữ key log
+        # [ABLATION] l_diff = zero       
         rec_trend = rec_trans = den_trend = den_trans = zero
 
         l_kl = -0.5 * torch.mean(1 + logvar - mu.pow(2) - logvar.exp())
 
         loss = l_rec + l_diff + self.beta_kl * l_kl
+        # [ABLATION] loss = l_rec + self.beta_kl * l_kl       
         return loss, {"rec": l_rec.detach(), "diff": l_diff.detach(), "kl": l_kl.detach(),
                       "rec_trend": rec_trend, "rec_trans": rec_trans,
                       "den_trend": den_trend, "den_trans": den_trans}
@@ -135,20 +134,14 @@ class Model(nn.Module):
         # assert not self.freq_gate.training, "gọi model.eval() trước khi tính score"
         assert not self.training, "gọi model.eval() trước khi tính score"
         x = x.permute(0, 2, 1)                               # (B, D, L)
-        # ctx = self.freq_gate.prepare(x)                      # eval: không cập nhật thống kê
-
         x_vae, _, _ = self.vae_branch(x)
+
+        # [ABLATION] diffusion scoring
         t_eval = self.diff_steps // 10 if t_eval is None else t_eval
         t = torch.full((x.size(0),), t_eval, device=x.device, dtype=torch.long)
         x_den = torch.stack([self.diffusion_branch(x, t) for _ in range(n_draws)]).mean(0)
 
-        # if use_freq:
-        #     e_rec = self.freq_gate.score_map(ctx, x_vae)
-        #     e_diff = self.freq_gate.score_map(ctx, x_den)
-        # else:                                                # ablation: gain = 1 (MSE thời gian thuần)
-        #     e_rec = (x - x_vae).pow(2).mean(1)
-        #     e_diff = (x - x_den).pow(2).mean(1)
-
         e_rec = (x - x_vae).pow(2).mean(1)
         e_diff = (x - x_den).pow(2).mean(1)
+        # return e_rec
         return alpha * e_rec + (1 - alpha) * e_diff

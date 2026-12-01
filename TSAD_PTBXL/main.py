@@ -77,7 +77,7 @@ if __name__ == '__main__':
     parser.add_argument('--holdout_val', type=str2bool, default=True,
                         help='true: validation tách khỏi train, scaler chỉ fit trên phần train; '
                              'false: hành vi cũ (val nằm trong train)')
-    parser.add_argument('--threshold_percentile', type=float, default=92.5,
+    parser.add_argument('--threshold_percentile', type=float, default=97.5,
                         help='Ngưỡng deploy = percentile này của điểm trên validation (không dùng label)')
 
     parser.add_argument('--sampling_rate', type=int, default=100, choices=[100, 500],

@@ -33,7 +33,7 @@ COMMON = ["--dataset", "ECG", "--win_size", "100",
           "--in_channels", "32", "64", "128", "--out_channels", "128", "64", "32", "--kernel_size", "3", "5", "7",
           "--z_dim", "32", "--dropout", "0.1", "--causal", "true", "--diff_steps", "100", "--beta_kl", "0.01",
           "--detach_gen", "false", "--val_ratio", "0.3", "--holdout_val", "true", "--seed", "42"]
-TRAIN_ONLY = ["--lr", "1e-4", "--batch_size", "256", "--num_epochs", "50", "--patience", "5",
+TRAIN_ONLY = ["--lr", "5e-4", "--batch_size", "256", "--num_epochs", "50", "--patience", "5",
               "--grad_clip", "1.0", "--threshold_percentile", "97.5"]
 
 
