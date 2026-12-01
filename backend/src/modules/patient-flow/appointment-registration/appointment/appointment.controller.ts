@@ -9,7 +9,6 @@ import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strate
 import { AppointmentService } from './appointment.service';
 import { CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
-import { UpdateAppointmentStatusDto } from './dto/update-appointment-status.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
 import { SyncPatientDto } from './dto/sync-patient.dto';
@@ -51,8 +50,8 @@ export class AppointmentController {
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.READ}:${Scope.OWN}`)
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @ApiOperation({ summary: 'Xem chi tiết 1 lịch hẹn' })
-  findOne(@Param('id') id: string) {
-    return this.appointmentService.findById(id);
+  findOne(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.appointmentService.findById(id, user);
   }
 
   // Nhóm transition thuộc quầy lễ tân: appointment:update:all
@@ -65,6 +64,7 @@ export class AppointmentController {
   }
 
   @Patch(':id/check-in')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({
     summary: 'Bệnh nhân đặt lịch online đã có mặt tại bệnh viện — phát số thứ tự (prefix A, ưu tiên hơn at_hospital)',

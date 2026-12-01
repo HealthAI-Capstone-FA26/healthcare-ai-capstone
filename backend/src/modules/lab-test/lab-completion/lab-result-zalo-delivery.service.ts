@@ -176,10 +176,16 @@ export class LabResultZaloDeliveryService {
                         return;
                     }
                     const pdf = await buildBloodTestPdf({ patient, serviceName, resultedAt: result.resultedAt, rows, conclusion: result.overallConclusion });
-                    await this.deliverPdf(chatId, pdf, `blood-test-${patient.encounterCode ?? encounterId}.pdf`, `Kết quả xét nghiệm máu (${serviceName})`);
+                    await this.deliverPdf(
+                        chatId,
+                        pdf,
+                        `blood-test-${patient.encounterCode ?? encounterId}.pdf`,
+                        `Kết quả xét nghiệm máu (${serviceName})`,
+                        { patientId: encounter.patient.patientId, encounterId },
+                    );
                     report.sent.push(`blood_test: ${serviceName} (PDF, ${rows.length} chỉ số)`);
                 } else if (modality === 'ecg') {
-                    report.sent.push(...(await this.sendEcg(chatId, patient, task.ecgRecordings[0], encounterId, report)).map((m) => `ecg: ${m}`));
+                    report.sent.push(...(await this.sendEcg(chatId, patient, task.ecgRecordings[0], encounterId, encounter.patient.patientId, report)).map((m) => `ecg: ${m}`));
                 } else if (modality === 'xray' || modality === 'echo') {
                     const n = await this.sendImages(chatId, serviceName, patient, result.attachments);
                     if (n > 0) report.sent.push(`${modality}: ${serviceName} (${n} ảnh)`);
@@ -206,6 +212,7 @@ export class LabResultZaloDeliveryService {
               }
             | undefined,
         encounterId: string,
+        patientId: string,
         report: LabZaloDeliveryReport,
     ): Promise<string[]> {
         if (!rec?.signalFileUrl) {
@@ -233,7 +240,10 @@ export class LabResultZaloDeliveryService {
             aiOverallResult: analysis?.overallResult ?? null,
             anomalies: analysis?.events ?? [],
         });
-        await this.deliverPdf(chatId, pdf, `ecg-${patient.encounterCode ?? encounterId}.pdf`, 'Biểu đồ điện tâm đồ (ECG)');
+        await this.deliverPdf(chatId, pdf, `ecg-${patient.encounterCode ?? encounterId}.pdf`, 'Biểu đồ điện tâm đồ (ECG)', {
+            patientId,
+            encounterId,
+        });
         return [`Biểu đồ điện tâm đồ (PDF, ${parsed.leads.length} lead)`];
     }
 
@@ -261,7 +271,13 @@ export class LabResultZaloDeliveryService {
      * Zalo Bot không gửi được file -> upload PDF lên S3 rồi gửi LINK có hạn (cùng cơ chế token /zalo-bot/pdf/:token
      * của phiếu khám). Chế độ OA: gửi file trực tiếp. Hạn link chỉnh bằng ZALO_PDF_LINK_TTL_SECONDS (mặc định 1 giờ).
      */
-    private async deliverPdf(chatId: string, buffer: Buffer, filename: string, label: string): Promise<void> {
+    private async deliverPdf(
+        chatId: string,
+        buffer: Buffer,
+        filename: string,
+        label: string,
+        auditMeta?: { patientId?: string; encounterId?: string },
+    ): Promise<void> {
         if (!this.zalo.isBotMode()) {
             await this.zalo.sendFile(chatId, buffer, filename);
             return;
@@ -271,7 +287,11 @@ export class LabResultZaloDeliveryService {
         await minioClient.putObject(BUCKET_NAME, objectName, buffer, buffer.length, { 'Content-Type': 'application/pdf' });
         const ttl = Number(process.env.ZALO_PDF_LINK_TTL_SECONDS ?? 3600);
         const token = randomUUID();
-        await this.redis.setJson(`zalo:pdf:${token}`, { objectName }, ttl);
+        await this.redis.setJson(
+            `zalo:pdf:${token}`,
+            { objectName, patientId: auditMeta?.patientId, encounterId: auditMeta?.encounterId },
+            ttl,
+        );
         const base = (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, '');
         await this.zalo.sendText(chatId, `${label}:\n${base}/api/v1/zalo-bot/pdf/${token}\nLink có hiệu lực khoảng ${Math.round(ttl / 60)} phút.`);
     }

@@ -218,21 +218,37 @@ describe('VitalSignDetectionListener -> VitalAlertGateway (real-time alert)', ()
 
 describe('VitalAlertGateway (rooms per encounter)', () => {
   let gateway: VitalAlertGateway;
+  let jwtService: { verifyAsync: jest.Mock };
+  let auditLog: { record: jest.Mock };
   let emit: jest.Mock;
   let to: jest.Mock;
 
   beforeEach(() => {
-    gateway = new VitalAlertGateway();
+    jwtService = { verifyAsync: jest.fn() };
+    auditLog = { record: jest.fn().mockResolvedValue(undefined) };
+    gateway = new VitalAlertGateway(jwtService as any, auditLog as any);
     emit = jest.fn();
     to = jest.fn().mockReturnValue({ emit });
     gateway.server = { to } as any;
   });
 
-  it('UTCID01 [N]: subscribe joins room encounter:<id>', () => {
-    const client: any = { id: 'c1', join: jest.fn(), leave: jest.fn() };
+  it('UTCID01 [N]: subscribe joins room encounter:<id>', async () => {
+    const client: any = {
+      id: 'c1',
+      data: { userId: 'u-01' },
+      handshake: { address: '127.0.0.1' },
+      join: jest.fn(),
+      leave: jest.fn(),
+    };
 
-    expect(gateway.handleSubscribe(client, { encounterId: 'enc-01' })).toEqual({ status: 'subscribed', encounterId: 'enc-01' });
+    await expect(gateway.handleSubscribe(client, { encounterId: 'enc-01' })).resolves.toEqual({
+      status: 'subscribed',
+      encounterId: 'enc-01',
+    });
     expect(client.join).toHaveBeenCalledWith('encounter:enc-01');
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({ actorUserId: 'u-01', resourceType: 'vital-alerts', encounterId: 'enc-01', outcome: 'success' }),
+    );
   });
 
   it('UTCID02 [N]: unsubscribe leaves the room', () => {
@@ -252,5 +268,19 @@ describe('VitalAlertGateway (rooms per encounter)', () => {
     expect(emit).toHaveBeenCalledWith('vital-alert-update', payload);
   });
 
-  it.todo('UTCID04 [A]: unauthenticated socket cannot subscribe to an encounter room (gateway currently has no auth, cors "*")');
+  it('UTCID04 [A]: unauthenticated socket cannot subscribe to an encounter room', async () => {
+    const client: any = {
+      id: 'c-anon',
+      data: {},
+      handshake: { address: '127.0.0.1' },
+      join: jest.fn(),
+      leave: jest.fn(),
+    };
+
+    await expect(gateway.handleSubscribe(client, { encounterId: 'enc-01' })).resolves.toEqual({ status: 'forbidden' });
+    expect(client.join).not.toHaveBeenCalled();
+    expect(auditLog.record).toHaveBeenCalledWith(
+      expect.objectContaining({ actorRole: 'anonymous', resourceType: 'vital-alerts', encounterId: 'enc-01', outcome: 'denied' }),
+    );
+  });
 });

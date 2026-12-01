@@ -3,13 +3,18 @@ import {
   IsDateString,
   IsEmail,
   IsEnum,
+  IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
+  Matches,
   MaxLength,
 } from 'class-validator';
+import { IsNotFutureDate } from '../../../../../common/validators/is-not-future-date.validator';
 import { PatientGender } from '../../patient/dto/create-patient.dto';
 import { AppointmentPriority } from './create-appointment.dto';
+
+const VN_PHONE_REGEX = /^(0|\+84)[0-9]{8,10}$/;
 
 // Chọn 1 trong 2 kênh nhận OTP để xác thực việc đặt lịch.
 export enum GuestVerifyMethod {
@@ -24,6 +29,8 @@ export enum GuestVerifyMethod {
 export class GuestRequestOtpDto {
   @ApiProperty({ example: '0901234567' })
   @IsString()
+  @IsNotEmpty()
+  @Matches(VN_PHONE_REGEX, { message: 'Số điện thoại không đúng định dạng' })
   @MaxLength(20)
   phoneNumber: string;
 
@@ -36,11 +43,13 @@ export class GuestRequestOtpDto {
 
   @ApiProperty({ example: 'Nguyễn Văn A' })
   @IsString()
+  @IsNotEmpty()
   @MaxLength(255)
   fullName: string;
 
   @ApiProperty({ example: '1990-05-20' })
   @IsDateString()
+  @IsNotFutureDate({ message: 'Ngày sinh không được ở tương lai' })
   dateOfBirth: string;
 
   @ApiProperty({ enum: PatientGender, example: PatientGender.MALE })

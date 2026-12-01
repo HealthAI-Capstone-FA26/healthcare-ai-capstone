@@ -12,10 +12,10 @@ import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_BY_CODE } from './legal/legal-documents
  * bắt buộc có policyId hợp lệ (POST /consents) và hasActivePolicyConsent() tra theo `policyType`,
  * nên bảng này cần seed sẵn, tương tự LabRoom.
  *
- * ── Quy tắc: 1 văn bản pháp lý (manifest) <-> 1 ConsentPolicy <-> 1 file PDF ────────────────
- * Có đúng 4 văn bản trong manifest nên có đúng 4 policy; mỗi policy có `contentUrl` riêng,
- * trỏ tới PDF của văn bản tương ứng. Seed sẽ báo lỗi nếu hai policy dùng chung một văn bản,
- * hoặc nếu có văn bản trong manifest mà không có policy.
+ * ── Quy tắc: văn bản pháp lý (manifest) <-> ConsentPolicy <-> file PDF ──────────────────────
+ * Mỗi policy có `policyCode` và `policyType` duy nhất, trỏ tới `contentUrl` của 1 văn bản luật
+ * trong manifest (nhiều policy có thể cùng căn cứ 1 văn bản luật, vd Luật BVDLCN / NĐ 356 cho AI).
+ * Seed sẽ báo lỗi nếu `legalDoc` không có trong manifest hoặc có văn bản trong manifest chưa có policy nào.
  *
  * ── Phạm vi (đồ án) ─────────────────────────────────────────────────────────────────────────
  * Cơ sở không có phiếu đồng ý do pháp lý soạn, nên `contentUrl` trỏ tới văn bản luật làm căn cứ.
@@ -82,6 +82,24 @@ const POLICIES: PolicySeed[] = [
         version: 'v1.0',
         legalDoc: 'LAW-KCB-2023-CONSOLIDATED',
         effectiveFrom: new Date('2024-01-01'),
+        effectiveTo: null,
+    },
+    {
+        // Nghị định 356/2025/NĐ-CP: đồng ý xử lý dữ liệu sức khỏe nhạy cảm bởi công cụ AI hỗ trợ phân tích lâm sàng.
+        policyCode: 'CONSENT-AI-ANALYSIS-V1',
+        policyType: 'ai_assisted_analysis',
+        version: 'v1.0',
+        legalDoc: 'DECREE-356-2025',
+        effectiveFrom: new Date('2026-01-01'),
+        effectiveTo: null,
+    },
+    {
+        // Luật Bảo vệ dữ liệu cá nhân 91/2025/QH15: đồng ý sử dụng dữ liệu sức khỏe (đã gắn nhãn) cho huấn luyện/cải tiến mô hình AI.
+        policyCode: 'CONSENT-AI-TRAINING-V1',
+        policyType: 'ai_model_training',
+        version: 'v1.0',
+        legalDoc: 'LAW-PDPL-91-2025',
+        effectiveFrom: new Date('2026-01-01'),
         effectiveTo: null,
     },
 ];
@@ -169,7 +187,6 @@ function validatePolicies(): void {
     const types = new Set<string>();
     for (const p of POLICIES) {
         if (!LEGAL_DOCUMENT_BY_CODE.has(p.legalDoc)) throw new Error(`${p.policyCode}: legalDoc không có trong manifest: ${p.legalDoc}`);
-        if (used.has(p.legalDoc)) throw new Error(`${p.policyCode}: văn bản ${p.legalDoc} đã được policy khác dùng (phải 1-1).`);
         if (codes.has(p.policyCode)) throw new Error(`Trùng policyCode: ${p.policyCode}`);
         if (types.has(p.policyType)) throw new Error(`Trùng policyType: ${p.policyType}`);
         used.add(p.legalDoc);

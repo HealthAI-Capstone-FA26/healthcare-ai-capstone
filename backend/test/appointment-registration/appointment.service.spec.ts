@@ -321,4 +321,50 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       await expect(service.rescheduleFollowUp('apt-01', { slotId: 'slot-new' } as any, owner)).rejects.toThrow(BadRequestException);
     });
   });
+
+  // ---------------------------------------------------------------- P0 security fixes
+  describe('P0 security guards (findById ownership & createOnline priority)', () => {
+    it('findById: chặn bệnh nhân xem lịch hẹn của người khác (403 Forbidden)', async () => {
+      prisma.appointment.findUnique.mockResolvedValue({
+        appointmentId: 'apt-other',
+        bookedByUserId: 'user-owner',
+        patient: { userId: 'user-owner' },
+      });
+
+      await expect(
+        service.findById('apt-other', { userId: 'user-stranger', permissions: ['appointment:read:own'] } as any),
+      ).rejects.toThrow(ForbiddenException);
+    });
+
+    it('findById: cho phép chủ lịch hẹn và nhân viên (READ:ALL) xem lịch hẹn', async () => {
+      const appt = {
+        appointmentId: 'apt-01',
+        bookedByUserId: 'user-owner',
+        patient: { userId: 'user-owner' },
+      };
+      prisma.appointment.findUnique.mockResolvedValue(appt);
+
+      await expect(
+        service.findById('apt-01', { userId: 'user-owner', permissions: ['appointment:read:own'] } as any),
+      ).resolves.toEqual(appt);
+
+      await expect(
+        service.findById('apt-01', { userId: 'reception-01', permissions: ['appointment:read:all'] } as any),
+      ).resolves.toEqual(appt);
+    });
+
+    it('createOnline: ép priority về normal nếu bệnh nhân tự gửi emergency', async () => {
+      prisma.patient.findUnique.mockResolvedValue({ patientId: 'pat-01', userId: 'user-01' });
+      prisma.appointmentSlot.findUnique.mockResolvedValue(makeSlot({ capacity: 2, bookedCount: 0 }));
+      prisma.appointment.create.mockImplementation(async ({ data }: any) => ({ appointmentId: 'apt-01', ...data }));
+      prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 1 });
+
+      const res = await service.createOnline(
+        { patientId: 'pat-01', doctorId: 'doc-01', slotId: 'slot-01', priority: 'emergency' } as any,
+        { userId: 'user-01', permissions: ['appointment:create:own'] } as any,
+      );
+
+      expect(res.priority).toBe('normal');
+    });
+  });
 });

@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Ip, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
@@ -30,8 +30,8 @@ export class QueueTicketController {
   @ApiOperation({
     summary: 'Bốc số at-hospital (prefix B): chỉ đưa vào hàng đợi, chưa tạo patient/appointment/encounter',
   })
-  issueAtHospital() {
-    return this.queueTicketService.issueWalkInTicket();
+  issueAtHospital(@Ip() clientIp: string) {
+    return this.queueTicketService.issueWalkInTicket(clientIp);
   }
 
   @Patch(':id/call')
