@@ -1,4 +1,12 @@
-import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import {
+  BadRequestException,
+  ForbiddenException,
+  Inject,
+  Injectable,
+  Logger,
+  NotFoundException,
+  UnauthorizedException,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { randomInt } from 'crypto';
 import { PrismaService } from '../../../../prisma/prisma.service';
@@ -228,10 +236,10 @@ export class PaymentService {
    * - Cập nhật PaymentGatewayTransaction + Payment trong cùng 1 transaction theo khóa chính.
    */
   async handlePayOsWebhook(dto: PayOsWebhookDto) {
-    // 2. Xác thực signature -> sai thì 400, KHÔNG xử lý tiếp.
+    // 2. Xác thực signature -> sai hoặc thiếu cấu hình thì 401, KHÔNG xử lý tiếp.
     const isValidSignature = this.paymentGateway.verifyWebhookSignature(dto.data, dto.signature);
     if (!isValidSignature) {
-      throw new BadRequestException('Chữ ký PayOS không hợp lệ.');
+      throw new UnauthorizedException('Chữ ký PayOS không hợp lệ.');
     }
 
     const orderCode = dto.data?.orderCode;

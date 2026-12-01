@@ -7,11 +7,13 @@ import {
     OnGatewayConnection,
     OnGatewayDisconnect,
 } from '@nestjs/websockets';
-import { Logger } from '@nestjs/common';
+import { Logger, Optional } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { Server, Socket } from 'socket.io';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE, ActorRole } from '../../../common/constants/actor-role.constant';
+import { AuditLogService } from '../../platform/audit-log/audit-log.service';
+import { AUDIT_ACTION, AUDIT_OUTCOME } from '../../platform/audit-log/audit-log.constants';
 import { LabDetectionResult } from './interfaces/lab-result-detector.interface';
 
 export interface LabAlertPushPayload {
@@ -74,6 +76,7 @@ export class LabAlertGateway implements OnGatewayConnection, OnGatewayDisconnect
     constructor(
         private readonly jwtService: JwtService,
         private readonly actorRoleService: ActorRoleService,
+        @Optional() private readonly auditLog?: AuditLogService,
     ) { }
 
     /**
@@ -115,11 +118,33 @@ export class LabAlertGateway implements OnGatewayConnection, OnGatewayDisconnect
 
         const userId: string | undefined = client.data.userId;
         if (requireAuth()) {
-            if (!userId) return { status: 'forbidden' };
+            if (!userId) {
+                await this.auditLog?.record({
+                    actorType: 'system',
+                    actorRole: 'anonymous',
+                    action: AUDIT_ACTION.READ,
+                    resourceType: 'lab-alerts',
+                    resourceId: body.encounterId,
+                    encounterId: body.encounterId,
+                    outcome: AUDIT_OUTCOME.DENIED,
+                    ipAddress: client.handshake.address ?? null,
+                });
+                return { status: 'forbidden' };
+            }
             try {
                 await this.actorRoleService.assertActorRole(userId, SUBSCRIBE_ROLES);
             } catch {
                 this.logger.warn(`User ${userId} không có quyền subscribe encounter ${body.encounterId}`);
+                await this.auditLog?.record({
+                    actorType: 'user',
+                    actorUserId: userId,
+                    action: AUDIT_ACTION.READ,
+                    resourceType: 'lab-alerts',
+                    resourceId: body.encounterId,
+                    encounterId: body.encounterId,
+                    outcome: AUDIT_OUTCOME.DENIED,
+                    ipAddress: client.handshake.address ?? null,
+                });
                 return { status: 'forbidden' };
             }
         }
@@ -127,6 +152,16 @@ export class LabAlertGateway implements OnGatewayConnection, OnGatewayDisconnect
         const room = this.roomName(body.encounterId);
         await client.join(room);
         this.logger.log(`Client ${client.id} subscribed to ${room}`);
+        await this.auditLog?.record({
+            actorType: userId ? 'user' : 'system',
+            actorUserId: userId ?? null,
+            action: AUDIT_ACTION.READ,
+            resourceType: 'lab-alerts',
+            resourceId: body.encounterId,
+            encounterId: body.encounterId,
+            outcome: AUDIT_OUTCOME.SUCCESS,
+            ipAddress: client.handshake.address ?? null,
+        });
         return { status: 'subscribed', encounterId: body.encounterId };
     }
 

@@ -59,6 +59,6 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientMedicalHistoryService,
     TriageQueueService,
   ],
-  exports: [EncounterService, TriageQueueService], // TriageQueueService: module vitals gọi complete() trong transaction ghi sinh hiệu
+  exports: [EncounterService, TriageQueueService, ConsentService], // TriageQueueService: vitals; ConsentService: cổng kiểm tra consent AI ở lab-test
 })
 export class ReceptionIntakeModule { }

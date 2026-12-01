@@ -7,10 +7,11 @@ import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { LabResultZaloDeliveryService } from './lab-result-zalo-delivery.service';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
+import { ActorRolesGuard } from '../../../common/guards/actor-roles.guard';
+import { AllowActorRoles } from '../../../common/decorators/actor-roles.decorator';
 import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
 
-@UseGuards(JwtAuthGuard, PermissionsGuard)
 export class SendLabZaloTestDto {
     @ApiPropertyOptional({
         description: 'chat_id Zalo nhận tài liệu. Bỏ trống = dùng chat_id bệnh nhân đã liên kết với bot (nhắn SĐT cho bot).',
@@ -28,7 +29,8 @@ export class SendLabZaloTestDto {
  */
 @ApiTags('Lab Zalo (TEST)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard, ActorRolesGuard)
+@AllowActorRoles(ACTOR_ROLE.ADMIN, ACTOR_ROLE.LAB_STAFF, ACTOR_ROLE.DOCTOR)
 @Controller('lab-results')
 export class LabZaloTestController {
     constructor(

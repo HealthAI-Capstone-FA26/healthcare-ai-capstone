@@ -1,39 +1,34 @@
-import { Injectable, InternalServerErrorException, Logger } from '@nestjs/common';
-import { createCipheriv, createDecipheriv, randomBytes, scryptSync } from 'crypto';
+import { Injectable, InternalServerErrorException } from '@nestjs/common';
+import { createCipheriv, createDecipheriv, randomBytes } from 'crypto';
 
 /**
  * Mã hoá/giải mã private key (CA và bác sĩ) bằng AES-256-GCM trước khi lưu DB.
  * Khoá chủ (master key) lấy từ PKI_MASTER_KEY — 32 byte dạng hex (64 ký tự) hoặc base64.
  *
- * Production: BẮT BUỘC đặt PKI_MASTER_KEY (nên cấp từ KMS/HSM/secret manager, không commit vào repo).
- * Dev: nếu thiếu sẽ dẫn xuất từ JWT_SECRET kèm cảnh báo — chỉ để chạy thử, KHÔNG dùng cho dữ liệu thật.
+ * BẮT BUỘC đặt PKI_MASTER_KEY ở mọi môi trường (không còn dev fallback dẫn xuất từ JWT_SECRET).
  *
  * Định dạng lưu: "v1.<iv>.<authTag>.<ciphertext>" (base64url).
  */
 @Injectable()
 export class PkiKeyVaultService {
-    private readonly logger = new Logger(PkiKeyVaultService.name);
     private cachedKey?: Buffer;
 
     private masterKey(): Buffer {
         if (this.cachedKey) return this.cachedKey;
 
         const raw = process.env.PKI_MASTER_KEY?.trim();
-        if (raw) {
-            const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
-            if (key.length !== 32) {
-                throw new InternalServerErrorException('PKI_MASTER_KEY phải là 32 byte (64 ký tự hex hoặc base64 của 32 byte).');
-            }
-            this.cachedKey = key;
-            return key;
+        if (!raw) {
+            throw new InternalServerErrorException(
+                'Thiếu PKI_MASTER_KEY — bắt buộc cấu hình khoá chủ 32 byte (64 ký tự hex hoặc base64) ở mọi môi trường.',
+            );
         }
 
-        if (process.env.NODE_ENV === 'production') {
-            throw new InternalServerErrorException('Thiếu PKI_MASTER_KEY — không thể bảo vệ private key trong môi trường production.');
+        const key = /^[0-9a-fA-F]{64}$/.test(raw) ? Buffer.from(raw, 'hex') : Buffer.from(raw, 'base64');
+        if (key.length !== 32) {
+            throw new InternalServerErrorException('PKI_MASTER_KEY phải là 32 byte (64 ký tự hex hoặc base64 của 32 byte).');
         }
-        this.logger.warn('PKI_MASTER_KEY chưa đặt — dùng khoá dẫn xuất từ JWT_SECRET (CHỈ cho dev/test).');
-        this.cachedKey = scryptSync(process.env.JWT_SECRET || 'dev-only-insecure-secret', 'healthai-pki-dev-salt', 32);
-        return this.cachedKey;
+        this.cachedKey = key;
+        return key;
     }
 
     encrypt(plaintext: string): string {

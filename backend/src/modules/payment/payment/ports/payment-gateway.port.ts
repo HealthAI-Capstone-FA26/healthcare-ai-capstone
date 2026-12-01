@@ -98,13 +98,18 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
     if (!signature) {
       return false;
     }
-    const expected = this.sign(data ?? {});
-    const expectedBuf = Buffer.from(expected, 'utf8');
-    const actualBuf = Buffer.from(signature, 'utf8');
-    if (expectedBuf.length !== actualBuf.length) {
+    try {
+      const expected = this.sign(data ?? {});
+      const expectedBuf = Buffer.from(expected, 'utf8');
+      const actualBuf = Buffer.from(signature, 'utf8');
+      if (expectedBuf.length !== actualBuf.length) {
+        return false;
+      }
+      return timingSafeEqual(expectedBuf, actualBuf);
+    } catch (err) {
+      this.logger.error(`Không thể xác thực chữ ký PayOS webhook: ${(err as Error)?.message}`);
       return false;
     }
-    return timingSafeEqual(expectedBuf, actualBuf);
   }
 
   async getPaymentLinkInformation(orderCode: number | string): Promise<any> {
@@ -143,6 +148,10 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
   }
 
   private get checksumKey(): string {
-    return this.configService.get<string>('PAYOS_CHECKSUM_KEY') ?? '';
+    const key = this.configService.get<string>('PAYOS_CHECKSUM_KEY');
+    if (!key) {
+      throw new Error('PAYOS_CHECKSUM_KEY chưa được cấu hình');
+    }
+    return key;
   }
 }

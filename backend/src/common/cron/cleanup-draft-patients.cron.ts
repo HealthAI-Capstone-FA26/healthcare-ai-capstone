@@ -1,8 +1,10 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, Optional } from '@nestjs/common';
 import { Cron, CronExpression } from '@nestjs/schedule';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from 'prisma/prisma.service';
 import { RedisService } from 'src/redis/redis.service';
+import { AuditLogService } from 'src/modules/platform/audit-log/audit-log.service';
+import { AUDIT_ACTION, AUDIT_OUTCOME } from 'src/modules/platform/audit-log/audit-log.constants';
 import { PatientStatus, DRAFT_PATIENT_RETENTION_DAYS } from '../constants/patient-status.constants';
 
 const LOCK_TTL_SECONDS = 5 * 60;
@@ -21,6 +23,7 @@ export class CleanupDraftPatientsCron {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redisService: RedisService,
+    @Optional() private readonly auditLog?: AuditLogService,
   ) {}
 
   // Chạy lúc 01:00 sáng mỗi ngày theo múi giờ Việt Nam
@@ -71,6 +74,20 @@ export class CleanupDraftPatientsCron {
           await tx.patient.delete({ where: { patientId: patient.patientId } });
         });
         deletedCount++;
+        await this.auditLog?.record({
+          actorType: 'system',
+          actorRole: 'cron',
+          action: AUDIT_ACTION.DELETE,
+          resourceType: 'patients',
+          resourceId: patient.patientId,
+          patientId: patient.patientId,
+          outcome: AUDIT_OUTCOME.SUCCESS,
+          changes: {
+            reason: `draft_patient_expired_after_${DRAFT_PATIENT_RETENTION_DAYS}_days`,
+            job: 'cleanup-draft-patients',
+            deletedAppointmentCount: appointments.length,
+          },
+        });
       } catch (err) {
         // Còn dữ liệu khác tham chiếu tới patient (consent, allergy, medical history...) mà
         // RESTRICT FK chặn xoá -> bỏ qua, không làm crash cả job vì 1 patient lỗi.

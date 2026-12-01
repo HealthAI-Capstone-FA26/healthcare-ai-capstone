@@ -1,4 +1,5 @@
 import { NestFactory } from '@nestjs/core';
+import { NestExpressApplication } from '@nestjs/platform-express';
 import { Logger, ValidationPipe } from '@nestjs/common';
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger';
 import { AppModule } from './app.module';
@@ -7,7 +8,9 @@ import { EcgStreamIoAdapter } from './modules/lab-test/ecg-stream/ecg-stream-io.
 
 async function bootstrap() {
   const logger = new Logger('Bootstrap');
-  const app = await NestFactory.create(AppModule);
+  const app = await NestFactory.create<NestExpressApplication>(AppModule);
+  // Chỉ tin 1 hop reverse proxy để Express tính req.ip an toàn, chống giả mạo X-Forwarded-For
+  app.set('trust proxy', 1);
   app.enableCors();
   // Nâng giới hạn message Socket.IO để nhận tệp ECG upload qua '/ecg-stream' (xem EcgStreamIoAdapter).
   app.useWebSocketAdapter(new EcgStreamIoAdapter(app));
@@ -30,6 +33,13 @@ async function bootstrap() {
 
   const document = SwaggerModule.createDocument(app, config);
   SwaggerModule.setup('api/docs', app, document);
+
+  // Fail-fast: kiểm tra các biến môi trường bảo mật bắt buộc trước khi mở port
+  const requiredWebhookEnvs = ['PAYOS_CHECKSUM_KEY', 'ZALO_BOT_WEBHOOK_SECRET'] as const;
+  const missingEnvs = requiredWebhookEnvs.filter((key) => !process.env[key]?.trim());
+  if (missingEnvs.length > 0) {
+    throw new Error(`Thiếu biến môi trường bắt buộc khi khởi động: ${missingEnvs.join(', ')}`);
+  }
 
   const port = Number(process.env.PORT) || 3000;
   await app.listen(port, '0.0.0.0');

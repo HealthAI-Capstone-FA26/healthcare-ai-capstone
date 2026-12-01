@@ -1,0 +1,29 @@
+{
+  "moduleFileExtensions": [
+    "js",
+    "json",
+    "ts"
+  ],
+  "rootDir": "..",
+  "modulePaths": [
+    "<rootDir>"
+  ],
+  "testRegex": "test/non-functional/security/.*\\.sec-spec\\.ts$",
+  "transform": {
+    "^.+\\.(t|j)s$": "ts-jest"
+  },
+  "moduleNameMapper": {
+    "^@nestjs/event-emitter$": "<rootDir>/test/non-functional/security/helpers/stubs/event-emitter.stub.ts"
+  },
+  "testEnvironment": "node",
+  "setupFiles": [
+    "<rootDir>/test/non-functional/security/helpers/env.setup.ts"
+  ],
+  "testTimeout": 180000,
+  "maxWorkers": 1,
+  "forceExit": true,
+  "reporters": [
+    "default",
+    "<rootDir>/tools/security/nfr3-reporter.js"
+  ]
+}

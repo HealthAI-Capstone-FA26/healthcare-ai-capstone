@@ -75,7 +75,10 @@ export class EncounterPdfService {
     }
     const { buffer, filename } = await this.generate(encounterId);
     try {
-      await this.deliverPdf(destination, buffer, filename);
+      await this.deliverPdf(destination, buffer, filename, {
+        patientId: encounter.patientId,
+        encounterId,
+      });
     } catch (err) {
       throw new BadGatewayException(err instanceof Error ? err.message : 'Gửi Zalo thất bại');
     }
@@ -86,7 +89,12 @@ export class EncounterPdfService {
    * Chế độ Zalo Bot không gửi được file -> upload PDF lên S3 rồi gửi LINK tải có hạn ngắn (presigned URL) qua tin văn bản.
    * Chế độ OA: gửi file trực tiếp như cũ. Hạn link chỉnh bằng ZALO_PDF_LINK_TTL_SECONDS (mặc định 3600 = 1 giờ).
    */
-  private async deliverPdf(destination: string, buffer: Buffer, filename: string): Promise<void> {
+  private async deliverPdf(
+    destination: string,
+    buffer: Buffer,
+    filename: string,
+    auditMeta?: { patientId?: string; encounterId?: string },
+  ): Promise<void> {
     if (!this.zaloSender.isBotMode()) {
       await this.zaloSender.sendFile(destination, buffer, filename);
       return;
@@ -96,7 +104,11 @@ export class EncounterPdfService {
     await minioClient.putObject(BUCKET_NAME, objectName, buffer, buffer.length, { 'Content-Type': 'application/pdf' });
     const ttl = Number(process.env.ZALO_PDF_LINK_TTL_SECONDS ?? 3600);
     const token = randomUUID();
-    await this.redis.setJson(`zalo:pdf:${token}`, { objectName }, ttl);
+    await this.redis.setJson(
+      `zalo:pdf:${token}`,
+      { objectName, patientId: auditMeta?.patientId, encounterId: auditMeta?.encounterId },
+      ttl,
+    );
     const base = (process.env.PUBLIC_BASE_URL ?? '').replace(/\/$/, '');
     const url = `${base}/api/v1/zalo-bot/pdf/${token}`;
     await this.zaloSender.sendText(
