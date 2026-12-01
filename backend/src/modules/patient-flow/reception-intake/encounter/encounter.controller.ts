@@ -86,11 +86,12 @@ export class EncounterController {
   @UseGuards(JwtAuthGuard)
   @ApiOperation({
     summary:
-      'Điều phối bệnh nhân sau khi đã đo sinh hiệu: tự chọn bác sĩ đang trong ca có ít bệnh nhân chờ nhất và xếp vào hàng đợi',
+      'Điều phối bệnh nhân sau khi đã đo sinh hiệu: ưu tiên bác sĩ được gán sẵn (nếu đang hoạt động), nếu không thì chọn bác sĩ đang trong ca có ít bệnh nhân chờ nhất và xếp vào hàng đợi',
     description:
       'Chỉ NURSE / RECEPTIONIST / ADMIN. Lượt khám phải đang registered hoặc waiting_for_doctor và đã có ít nhất 1 ' +
-      'phiên sinh hiệu và CHƯA có DoctorQueueEntry. Bác sĩ được chọn theo số DoctorQueueEntry (waiting/called/in_progress) ' +
-      'trong ngày ít nhất; hoà thì chọn ngẫu nhiên đều. Không có bác sĩ nào đang trong ca -> 400 và không thay đổi gì.',
+      'phiên sinh hiệu và CHƯA có DoctorQueueEntry. Nếu bệnh nhân đã được gán sẵn bác sĩ và bác sĩ đó đang hoạt động (đang trong ca) ' +
+      'thì xếp vào hàng đợi của bác sĩ đó. Nếu chưa gán, hoặc bác sĩ đã gán không hoạt động, bác sĩ được chọn theo số DoctorQueueEntry ' +
+      '(waiting/called/in_progress) trong ngày ít nhất; hoà thì chọn ngẫu nhiên đều. Không có bác sĩ nào đang trong ca -> 400 và không thay đổi gì.',
   })
   @ApiParam({ name: 'id', format: 'uuid' })
   routeToDoctor(

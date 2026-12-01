@@ -26,6 +26,8 @@ interface DoctorLoad {
   load: number;
 }
 
+type AssignmentStrategy = 'preassigned-doctor' | 'least-loaded-random-tiebreak';
+
 // Chỉ các trạng thái "chưa vào khám" mới được điều phối vào hàng đợi bác sĩ.
 const ROUTABLE_ENCOUNTER_STATUSES: string[] = [
   EncounterStatus.REGISTERED,
@@ -34,8 +36,11 @@ const ROUTABLE_ENCOUNTER_STATUSES: string[] = [
 
 /**
  * Schema v2 chỉ có 1 chuyên khoa (Tim mạch) nên không còn "đổi khoa"; việc còn lại là điều phối bệnh nhân SAU KHI
- * đã có phiên đo sinh hiệu và CHƯA vào hàng đợi bác sĩ: xếp vào hàng đợi (DoctorQueueEntry) của bác sĩ ĐANG TRONG CA
- * có ÍT BỆNH NHÂN CHỜ NHẤT; hoà tải thì chọn ngẫu nhiên đều.
+ * đã có phiên đo sinh hiệu và CHƯA vào hàng đợi bác sĩ. Quy tắc chọn hàng đợi:
+ *  (a) Bệnh nhân ĐÃ ĐƯỢC GÁN SẴN bác sĩ (Encounter.doctorId, hoặc Appointment.doctorId nếu encounter chưa có) và bác sĩ đó
+ *      ĐANG HOẠT ĐỘNG (isActive + đang trong ca trực) tại thời điểm chuyển -> xếp vào hàng đợi của chính bác sĩ đó;
+ *  (b) Bệnh nhân chưa được gán bác sĩ, HOẶC bác sĩ đã gán không hoạt động tại thời điểm chuyển -> xếp vào hàng đợi
+ *      (DoctorQueueEntry) của bác sĩ ĐANG TRONG CA có ÍT BỆNH NHÂN CHỜ NHẤT; hoà tải thì chọn ngẫu nhiên đều.
  *
  * Toàn bộ chạy trong 1 transaction, chống race theo pattern của QueueTicketService/TriageQueueService:
  *  (1) pg_advisory_xact_lock theo encounter -> 2 request cùng 1 lượt khám không chạy song song;
@@ -98,7 +103,7 @@ export class EncounterDoctorRoutingService {
     const encounter = await tx.encounter.findUnique({
       where: { encounterId },
       include: {
-        appointment: { select: { priority: true, bookingChannel: true } },
+        appointment: { select: { priority: true, bookingChannel: true, doctorId: true } },
         doctorQueueEntry: true,
       },
     });
@@ -129,7 +134,10 @@ export class EncounterDoctorRoutingService {
     // (2) Serialize theo ngày: từ đây tới hết transaction, không ai khác đổ vào hàng đợi bác sĩ của ngày này.
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${doctorQueueLockKey(today)}))`;
 
-    const selection = await this.selectDoctor(tx, today, wallNow);
+    // Bác sĩ được gán sẵn: ưu tiên Encounter.doctorId, nếu chưa có thì lấy từ Appointment.
+    const preassignedDoctorId = encounter.doctorId ?? encounter.appointment.doctorId ?? null;
+
+    const selection = await this.selectDoctor(tx, today, wallNow, preassignedDoctorId);
     if (!selection) {
       // Ném TRƯỚC mọi thao tác ghi -> DB giữ nguyên.
       throw new BadRequestException(
@@ -187,7 +195,7 @@ export class EncounterDoctorRoutingService {
     // Chỉ log ID, không log dữ liệu lâm sàng.
     this.logger.log(
       `Encounter ${encounterId}: bác sĩ ${encounter.doctorId ?? 'null'} -> ${doctor.doctorId} ` +
-      `(tải ${selection.chosen.load}, hoà ${selection.tiedCount}/${selection.candidates.length} người), queueOrder ${queueOrder}, bởi user ${currentUserId}`,
+      `(${selection.strategy}, tải ${selection.chosen.load}, hoà ${selection.tiedCount}/${selection.candidates.length} người), queueOrder ${queueOrder}, bởi user ${currentUserId}`,
     );
 
     return {
@@ -203,7 +211,9 @@ export class EncounterDoctorRoutingService {
       queueEntry,
       // Minh bạch để kiểm chứng cân bằng tải: tải từng ứng viên TRƯỚC khi xếp bệnh nhân này.
       assignment: {
-        strategy: 'least-loaded-random-tiebreak',
+        strategy: selection.strategy,
+        preassignedDoctorId,
+        preassignedDoctorAvailable: selection.preassignedAvailable,
         queueLoadBefore: selection.chosen.load,
         tiedCandidates: selection.tiedCount,
         candidates: selection.candidates,
@@ -215,11 +225,15 @@ export class EncounterDoctorRoutingService {
    * Ứng viên = bác sĩ isActive có ca trực status 'active' hôm nay mà thời điểm hiện tại nằm trong
    * [startTime, endTime] — cùng điều kiện với QueueTicketService.assertDoctorOnActiveShift.
    * Tải = số DoctorQueueEntry waiting/called/in_progress của bác sĩ trong ngày.
+   *
+   * Nếu bệnh nhân có bác sĩ gán sẵn (preassignedDoctorId) và bác sĩ đó nằm trong danh sách ứng viên (đang hoạt động)
+   * thì chọn luôn bác sĩ đó, bỏ qua cân bằng tải. Ngược lại fallback về bác sĩ ít bệnh nhân chờ nhất.
    */
   private async selectDoctor(
     tx: Prisma.TransactionClient,
     today: Date,
     wallNow: Date,
+    preassignedDoctorId: string | null,
   ) {
     const schedules = await tx.doctorSchedule.findMany({
       where: {
@@ -260,9 +274,30 @@ export class EncounterDoctorRoutingService {
       load: loadByDoctor.get(doctorId) ?? 0,
     }));
 
+    // Bác sĩ gán sẵn đang hoạt động -> đẩy thẳng vào hàng đợi của bác sĩ đó.
+    const preassigned = preassignedDoctorId
+      ? candidates.find((c) => c.doctorId === preassignedDoctorId)
+      : undefined;
+    if (preassigned) {
+      return {
+        chosen: preassigned,
+        tiedCount: 1,
+        candidates,
+        strategy: 'preassigned-doctor' as AssignmentStrategy,
+        preassignedAvailable: true,
+      };
+    }
+
+    // Chưa gán bác sĩ, hoặc bác sĩ đã gán không hoạt động -> bác sĩ trong ca có hàng chờ ít nhất.
     const picked = pickLeastLoaded(candidates, (n) => this.randomIndex(n));
     if (!picked) return null;
-    return { chosen: picked.chosen, tiedCount: picked.tiedCount, candidates };
+    return {
+      chosen: picked.chosen,
+      tiedCount: picked.tiedCount,
+      candidates,
+      strategy: 'least-loaded-random-tiebreak' as AssignmentStrategy,
+      preassignedAvailable: preassignedDoctorId ? false : null,
+    };
   }
 
   // queueOrder là số thứ tự theo BÁC SĨ/ngày (unique [doctorId, doctorQueueDate, queueOrder]).
