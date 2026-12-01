@@ -59,7 +59,7 @@ class Solver(object):
         "sets": None,
         "val_ratio": 0.2,
         "holdout_val": True,
-        "threshold_percentile": 92.5,
+        "threshold_percentile": 97.5,
         "patience": 5,
         "grad_clip": 0.0,
         "input_c": None,
