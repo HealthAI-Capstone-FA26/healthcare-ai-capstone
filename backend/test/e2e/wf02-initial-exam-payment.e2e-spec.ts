@@ -480,7 +480,7 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
       invoiceId = invoice.invoiceId;
     });
 
-    it('2. [F-08] lễ tân tạo link QR PayOS; webhook chữ ký giả mạo bị từ chối 400 Bad Request', async () => {
+    it('2. [F-08] lễ tân tạo link QR PayOS; webhook chữ ký giả mạo bị từ chối 401 Unauthorized', async () => {
       const link = expectSuccess(
         await receptionistHttp().post('/payments/bank-transfer', { invoiceId }),
         'create PayOS QR link (DS-04)',
@@ -494,7 +494,7 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
         data: { orderCode: 999999, amount: invoiceTotal },
         signature: 'invalid-hmac-signature',
       });
-      expect(badWebhook.status).toBe(400);
+      expect(badWebhook.status).toBe(401);
     });
 
     it('3. thanh toán PayOS thất bại (webhook hợp lệ nhưng code != 00) -> Payment chuyển failed, Invoice vẫn pending, 2 task vẫn bị chặn ở payment_pending', async () => {
