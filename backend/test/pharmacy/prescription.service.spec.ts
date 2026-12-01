@@ -1,4 +1,5 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { PrescriptionService } from '../../src/modules/pharmacy/prescription/prescription.service';
 import { AllergyContraindicationDetector } from '../../src/modules/pharmacy/prescription/prescription-safety/detectors/allergy-contraindication.detector';
 import { DuplicateTherapeuticClassDetector } from '../../src/modules/pharmacy/prescription/prescription-safety/detectors/duplicate-therapeutic-class.detector';
@@ -270,6 +271,39 @@ describe('PrescriptionService - Function 20: create & F-13 Safety Checks', () =>
             status: 'cancelled',
         });
         await expect(service.cancel('rx-01', currentUser)).rejects.toThrow(BadRequestException);
+    });
+
+    it('F-13 [Normal/Abnormal]: sign should verify doctor password via bcrypt before signing', async () => {
+        const passwordHash = await bcrypt.hash('DoctorSecret@123', 4);
+        mockPrisma.user = { findUnique: jest.fn().mockResolvedValue({ passwordHash }) };
+
+        // Sai mật khẩu -> 401 Unauthorized, không ký đơn
+        await expect(
+            service.sign('rx-01', { password: 'WrongPassword' }, currentUser),
+        ).rejects.toThrow(UnauthorizedException);
+        expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+
+        // Đúng mật khẩu -> chuyển draft -> signed
+        mockPrisma.prescription.findUnique.mockResolvedValueOnce({
+            prescriptionId: 'rx-01',
+            doctorId: doctor.doctorId,
+            status: 'draft',
+            _count: { items: 1 },
+        });
+        mockPrisma.prescription.update.mockResolvedValueOnce({
+            prescriptionId: 'rx-01',
+            status: 'signed',
+            signedAt: new Date(),
+        });
+
+        const signed = await service.sign('rx-01', { password: 'DoctorSecret@123' }, currentUser);
+        expect(signed.status).toBe('signed');
+        expect(mockPrisma.prescription.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { prescriptionId: 'rx-01' },
+                data: expect.objectContaining({ status: 'signed', signedAt: expect.any(Date) }),
+            }),
+        );
     });
 
     it('F-13 Safety [Normal]: AllergyContraindicationDetector should flag drug matching patient active allergy', async () => {

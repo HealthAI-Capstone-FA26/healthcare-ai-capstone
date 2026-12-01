@@ -1,5 +1,12 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import {
+    BadRequestException,
+    ForbiddenException,
+    Injectable,
+    NotFoundException,
+    UnauthorizedException,
+} from '@nestjs/common';
 import { Prisma } from '@prisma/client';
+import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { generateUniqueCode } from '../../../common/utils/code-generator.util';
 import { EncounterStatus } from '../../../common/utils/encounter-status.util';
@@ -12,6 +19,7 @@ import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
 import { PrescriptionItemDto } from './dtos/prescription-item.dto';
 import { FindPrescriptionsQueryDto } from './dtos/find-prescriptions-query.dto';
+import { SignPrescriptionDto } from './dtos/sign-prescription.dto';
 
 const PRESCRIPTION_CODE_PREFIX = 'DT'; // "Đơn Thuốc"
 
@@ -189,9 +197,25 @@ export class PrescriptionService {
         return this.findById(prescriptionId);
     }
 
-    // POST /prescriptions/:id/sign — bác sĩ kê đơn ký xác nhận (draft -> signed)
-    async sign(prescriptionId: string, currentUser: RequestUser) {
+    // POST /prescriptions/:id/sign — bác sĩ kê đơn xác thực mật khẩu và ký xác nhận (draft -> signed)
+    async sign(prescriptionId: string, dto: SignPrescriptionDto, currentUser: RequestUser) {
         const doctor = await this.resolveCurrentDoctor(currentUser);
+
+        if (!dto?.password) {
+            throw new UnauthorizedException('Vui lòng nhập mật khẩu để xác nhận ký đơn thuốc');
+        }
+        const userAccount = await this.prisma.user.findUnique({
+            where: { userId: currentUser.userId },
+            select: { passwordHash: true },
+        });
+        if (!userAccount?.passwordHash) {
+            throw new UnauthorizedException('Mật khẩu xác nhận không chính xác');
+        }
+        const isPasswordValid = await bcrypt.compare(dto.password, userAccount.passwordHash);
+        if (!isPasswordValid) {
+            throw new UnauthorizedException('Mật khẩu xác nhận không chính xác');
+        }
+
         const prescription = await this.prisma.prescription.findUnique({
             where: { prescriptionId },
             include: { _count: { select: { items: true } } },
