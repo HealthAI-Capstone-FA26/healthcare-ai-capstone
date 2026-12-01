@@ -101,17 +101,21 @@ export class AuditLogService {
 
     const resourceType = segments[0];
     const isRead = method === 'GET';
+    const status = res.statusCode;
+    const isDeniedStatus = status === 401 || status === 403;
     if (isRead) {
-      if (!AUDITED_READ_RESOURCES.has(resourceType)) return null;
-      if (SKIP_READ_PATH_PREFIXES.some((p) => path.startsWith(p))) return null;
-    } else if (SKIP_WRITE_PREFIXES.some((p) => path.startsWith(p))) {
+      // Mọi GET bị 401/403 đều phải ghi audit kể cả ngoài AUDITED_READ_RESOURCES / trong SKIP_READ_PATH_PREFIXES
+      if (!isDeniedStatus) {
+        if (!AUDITED_READ_RESOURCES.has(resourceType)) return null;
+        if (SKIP_READ_PATH_PREFIXES.some((p) => path.startsWith(p))) return null;
+      }
+    } else if (!isDeniedStatus && SKIP_WRITE_PREFIXES.some((p) => path.startsWith(p))) {
       return null;
     }
 
     const user = (req as Request & { user?: { userId?: string } }).user;
-    const status = res.statusCode;
     const outcome: AuditOutcomeCode =
-      status === 401 || status === 403 ? AUDIT_OUTCOME.DENIED : status >= 400 ? AUDIT_OUTCOME.ERROR : AUDIT_OUTCOME.SUCCESS;
+      isDeniedStatus ? AUDIT_OUTCOME.DENIED : status >= 400 ? AUDIT_OUTCOME.ERROR : AUDIT_OUTCOME.SUCCESS;
 
     // Id: lấy từ đường dẫn (không phụ thuộc req.params vì middleware chạy trước routing).
     const uuids = segments.filter((s) => UUID_RE.test(s));
@@ -166,8 +170,8 @@ export class AuditLogService {
       return status >= 400 ? AUDIT_ACTION.LOGIN_FAILED : AUDIT_ACTION.LOGIN;
     }
     if (/\/sign(\/|$)/.test(path)) return AUDIT_ACTION.SIGN;
-    if (/\/(export|download|pdf)(\/|$)/.test(path)) return AUDIT_ACTION.EXPORT;
-    if (/\/print(\/|$)/.test(path)) return AUDIT_ACTION.PRINT;
+    if (/\/(export(-pdf)?|download|pdf)(\/|$)/.test(path)) return AUDIT_ACTION.EXPORT;
+    if (/\/print(ed)?(\/|$)/.test(path)) return AUDIT_ACTION.PRINT;
     switch (method) {
       case 'GET':
         return AUDIT_ACTION.READ;
@@ -193,8 +197,8 @@ export class AuditLogService {
   }
 
   private clientIp(req: Request): string | null {
-    const fwd = this.header(req, 'x-forwarded-for');
-    return (fwd ? fwd.split(',')[0].trim() : req.ip) || null;
+    // Tin vào req.ip đã được Express xử lý theo cấu hình `trust proxy` ở main.ts, không tự đọc X-Forwarded-For
+    return req.ip ?? null;
   }
 
   private async lookupRole(userId: string): Promise<string | null> {

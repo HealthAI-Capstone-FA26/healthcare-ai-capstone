@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { PaymentService } from '../../src/modules/payment/payment/payment.service';
 import { ACTOR_ROLE } from '../../src/common/constants/actor-role.constant';
 
@@ -268,9 +268,9 @@ describe('PaymentService (F-08 Cash & PayOS Payment)', () => {
       },
     };
 
-    it('ném BadRequestException khi chữ ký PayOS không hợp lệ', async () => {
+    it('ném UnauthorizedException khi chữ ký PayOS không hợp lệ', async () => {
       paymentGateway.verifyWebhookSignature.mockReturnValue(false);
-      await expect(service.handlePayOsWebhook(webhookDto)).rejects.toThrow(BadRequestException);
+      await expect(service.handlePayOsWebhook(webhookDto)).rejects.toThrow(UnauthorizedException);
     });
 
     it('trả { received: true } khi chữ ký hợp lệ nhưng không khớp transaction nào', async () => {

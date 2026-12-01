@@ -163,6 +163,32 @@ export async function orderDiagnostics(
 
   // --- WF-01: tiếp đón -> triage -> sinh hiệu -> điều phối bác sĩ
   const reg = await runRegistrationFlow(ctx);
+
+  // Luồng phân tích ECG AI yêu cầu bệnh nhân có consent 'ai_assisted_analysis' đang active (INFO-CON-01).
+  if (modalities.includes('ecg')) {
+    const aiPolicy = await prisma.consentPolicy.upsert({
+      where: { policyCode: 'CONSENT-AI-ANALYSIS-V1' },
+      update: {},
+      create: {
+        policyCode: 'CONSENT-AI-ANALYSIS-V1',
+        policyType: 'ai_assisted_analysis',
+        version: 'v1.0',
+        contentUrl: 'https://example.test/legal/consent-ai-analysis-v1.pdf',
+        effectiveFrom: new Date('2026-01-01'),
+        effectiveTo: null,
+      },
+    });
+    await prisma.consent.create({
+      data: {
+        patientId: reg.patientId,
+        encounterId: reg.encounterId,
+        policyId: aiPolicy.policyId,
+        signatureType: 'checkbox_click',
+        witnessedByUserId: fixtures.receptionist.userId,
+        status: 'active',
+      },
+    });
+  }
   const nurse = client(app, fixtures.nurse.token);
   expectSuccess(await nurse.post('/triage-queue/dequeue'), 'dequeue triage');
   expectSuccess(await nurse.patch(`/triage-queue/${reg.triageQueueEntryId}/start`), 'start triage');

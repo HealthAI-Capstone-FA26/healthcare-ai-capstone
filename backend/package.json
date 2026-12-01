@@ -22,7 +22,8 @@
     "test:ci": "jest --config jest.ci.config.js --runInBand --ci",
     "test:e2e:wf03": "jest --config test/jest-e2e.json --runInBand --ci test/e2e/wf03-lab-testing",
     "test:e2e:wf04": "jest --config test/jest-e2e.json --runInBand --ci test/e2e/wf04-post-test-consultation",
-    "test:nfr:reliability": "jest --config test/jest-nfr.json --runInBand --ci"
+    "test:nfr:reliability": "jest --config test/jest-nfr.json --runInBand --ci",
+    "test:nfr:security": "jest --config test/jest-nfr-security.json"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"

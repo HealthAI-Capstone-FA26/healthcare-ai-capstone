@@ -4,6 +4,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { installBigIntJsonSerializer } from '../../common/utils/bigint-json.util';
 import { UserModule } from '../identity-access/user/user.module';
+import { ReceptionIntakeModule } from '../patient-flow/reception-intake/reception-intake.module';
 
 import { LabRoomController } from './lab-room-catalog/lab-room.controller';
 import { LabRoomService } from './lab-room-catalog/lab-room.service';
@@ -41,6 +42,7 @@ import { EcgAnalysisService } from './ecg-ai-analysis/ecg-analysis.service';
 import { EcgAnalysisListener } from './ecg-ai-analysis/ecg-analysis.listener';
 import { EcgModelService } from './ecg-ai-analysis/ecg-model.service';
 import { EcgAnomalyEventService } from './ecg-ai-analysis/ecg-anomaly-event.service';
+import { AiTrainingDataService } from './ecg-ai-analysis/ai-training-data.service';
 import { ECG_ANOMALY_PROVIDER } from './ecg-ai-analysis/ecg-anomaly-provider.port';
 import { HttpEcgAnomalyProvider, readEcgAiConfigFromEnv } from './ecg-ai-analysis/http-ecg-anomaly.provider';
 
@@ -93,6 +95,7 @@ installBigIntJsonSerializer();
 @Module({
     imports: [
         UserModule,
+        ReceptionIntakeModule, // ConsentService cho cổng kiểm tra ai_assisted_analysis trước khi phân tích ECG AI
         // Xác thực JWT khi kết nối socket /lab-alerts (cùng JWT_SECRET với AuthModule).
         JwtModule.registerAsync({ inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_SECRET') }) }),
     ],
@@ -133,6 +136,7 @@ installBigIntJsonSerializer();
         EcgAnalysisService,
         EcgAnalysisListener,
         EcgAnomalyEventService,
+        AiTrainingDataService,
         EcgModelService,
         { provide: EMAIL_SENDER_PORT, useClass: DefaultEmailSenderAdapter },
         InAppNotificationStrategy,
@@ -141,6 +145,6 @@ installBigIntJsonSerializer();
         ZaloOaNotificationStrategy,
         NotificationDispatcherService,
     ],
-    exports: [LabTaskService, LabResultService, EcgRecordingService, EcgAnalysisService, LabResultDetectionOrchestrator, LabAlertGateway],
+    exports: [LabTaskService, LabResultService, EcgRecordingService, EcgAnalysisService, AiTrainingDataService, LabResultDetectionOrchestrator, LabAlertGateway],
 })
 export class LabTestModule { }
