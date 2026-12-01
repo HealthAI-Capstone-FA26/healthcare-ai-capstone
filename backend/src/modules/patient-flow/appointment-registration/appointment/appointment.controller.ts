@@ -12,6 +12,7 @@ import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
 import { SyncPatientDto } from './dto/sync-patient.dto';
+import { CreatePatientDto } from '../patient/dto/create-patient.dto';
 
 @ApiTags('Appointment')
 @ApiBearerAuth()
@@ -44,6 +45,16 @@ export class AppointmentController {
   })
   syncPatient(@Body() dto: SyncPatientDto) {
     return this.appointmentService.syncPatient(dto);
+  }
+
+  @Post(':id/create-patient')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Tạo hồ sơ bệnh nhân mới và gắn vào lịch hẹn (khi đối chiếu không trùng hồ sơ gợi ý)',
+  })
+  createPatientForAppointment(@Param('id') id: string, @Body() dto: CreatePatientDto) {
+    return this.appointmentService.createPatientForAppointment(id, dto);
   }
 
   @Get(':id')

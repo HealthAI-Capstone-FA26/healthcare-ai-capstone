@@ -19,7 +19,7 @@ import {
 import { EncounterStatus } from '../../../../common/utils/encounter-status.util';
 import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.constants';
 import { PatientService } from '../patient/patient.service';
-import { PatientGender } from '../patient/dto/create-patient.dto';
+import { CreatePatientDto, PatientGender } from '../patient/dto/create-patient.dto';
 import { QueueTicketService } from '../queue-ticket/queue-ticket.service';
 import { QueueTicketPrefix } from '../../../../common/constants/queue-ticket.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
@@ -224,14 +224,40 @@ export class AppointmentService {
 
     if (
       suggestedPatient.fullName.trim().toLowerCase() !== dto.fullName.trim().toLowerCase() ||
-      suggestedPatient.phoneNumber !== dto.phoneNumber
+      suggestedPatient.phoneNumber !== dto.phoneNumber.trim() ||
+      !suggestedPatient.identityNumber ||
+      suggestedPatient.identityNumber.trim() !== dto.identityNumber.trim()
     ) {
-      throw new BadRequestException('Họ tên hoặc số điện thoại không khớp với hồ sơ bệnh nhân được gợi ý');
+      throw new BadRequestException(
+        'Họ tên, số điện thoại hoặc số CCCD/CMND không khớp với hồ sơ bệnh nhân được gợi ý',
+      );
     }
 
     return this.prisma.appointment.update({
       where: { appointmentId: dto.appointmentId },
       data: { patientId: suggestedPatient.patientId },
+    });
+  }
+
+  // POST /appointments/:id/create-patient — khi đối chiếu không trùng CCCD với suggestedPatient,
+  // lễ tân tạo hồ sơ bệnh nhân mới và gắn trực tiếp vào lịch hẹn đã đặt.
+  async createPatientForAppointment(appointmentId: string, dto: CreatePatientDto) {
+    const appointment = await this.findById(appointmentId);
+    if (appointment.patientId) {
+      throw new BadRequestException('Lịch hẹn này đã có hồ sơ bệnh nhân');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const patient = await this.patientService.createMainPatientRecord(dto, tx);
+      const updatedAppointment = await tx.appointment.update({
+        where: { appointmentId },
+        data: {
+          patientId: patient.patientId,
+          suggestedPatientId: null,
+        },
+        include: { patient: true },
+      });
+      return { appointment: updatedAppointment, patient };
     });
   }
 

@@ -152,6 +152,14 @@ export class PatientService {
     return this.createPatientRecord(dto, null, tx, PatientStatus.DRAFT);
   }
 
+  /** Tạo hồ sơ bệnh nhân chính thức (status='main') trong transaction khi lễ tân tạo mới tại quầy. */
+  async createMainPatientRecord(
+    dto: CreatePatientDto,
+    tx: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    return this.createPatientRecord(dto, null, tx, PatientStatus.MAIN);
+  }
+
   async findById(patientId: string) {
     const patient = await this.prisma.patient.findUnique({ where: { patientId } });
     if (!patient) {

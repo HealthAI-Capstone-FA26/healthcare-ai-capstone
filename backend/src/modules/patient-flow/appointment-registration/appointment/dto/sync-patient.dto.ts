@@ -22,4 +22,10 @@ export class SyncPatientDto {
   @Matches(VN_PHONE_REGEX, { message: 'Số điện thoại không đúng định dạng' })
   @MaxLength(20)
   phoneNumber: string;
+
+  @ApiProperty({ example: '079090001234', description: 'Số CCCD/CMND cần đối chiếu với hồ sơ được gợi ý' })
+  @IsString()
+  @IsNotEmpty({ message: 'Vui lòng nhập số CCCD/CMND để đối chiếu' })
+  @MaxLength(20)
+  identityNumber: string;
 }
