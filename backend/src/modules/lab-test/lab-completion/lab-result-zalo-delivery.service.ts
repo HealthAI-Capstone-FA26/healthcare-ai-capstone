@@ -9,7 +9,7 @@ import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signa
 import { isStreamableFormat, parseEcgSignal } from '../ecg-stream/ecg-signal-reader';
 import { isExternalUrl, presignDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
 import { buildBloodTestPdf, buildEcgPdf, ResultPdfPatient } from './lab-result-pdf.builder';
-g
+
 /** Mỗi dịch vụ hình ảnh (X-quang / siêu âm) gửi tối đa bấy nhiêu ảnh để không spam chat. */
 const MAX_IMAGES_PER_TASK = 3;
 /** Zalo tải ảnh ngay khi nhận lệnh gửi nên URL chỉ cần sống ngắn. */
