@@ -92,19 +92,18 @@ export class AppointmentController {
     return this.appointmentService.markNoShow(id);
   }
 
-  // Nhóm transition thuộc bác sĩ khi khám: appointment:update:own (chỉ trên lịch hẹn của chính mình)
   @Patch(':id/start')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.OWN}`)
-  @ApiOperation({ summary: 'Bác sĩ bắt đầu khám (checked_in -> in_progress)' })
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({ summary: 'Reception bắt đầu lượt khám (checked_in -> in_progress)' })
   start(@Param('id') id: string) {
     return this.appointmentService.start(id);
   }
 
   @Patch(':id/complete')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.OWN}`)
-  @ApiOperation({ summary: 'Bác sĩ hoàn tất khám (in_progress -> completed)' })
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({ summary: 'Reception hoàn tất lượt khám (in_progress -> completed)' })
   complete(@Param('id') id: string) {
     return this.appointmentService.complete(id);
   }

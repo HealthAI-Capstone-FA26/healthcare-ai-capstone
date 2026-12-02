@@ -442,12 +442,12 @@ export class AppointmentService {
     });
   }
 
-  // PATCH /appointments/:id/start — bác sĩ bắt đầu khám (checked_in -> in_progress).
+  // PATCH /appointments/:id/start — reception bắt đầu lượt khám (checked_in -> in_progress).
   async start(appointmentId: string) {
     return this.transitionTo(appointmentId, AppointmentStatus.IN_PROGRESS);
   }
 
-  // PATCH /appointments/:id/complete — bác sĩ hoàn tất khám (in_progress -> completed) và đồng bộ Encounter -> finished.
+  // PATCH /appointments/:id/complete — reception hoàn tất lượt khám (in_progress -> completed) và đồng bộ Encounter -> finished.
   async complete(appointmentId: string) {
     const appointment = await this.findById(appointmentId);
 
