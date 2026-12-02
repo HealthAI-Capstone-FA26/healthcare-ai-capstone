@@ -149,7 +149,12 @@ export class TreatmentConsultationService {
             if (existingFollowUp.slotId) {
               await tx.appointmentSlot.update({
                 where: { slotId: existingFollowUp.slotId },
-                data: { bookedCount: { decrement: 1 }, status: "free" },
+                data: { bookedCount: { decrement: 1 } },
+              });
+              // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
+              await tx.appointmentSlot.updateMany({
+                where: { slotId: existingFollowUp.slotId, status: "full" },
+                data: { status: "free" },
               });
             }
             const reserved = await tx.appointmentSlot.updateMany({

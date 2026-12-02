@@ -72,9 +72,6 @@ model User {
 
   // SE05
 
-  // SE06
-  prescriptionAlertsConfirmed PrescriptionSafetyAlert[] @relation("PrescriptionAlertConfirmedByUser")
-
   // SE07
   notificationsReceived   Notification[]           @relation("NotificationRecipientUser")
   notificationPreferences NotificationPreference[]
@@ -1325,8 +1322,7 @@ model Prescription {
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
   signatureCertificate DoctorCertificate? @relation(fields: [signatureCertificateId], references: [certificateId])
 
-  items        PrescriptionItem[]
-  safetyAlerts PrescriptionSafetyAlert[]
+  items PrescriptionItem[]
 
   @@index([encounterId, status])
   @@index([signatureCertificateId])
@@ -1404,35 +1400,9 @@ model PrescriptionItem {
   prescription Prescription @relation(fields: [prescriptionId], references: [prescriptionId], onDelete: Cascade)
   drug         DrugCatalog  @relation(fields: [drugId], references: [drugId])
 
-  relatedAlertsA PrescriptionSafetyAlert[] @relation("RelatedItemA")
-  relatedAlertsB PrescriptionSafetyAlert[] @relation("RelatedItemB")
-
   @@index([prescriptionId])
   @@index([drugId])
   @@map("prescription_items")
-}
-
-model PrescriptionSafetyAlert {
-  alertId           String    @id @default(uuid()) @map("alert_id") @db.Char(36)
-  prescriptionId    String    @map("prescription_id") @db.Char(36)
-  alertType         String    @map("alert_type") @db.VarChar(30) // duplicate_therapeutic_class | allergy_contraindication
-  relatedItemIdA    String?   @map("related_item_id_a") @db.Char(36)
-  relatedItemIdB    String?   @map("related_item_id_b") @db.Char(36)
-  severity          String    @db.VarChar(20) // mild | moderate | severe | contraindicated
-  description       String    @db.Text
-  status            String    @default("active") @db.VarChar(20) // active => confirmed
-  confirmedByUserId String?   @map("confirmed_by_user_id") @db.Char(36)
-  confirmedAt       DateTime? @map("confirmed_at")
-  overrideReason    String?   @map("override_reason") @db.Text
-  createdAt         DateTime  @default(now()) @map("created_at")
-
-  prescription    Prescription      @relation(fields: [prescriptionId], references: [prescriptionId], onDelete: Cascade)
-  relatedItemA    PrescriptionItem? @relation("RelatedItemA", fields: [relatedItemIdA], references: [prescriptionItemId])
-  relatedItemB    PrescriptionItem? @relation("RelatedItemB", fields: [relatedItemIdB], references: [prescriptionItemId])
-  confirmedByUser User?             @relation("PrescriptionAlertConfirmedByUser", fields: [confirmedByUserId], references: [userId])
-
-  @@index([prescriptionId, status])
-  @@map("prescription_safety_alerts")
 }
 
 // ############################################################################

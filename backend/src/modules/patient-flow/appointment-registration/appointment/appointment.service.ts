@@ -86,6 +86,10 @@ export class AppointmentService {
     if (!slot || slot.schedule.doctorId !== dto.doctorId || slot.status !== 'free') {
       throw new BadRequestException('Slot không tồn tại, không thuộc bác sĩ này, hoặc đã hết chỗ');
     }
+    // Lịch làm việc đã bị huỷ thì không cho đặt (slot có thể vẫn 'free')
+    if (slot.schedule.status === 'cancelled') {
+      throw new BadRequestException('Lịch làm việc của bác sĩ đã bị huỷ, vui lòng chọn khung giờ khác');
+    }
     if (slot.slotStartTime.getTime() <= getHospitalWallClockNow().getTime()) {
       throw new BadRequestException('Khung giờ khám này đã kết thúc hoặc không còn khả dụng để đặt lịch');
     }
@@ -172,11 +176,8 @@ export class AppointmentService {
       where: { appointmentId },
       include: {
         patient: true,
-        doctor: {
-          include: {
-            user: true,
-          },
-        },
+        // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+        doctor: true,
         slot: true,
         queueTicket: true,
       },
@@ -336,11 +337,8 @@ export class AppointmentService {
       where,
       include: {
         patient: true,
-        doctor: {
-          include: {
-            user: true,
-          },
-        },
+        // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+        doctor: true,
         slot: true,
         queueTicket: true,
       },
@@ -557,10 +555,12 @@ export class AppointmentService {
       if (appointment.slotId) {
         await tx.appointmentSlot.update({
           where: { slotId: appointment.slotId },
-          data: {
-            bookedCount: { decrement: 1 },
-            status: 'free',
-          },
+          data: { bookedCount: { decrement: 1 } },
+        });
+        // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
+        await tx.appointmentSlot.updateMany({
+          where: { slotId: appointment.slotId, status: 'full' },
+          data: { status: 'free' },
         });
       }
 
@@ -606,6 +606,10 @@ export class AppointmentService {
       if (!slot || slot.schedule.doctorId !== appointment.doctorId || slot.status !== 'free') {
         throw new BadRequestException('Slot không tồn tại, không thuộc bác sĩ phụ trách, hoặc đã hết chỗ');
       }
+      // Lịch làm việc đã bị huỷ thì không cho đổi sang slot này
+      if (slot.schedule.status === 'cancelled') {
+        throw new BadRequestException('Lịch làm việc của bác sĩ đã bị huỷ, vui lòng chọn khung giờ khác');
+      }
       if (slot.slotStartTime.getTime() <= getHospitalWallClockNow().getTime()) {
         throw new BadRequestException('Khung giờ khám này đã kết thúc hoặc không còn khả dụng để đặt lịch');
       }
@@ -642,7 +646,12 @@ export class AppointmentService {
       if (appointment.slotId) {
         await tx.appointmentSlot.update({
           where: { slotId: appointment.slotId },
-          data: { bookedCount: { decrement: 1 }, status: 'free' },
+          data: { bookedCount: { decrement: 1 } },
+        });
+        // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
+        await tx.appointmentSlot.updateMany({
+          where: { slotId: appointment.slotId, status: 'full' },
+          data: { status: 'free' },
         });
       }
 

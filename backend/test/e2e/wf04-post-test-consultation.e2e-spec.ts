@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { client, createE2EApp, expectSuccess } from './helpers/app';
 import { Fixtures, seedFixtures } from './helpers/fixtures';
@@ -210,9 +211,22 @@ describe('Workflow 4: post-test consultation, e-prescription & follow-up', () =>
       expect(JSON.stringify(res.body)).toContain('đơn thuốc đã ký');
     });
 
-    it('5. [F-13] bác sĩ ký xác nhận đơn thuốc -> status=signed, có signedAt', async () => {
+    it('5. [F-13] bác sĩ ký xác nhận đơn thuốc (xác thực mật khẩu) -> status=signed, có signedAt', async () => {
+      const doctorPassword = 'E2eDoctorSign@123';
+      await prisma.user.update({
+        where: { userId: ordered.doctor.userId },
+        data: { passwordHash: await bcrypt.hash(doctorPassword, 4) },
+      });
+
+      const wrongPass = await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {
+        password: 'WrongPassword@123',
+      });
+      expect(wrongPass.status).toBe(401);
+
       const signed = expectSuccess(
-        await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {}),
+        await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {
+          password: doctorPassword,
+        }),
         'sign prescription',
       );
 

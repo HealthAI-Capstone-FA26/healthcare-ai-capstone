@@ -101,6 +101,13 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       await expect(service.createOnline(dto, user)).rejects.toThrow(BadRequestException);
     });
 
+    it('[A]: slot of a cancelled doctor schedule is rejected, nothing created', async () => {
+      prisma.appointmentSlot.findUnique.mockResolvedValue(makeSlot({ schedule: { doctorId: 'doc-01', status: 'cancelled' } }));
+
+      await expect(service.createOnline(dto, user)).rejects.toThrow(BadRequestException);
+      expect(prisma.appointment.create).not.toHaveBeenCalled();
+    });
+
     it('UTCID07 [A]: race condition - slot filled between check and update -> ConflictException', async () => {
       prisma.appointmentSlot.findUnique.mockResolvedValue(makeSlot());
       prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 0 });
@@ -212,7 +219,12 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       expect(result.status).toBe('cancelled');
       expect(prisma.appointmentSlot.update).toHaveBeenCalledWith({
         where: { slotId: 'slot-01' },
-        data: { bookedCount: { decrement: 1 }, status: 'free' },
+        data: { bookedCount: { decrement: 1 } },
+      });
+      // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
+      expect(prisma.appointmentSlot.updateMany).toHaveBeenCalledWith({
+        where: { slotId: 'slot-01', status: 'full' },
+        data: { status: 'free' },
       });
     });
 
@@ -268,7 +280,11 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
 
       expect(prisma.appointmentSlot.update).toHaveBeenCalledWith({
         where: { slotId: 'slot-old' },
-        data: { bookedCount: { decrement: 1 }, status: 'free' },
+        data: { bookedCount: { decrement: 1 } },
+      });
+      expect(prisma.appointmentSlot.updateMany).toHaveBeenCalledWith({
+        where: { slotId: 'slot-old', status: 'full' },
+        data: { status: 'free' },
       });
       expect(prisma.appointmentSlot.updateMany).toHaveBeenCalledWith({
         where: { slotId: 'slot-new', bookedCount: { lt: 3 } },
@@ -319,6 +335,15 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       prisma.appointmentSlot.findUnique.mockResolvedValue(makeSlot({ slotId: 'slot-new', schedule: { doctorId: 'doc-99' } }));
 
       await expect(service.rescheduleFollowUp('apt-01', { slotId: 'slot-new' } as any, owner)).rejects.toThrow(BadRequestException);
+    });
+
+    it('[A]: new slot of a cancelled doctor schedule is rejected, old slot untouched', async () => {
+      prisma.appointmentSlot.findUnique.mockResolvedValue(
+        makeSlot({ slotId: 'slot-new', schedule: { doctorId: 'doc-01', status: 'cancelled' } }),
+      );
+
+      await expect(service.rescheduleFollowUp('apt-01', { slotId: 'slot-new' } as any, owner)).rejects.toThrow(BadRequestException);
+      expect(prisma.appointmentSlot.update).not.toHaveBeenCalled();
     });
   });
 
