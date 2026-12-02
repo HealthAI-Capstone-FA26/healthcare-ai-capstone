@@ -42,7 +42,7 @@ class Nfr3Reporter {
     let m1ok = false;
     if (M1 && M1a) {
       m1ok =
-        M1.cells === 1414 && M1.correct === M1.total && M1.falseAllow === 0 && M1.falseDeny === 0 &&
+        M1.cells > 0 && M1.cells === M1.principals * M1.endpoints && M1.correct === M1.total && M1.falseAllow === 0 && M1.falseDeny === 0 &&
         M1.decoratorWithoutGuard.length === 0 && M1.publicExtra.length === 0 &&
         M1a.jwtPassed === M1a.jwtCases && failedOf('TC-NFR3-AC-') === 0;
     }

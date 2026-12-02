@@ -190,6 +190,7 @@ describe('NFR-3 / M4 Consent enforcement', () => {
 
   it('TC-NFR3-CON-01 completeRegistration chỉ qua khi đủ cả 2 policy bắt buộc ACTIVE; danh sách thiếu nêu đúng policy (9 tổ hợp + 4 ca biên)', () => {
     expect(MANDATORY_CONSENT_POLICY_TYPES.slice().sort()).toEqual(MANDATORY_ORACLE.slice().sort()); // hằng số của src khớp Commitment
+    rc.detail(`mandatory policies: ${MANDATORY_CONSENT_POLICY_TYPES.join(', ')}; gated cases: ${gate.total} (9 combinations + 4 edge cases); correct: ${gate.correct}; wrong: ${gate.wrong.length}${gate.wrong.length ? ' → ' + JSON.stringify(gate.wrong) : ''}`);
     expect(gate.total).toBe(13);
     expect(gate.wrong).toEqual([]);
     expect(gate.correct).toBe(gate.total);
@@ -210,6 +211,7 @@ describe('NFR-3 / M4 Consent enforcement', () => {
     await expect(svc.revoke(row.consentId, { revokeReason: 'again' } as any)).rejects.toBeInstanceOf(BadRequestException);
     await expect(svc.revoke('missing-id', { revokeReason: 'x' } as any)).rejects.toBeInstanceOf(NotFoundException);
     expect(await svc.hasActivePolicyConsent(PATIENT, 'data_processing')).toBe(false);
+    rc.detail(`revoke: row kept (${before} rows before/after); status=revoked; revokedAt set; evidence fields preserved; 2nd revoke → 400; unknown id → 404; hasActivePolicyConsent after revoke = false`);
     extra.revokeOk = true;
   });
 
@@ -242,6 +244,8 @@ describe('NFR-3 / M4 Consent enforcement', () => {
       expect(saved.witnessedByUserId).toBe('user-RECEPTIONIST');
       expect(saved.ipAddress).not.toBe('6.6.6.6');
       expect(String(saved.ipAddress)).toMatch(/127\.0\.0\.1/);
+      rc.detail(`service path: ip=${row.ipAddress}, device=${row.deviceInfo}, witness=${row.witnessedByUserId}, status=${row.status} (forged body values ignored)`);
+      rc.detail(`HTTP path: status=${res.status}; saved ip=${saved.ipAddress} (forged 6.6.6.6 ignored), device=${saved.deviceInfo}, witness=${saved.witnessedByUserId}`);
       extra.ipOk = true;
     } finally {
       await app.close();
@@ -258,6 +262,7 @@ describe('NFR-3 / M4 Consent enforcement', () => {
         repro: 'chạy seedConsentPolicies trên Prisma giả (TC-NFR3-CON-04)',
       });
     }
+    rc.detail(`seeded policy types: ${types.join(', ')}; mandatory present: ${MANDATORY_ORACLE.every((t) => types.includes(t))}; ai_model_training present: ${types.includes('ai_model_training')}`);
     expect(types).toContain('ai_model_training');
   });
 
@@ -329,7 +334,9 @@ describe('NFR-3 / M4 Consent enforcement', () => {
       );
       const onlyApprovedExportPath = candidates.every((f) => f.replace(/\\/g, '/').endsWith('ai-training-data.service.ts'));
       aiGate = violations.length === 0 && exported.length === 1 && onlyApprovedExportPath ? 'PASS' : 'FAIL';
+      rc.detail(`gate test data: 4 events (consented, consented-pending, revoked, no consent) → exported ${exported.length} (expected 1); violations ${violations.length}; training paths only in ai-training-data.service.ts: ${onlyApprovedExportPath}`);
     }
+    rc.detail(`AI-training gate result: ${aiGate}`);
     expect(aiGate).toBe('PASS');
   });
 
@@ -345,10 +352,12 @@ describe('NFR-3 / M4 Consent enforcement', () => {
   it('TC-NFR3-CON-07 Negative control: hasActivePolicyConsent luôn trả true → CON-01 phải đỏ', async () => {
     const broken = await evaluateGate(policies, (real) => ({ hasActivePolicyConsent: async () => true }) as any, buildCases());
     const caught = broken.wrong.length > 0 && broken.correct < broken.total;
+    rc.detail(`hasActivePolicyConsent always true: wrong ${broken.wrong.length}/${broken.total}, correct ${broken.correct}/${broken.total}; caught=${caught}`);
     rc.selfCheck('TC-NFR3-CON-07', caught);
     expect(caught).toBe(true);
     // đối chứng ngược: luôn trả false → ca "đủ consent" phải đỏ
     const never = await evaluateGate(policies, () => ({ hasActivePolicyConsent: async () => false }) as any, buildCases());
+    rc.detail(`hasActivePolicyConsent always false: wrong ${never.wrong.length}/${never.total} (expected > 0)`);
     expect(never.wrong.length).toBeGreaterThan(0);
     expect(gate.wrong).toEqual([]); // bản thật vẫn xanh trên cùng bộ ca
   });
