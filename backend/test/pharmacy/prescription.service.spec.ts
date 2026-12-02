@@ -287,4 +287,35 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
             }),
         );
     });
+
+    it('F-13 [Normal]: addItem, updateItem, removeItem should manage individual items on draft prescription', async () => {
+        const draftRx = { prescriptionId: 'rx-01', doctorId: doctor.doctorId, status: 'draft' };
+        mockPrisma.prescriptionItem = {
+            create: jest.fn().mockResolvedValue({ prescriptionItemId: 'item-new' }),
+            findUnique: jest.fn().mockResolvedValue({ prescriptionItemId: 'item-new', prescriptionId: 'rx-01' }),
+            update: jest.fn().mockResolvedValue({ prescriptionItemId: 'item-new' }),
+            delete: jest.fn().mockResolvedValue({ prescriptionItemId: 'item-new' }),
+        };
+        mockPrisma.drugCatalog.findMany.mockResolvedValue([activeDrugs[0]]);
+        mockPrisma.prescription.findUnique
+            .mockResolvedValueOnce(draftRx)
+            .mockResolvedValueOnce({ ...draftRx, items: [baseDto.items[0]] })
+            .mockResolvedValueOnce(draftRx)
+            .mockResolvedValueOnce({ ...draftRx, items: [{ ...baseDto.items[0], quantity: 30 }] })
+            .mockResolvedValueOnce(draftRx)
+            .mockResolvedValueOnce({ ...draftRx, items: [] });
+
+        await service.addItem('rx-01', baseDto.items[0] as any, currentUser);
+        expect(mockPrisma.prescriptionItem.create).toHaveBeenCalledTimes(1);
+
+        await service.updateItem('rx-01', 'item-new', { quantity: 30, dosage: '2 viên/lần' }, currentUser);
+        expect(mockPrisma.prescriptionItem.update).toHaveBeenCalledWith(
+            expect.objectContaining({ where: { prescriptionItemId: 'item-new' } }),
+        );
+
+        await service.removeItem('rx-01', 'item-new', currentUser);
+        expect(mockPrisma.prescriptionItem.delete).toHaveBeenCalledWith({
+            where: { prescriptionItemId: 'item-new' },
+        });
+    });
 });

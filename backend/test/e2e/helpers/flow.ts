@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import { PrismaService } from '../../../prisma/prisma.service';
 import { client, expectSuccess } from './app';
 import { Fixtures, newPatientPayload } from './fixtures';
 
@@ -148,6 +149,15 @@ export async function runRegistrationFlow(ctx: FlowContext) {
   );
   await flow.signMandatoryConsents(ctx, encounter.encounterId, encounter.patientId);
   const registered = await flow.completeRegistration(ctx, encounter.encounterId);
+
+  // assignNurse() chọn y tá ít việc nhất trong MỌI y tá active; DB seed có sẵn 1 y tá thật nên entry có thể bị gán
+  // cho y tá đó thay vì y tá fixture. Khi đó dequeue của y tá fixture rơi vào nhánh fallback (lấy entry cũ nhất
+  // toàn hệ thống) và lấy nhầm entry tồn đọng của spec trước -> kết quả test phụ thuộc thứ tự userId ngẫu nhiên.
+  // Gán cố định entry cho y tá fixture để các workflow sau (vitals, wf02..wf05) chạy xác định.
+  await ctx.app.get(PrismaService).triageQueueEntry.update({
+    where: { queueEntryId: registered.triageQueueEntry.queueEntryId },
+    data: { assignedNurseUserId: ctx.fixtures.nurse.userId },
+  });
 
   return {
     ticketId: ticket.ticketId as string,
