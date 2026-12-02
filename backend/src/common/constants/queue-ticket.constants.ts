@@ -33,36 +33,28 @@ export function toDateOnlyUTC(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-// appointment có thể null: ticket walk-in được cấp trước khi có appointment -> coi như priority 'normal'.
-type QueueTicketWithPriority = QueueTicket & { appointment: { priority: string } | null };
+// appointment có thể null: ticket walk-in được cấp trước khi có appointment.
+type QueueTicketWithPriority = QueueTicket & { appointment?: { priority: string } | null };
 
-const priorityOf = (t: QueueTicketWithPriority): string => t.appointment?.priority ?? 'normal';
-
-// Thứ tự hiển thị/gọi số:
-//  1. `emergency` lên đầu TOÀN BỘ hàng đợi department, vượt cả ranh giới online/at_hospital
-//     (đe doạ tính mạng thì công bằng giữa 2 kênh không còn là ưu tiên số 1) — FIFO nội bộ
-//     giữa các ticket emergency với nhau, bất kể prefix.
-//  2. Còn lại: prefix A (online) trước B (at_hospital) trong cùng department.
-//  3. Trong cùng prefix: `urgent` lên đầu nhóm của chính nó (không vượt ranh giới prefix).
-//  4. Cùng priority: FIFO theo ticketNumber.
+// Thứ tự hiển thị/gọi số (thuần FIFO theo mốc phút):
+//  1. Khác phút (`Math.floor(issuedAt / 60_000)`): ai vào trước đứng trước, không phân biệt priority hay prefix.
+//  2. Chung 1 phút: prefix `A` (online) ưu tiên trước `B` (at_hospital).
+//  3. Chung 1 phút và cùng prefix: FIFO theo `issuedAt` chính xác, rồi `ticketNumber`.
 export function compareQueueTickets(a: QueueTicketWithPriority, b: QueueTicketWithPriority): number {
-  const aEmergency = priorityOf(a) === 'emergency';
-  const bEmergency = priorityOf(b) === 'emergency';
-  if (aEmergency !== bEmergency) {
-    return aEmergency ? -1 : 1;
-  }
-  if (aEmergency && bEmergency) {
-    return a.ticketNumber - b.ticketNumber;
+  const timeA = a.issuedAt ? new Date(a.issuedAt).getTime() : 0;
+  const timeB = b.issuedAt ? new Date(b.issuedAt).getTime() : 0;
+  const minuteA = Math.floor(timeA / 60_000);
+  const minuteB = Math.floor(timeB / 60_000);
+  if (minuteA !== minuteB) {
+    return minuteA - minuteB;
   }
 
   if (a.ticketPrefix !== b.ticketPrefix) {
     return a.ticketPrefix < b.ticketPrefix ? -1 : 1;
   }
 
-  const rankA = QUEUE_TICKET_PRIORITY_RANK[priorityOf(a)] ?? QUEUE_TICKET_PRIORITY_RANK.normal;
-  const rankB = QUEUE_TICKET_PRIORITY_RANK[priorityOf(b)] ?? QUEUE_TICKET_PRIORITY_RANK.normal;
-  if (rankA !== rankB) {
-    return rankA - rankB;
+  if (timeA !== timeB) {
+    return timeA - timeB;
   }
 
   return a.ticketNumber - b.ticketNumber;

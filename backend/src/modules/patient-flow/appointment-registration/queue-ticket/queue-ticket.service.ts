@@ -265,19 +265,56 @@ export class QueueTicketService {
   }
 
   // PATCH /queue-tickets/:id/call — chỉ reception staff.
+  // Bắt buộc FIFO: chỉ được gọi số đang đứng ĐẦU hàng đợi WAITING trong ngày (theo compareQueueTickets),
+  // không cho phép dequeue nhảy cóc số ở giữa hàng đợi.
   async call(ticketId: string, dto: CallQueueTicketDto) {
     const ticket = await this.findById(ticketId);
     if (ticket.status !== QueueTicketStatus.WAITING) {
       throw new BadRequestException(`Không thể gọi số đang ở trạng thái '${ticket.status}'`);
     }
 
-    const called = await this.prisma.queueTicket.update({
-      where: { ticketId },
-      data: {
-        status: QueueTicketStatus.CALLED,
-        calledAt: new Date(),
-        counterNumber: dto.counterNumber,
-      },
+    const ticketDateKey = ticket.ticketDate
+      ? new Date(ticket.ticketDate).toISOString().slice(0, 10)
+      : toDateOnlyUTC(getHospitalWallClockNow()).toISOString().slice(0, 10);
+
+    const called = await this.prisma.$transaction(async (tx) => {
+      // Serialize các quầy gọi số đồng thời trong cùng ngày để giữ chặt thứ tự FIFO
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`queue-call:${ticketDateKey}`}))`;
+
+      const waitingTickets = await tx.queueTicket.findMany({
+        where: {
+          ticketDate: ticket.ticketDate,
+          status: QueueTicketStatus.WAITING,
+        },
+        include: {
+          appointment: {
+            select: { priority: true },
+          },
+        },
+      });
+
+      const [head] = waitingTickets.sort(compareQueueTickets);
+      if (head && head.ticketId !== ticketId) {
+        throw new BadRequestException(
+          `Hàng đợi hoạt động theo FIFO: cần gọi số đầu hàng đợi (${this.ticketLabel(head)}) trước, không thể gọi nhảy cóc`,
+        );
+      }
+
+      return tx.queueTicket
+        .update({
+          where: { ticketId, status: QueueTicketStatus.WAITING },
+          data: {
+            status: QueueTicketStatus.CALLED,
+            calledAt: new Date(),
+            counterNumber: dto.counterNumber,
+          },
+        })
+        .catch((error) => {
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+            throw new BadRequestException('Số thứ tự này vừa được gọi bởi quầy khác');
+          }
+          throw error;
+        });
     });
 
     await this.emitQueueEvent(QUEUE_TICKET_EVENT.CALLED, called);

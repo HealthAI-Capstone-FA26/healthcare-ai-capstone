@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
@@ -9,6 +9,8 @@ import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy'
 import { PrescriptionService } from './prescription.service';
 import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
+import { PrescriptionItemDto } from './dtos/prescription-item.dto';
+import { UpdatePrescriptionItemDto } from './dtos/update-prescription-item.dto';
 import { FindPrescriptionsQueryDto } from './dtos/find-prescriptions-query.dto';
 import { SignPrescriptionDto } from './dtos/sign-prescription.dto';
 
@@ -35,6 +37,40 @@ export class PrescriptionController {
         @CurrentUser() user: RequestUser,
     ) {
         return this.prescriptionService.updateItems(id, dto, user);
+    }
+
+    @Post(':id/items')
+    @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.UPDATE}:${Scope.OWN}`)
+    @ApiOperation({ summary: 'Thêm 1 dòng thuốc vào đơn thuốc nháp (draft)' })
+    addItem(
+        @Param('id') id: string,
+        @Body() dto: PrescriptionItemDto,
+        @CurrentUser() user: RequestUser,
+    ) {
+        return this.prescriptionService.addItem(id, dto, user);
+    }
+
+    @Patch(':id/items/:itemId')
+    @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.UPDATE}:${Scope.OWN}`)
+    @ApiOperation({ summary: 'Cập nhật 1 dòng thuốc trong đơn thuốc nháp (draft)' })
+    updateItem(
+        @Param('id') id: string,
+        @Param('itemId') itemId: string,
+        @Body() dto: UpdatePrescriptionItemDto,
+        @CurrentUser() user: RequestUser,
+    ) {
+        return this.prescriptionService.updateItem(id, itemId, dto, user);
+    }
+
+    @Delete(':id/items/:itemId')
+    @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.UPDATE}:${Scope.OWN}`)
+    @ApiOperation({ summary: 'Xoá 1 dòng thuốc khỏi đơn thuốc nháp (draft)' })
+    removeItem(
+        @Param('id') id: string,
+        @Param('itemId') itemId: string,
+        @CurrentUser() user: RequestUser,
+    ) {
+        return this.prescriptionService.removeItem(id, itemId, user);
     }
 
     @Post(':id/sign')
