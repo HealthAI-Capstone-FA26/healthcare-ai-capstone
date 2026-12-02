@@ -189,7 +189,6 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                 prisma as any,
                 { findByUserId: jest.fn().mockResolvedValue(doctor) } as any,
                 { assertActorRole: jest.fn().mockResolvedValue(undefined) } as any,
-                { run: jest.fn() } as any,
             );
 
             const res = await rxService.cancel('rx-01', doctorUser);
@@ -300,7 +299,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
             const diagSvc = new DiagnosisConclusionService(sharedPrisma, actorRole, docSvc, {
                 getByCode: jest.fn().mockResolvedValue({ icd10Code: 'I20.9', icd10Name: 'Angina pectoris, unspecified', isActive: true }),
             } as any);
-            const rxSvc = new PrescriptionService(sharedPrisma, docSvc, actorRole, { run: jest.fn().mockResolvedValue([]) } as any);
+            const rxSvc = new PrescriptionService(sharedPrisma, docSvc, actorRole);
             const consSvc = new TreatmentConsultationService(sharedPrisma, actorRole, docSvc);
             const encSvc = new EncounterService(sharedPrisma, {} as any, {} as any);
 
