@@ -233,13 +233,13 @@ export const collectE2eSpecs = (root: string): string[] => {
 };
 
 /** Chạy jest con (--runInBand, reporter mặc định để không ghi đè logs/) rồi gom kết quả JSON. */
-export const runCoreWorkflowTests = (root: string, files: string[], jestConfig?: string): CoreRun => {
+export const runCoreWorkflowTests = (root: string, files: string[], jestConfig?: string, timeoutOverrideMs?: number): CoreRun => {
     const empty = emptyCoreRun();
     const jestBin = path.join(path.dirname(require.resolve('jest/package.json')), 'bin', 'jest.js');
     const outFile = path.join(os.tmpdir(), `reliability-core-${process.pid}-${Date.now()}.json`);
     // --testTimeout: vài spec (vd TC-OBJ02-07: 6 recording x 1,5s ≈ 9s) chạy tuần tự lâu hơn timeout mặc định 5s của jest -> nâng lên để
     // timeout của khung test không bị tính nhầm là "lỗi nghiêm trọng" của sản phẩm.
-    const timeoutMs = Number(process.env.RELIABILITY_TEST_TIMEOUT_MS) || 60_000;
+    const timeoutMs = timeoutOverrideMs ?? (Number(process.env.RELIABILITY_TEST_TIMEOUT_MS) || 60_000);
     const args = [jestBin, '--runTestsByPath', ...files, '--runInBand', '--ci', '--silent', '--reporters=default', `--testTimeout=${timeoutMs}`, '--json', `--outputFile=${outFile}`];
     if (jestConfig) args.push('--config', jestConfig);
 
@@ -362,7 +362,7 @@ export const formatReport = (r: ReportInput): string => {
         ...(c?.aiExtra.length ? [`  Supplementary resilience scenarios (not in the 10, but any failure is still a critical defect): ${c.aiExtra.filter((s) => s.status === 'passed').length}/${c.aiExtra.length} passed`, ...c.aiExtra.map((s) => `    [${s.status === 'passed' ? 'PASS' : 'FAIL'}] ${s.title} (${s.durationMs} ms)`)] : []),
         '', 'Staging evidence:', ...r.stagingLines.map((s) => `  ${s}`),
         '', 'Commitment traceability (NFR-2):',
-        `  [${tag(byId('TC-REL-01')?.pass ?? null)}] Availability >= 98%/month        -> TC-REL-01 (simulated month) ${byId('TC-REL-08') ? `+ TC-REL-08 (real staging monitor: ${tag(byId('TC-REL-08')!.pass)})` : '+ TC-REL-08 (real staging monitor: NOT PROVIDED)'}`,
+        `  [${byId('TC-REL-01')?.pass === true && byId('TC-REL-08')?.pass !== true ? 'PASS, simulated only: "in staging" NOT evidenced' : tag(byId('TC-REL-01')?.pass ?? null)}] Availability >= 98%/month -> TC-REL-01 (simulated month) ${byId('TC-REL-08') ? `+ TC-REL-08 (real staging monitor: ${tag(byId('TC-REL-08')!.pass)})` : '+ TC-REL-08 (real staging monitor: NOT PROVIDED)'}`,
         `  [${tag(byId('TC-REL-02')?.pass ?? null)}] MTTR < 1 hour (incident log)     -> TC-REL-02`,
         `  [${tag(byId('TC-REL-03')?.pass ?? null)}] Zero open critical defects       -> TC-REL-03 (core-workflow runs, WF-01..05 coverage checked)`,
         `  [${tag(byId('TC-REL-04')?.pass ?? null)}] AI-failure handling              -> TC-REL-04 (TC-OBJ03-01..10)`,

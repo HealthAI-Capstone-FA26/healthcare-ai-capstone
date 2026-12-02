@@ -1,10 +1,10 @@
 import { BadRequestException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { PrescriptionService } from '../../src/modules/pharmacy/prescription/prescription.service';
+import { PRESCRIPTION_INCLUDE, PrescriptionService } from '../../src/modules/pharmacy/prescription/prescription.service';
 import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
 import { ACTOR_ROLE } from '../../src/common/constants/actor-role.constant';
 
-describe('PrescriptionService - Function 20: create & F-13', () => {
+describe('PrescriptionService - Function 20: create / update / sign / cancel', () => {
     let service: PrescriptionService;
     let mockPrisma: any;
     let mockDoctorService: any;
@@ -81,6 +81,9 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
                 update: jest.fn(),
                 findMany: jest.fn(),
             },
+            user: {
+                findUnique: jest.fn(),
+            },
             $transaction: jest.fn((cb: (tx: any) => Promise<unknown>) => cb(mockTx)),
         };
 
@@ -92,11 +95,7 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
             assertActorRole: jest.fn().mockResolvedValue(undefined),
         };
 
-        service = new PrescriptionService(
-            mockPrisma,
-            mockDoctorService,
-            mockActorRoleService,
-        );
+        service = new PrescriptionService(mockPrisma, mockDoctorService, mockActorRoleService);
     });
 
     // TC-F20-01 [Normal]
@@ -127,7 +126,10 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
                 }),
             }),
         );
+        // Không còn Prescription Safety Alert: include không có safetyAlerts và kết quả là đơn vừa tạo trong transaction.
+        expect(mockTx.prescription.create.mock.calls[0][0].include).toBe(PRESCRIPTION_INCLUDE);
         expect(result.status).toBe('draft');
+        expect(result).not.toHaveProperty('safetyAlerts');
     });
 
     // TC-F20-02 [Abnormal]
@@ -206,18 +208,19 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
         expect(result.status).toBe('draft');
     });
 
-    // Additional Feature Tests for F-13 (updateItems, cancel)
-    it('F-13 [Normal]: updateItems should replace items on draft prescription', async () => {
+    // Additional Feature Tests for F-13 (updateItems, sign, cancel)
+    it('F-13 [Normal]: updateItems should replace items on draft prescription and return the updated prescription', async () => {
         const draftRx = { prescriptionId: 'rx-01', doctorId: doctor.doctorId, status: 'draft' };
         const updatedRx = { ...draftRx, items: [baseDto.items[0]] };
 
         mockPrisma.prescription.findUnique.mockResolvedValueOnce(draftRx);
-        mockTx.prescription.update.mockResolvedValueOnce(updatedRx);
+        mockTx.prescription.update.mockResolvedValue(updatedRx);
         mockPrisma.drugCatalog.findMany.mockResolvedValue([activeDrugs[0]]);
 
         const result = await service.updateItems('rx-01', { items: [baseDto.items[0]] } as any, currentUser);
 
         expect(mockTx.prescriptionItem.deleteMany).toHaveBeenCalledWith({ where: { prescriptionId: 'rx-01' } });
+        expect(mockTx.prescription.update.mock.calls[0][0].include).toBe(PRESCRIPTION_INCLUDE);
         expect(result).toEqual(updatedRx);
     });
 
@@ -255,36 +258,80 @@ describe('PrescriptionService - Function 20: create & F-13', () => {
         await expect(service.cancel('rx-01', currentUser)).rejects.toThrow(BadRequestException);
     });
 
-    it('F-13 [Normal/Abnormal]: sign should verify doctor password via bcrypt before signing', async () => {
-        const passwordHash = await bcrypt.hash('DoctorSecret@123', 4);
-        mockPrisma.user = { findUnique: jest.fn().mockResolvedValue({ passwordHash }) };
+    it('F-13 [Regression]: Prescription Safety Alert was removed — PRESCRIPTION_INCLUDE no longer loads safetyAlerts', () => {
+        expect(PRESCRIPTION_INCLUDE).not.toHaveProperty('safetyAlerts');
+        expect(Object.keys(PRESCRIPTION_INCLUDE).sort()).toEqual(['diagnosis', 'doctor', 'encounter', 'items']);
+    });
 
-        // Sai mật khẩu -> 401 Unauthorized, không ký đơn
-        await expect(
-            service.sign('rx-01', { password: 'WrongPassword' }, currentUser),
-        ).rejects.toThrow(UnauthorizedException);
-        expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+    // ---------------------------------------------------------------- sign (xác thực mật khẩu bác sĩ)
+    describe('sign (doctor password confirmation)', () => {
+        const PASSWORD = 'Secret#2026';
+        const passwordHash = bcrypt.hashSync(PASSWORD, 4);
+        const draftWithItems = { prescriptionId: 'rx-01', doctorId: doctor.doctorId, status: 'draft', _count: { items: 2 } };
 
-        // Đúng mật khẩu -> chuyển draft -> signed
-        mockPrisma.prescription.findUnique.mockResolvedValueOnce({
-            prescriptionId: 'rx-01',
-            doctorId: doctor.doctorId,
-            status: 'draft',
-            _count: { items: 1 },
-        });
-        mockPrisma.prescription.update.mockResolvedValueOnce({
-            prescriptionId: 'rx-01',
-            status: 'signed',
-            signedAt: new Date(),
+        beforeEach(() => {
+            mockPrisma.user.findUnique.mockResolvedValue({ passwordHash });
+            mockPrisma.prescription.findUnique.mockResolvedValue(draftWithItems);
+            mockPrisma.prescription.update.mockImplementation(async ({ data }: any) => ({ prescriptionId: 'rx-01', ...data }));
         });
 
-        const signed = await service.sign('rx-01', { password: 'DoctorSecret@123' }, currentUser);
-        expect(signed.status).toBe('signed');
-        expect(mockPrisma.prescription.update).toHaveBeenCalledWith(
-            expect.objectContaining({
-                where: { prescriptionId: 'rx-01' },
-                data: expect.objectContaining({ status: 'signed', signedAt: expect.any(Date) }),
-            }),
-        );
+        it('TC-SIGN-01 [Normal]: correct password on a draft prescription with items -> signed with signedAt', async () => {
+            const signed = await service.sign('rx-01', { password: PASSWORD }, currentUser);
+
+            expect(mockActorRoleService.assertActorRole).toHaveBeenCalledWith(currentUser.userId, [ACTOR_ROLE.DOCTOR]);
+            expect(mockPrisma.user.findUnique).toHaveBeenCalledWith({ where: { userId: currentUser.userId }, select: { passwordHash: true } });
+            expect(mockPrisma.prescription.update).toHaveBeenCalledTimes(1);
+            expect(signed.status).toBe('signed');
+            expect(signed.signedAt).toBeInstanceOf(Date);
+        });
+
+        it('TC-SIGN-02 [Abnormal]: missing password -> UnauthorizedException, nothing looked up or written', async () => {
+            await expect(service.sign('rx-01', {} as any, currentUser)).rejects.toThrow(UnauthorizedException);
+            await expect(service.sign('rx-01', { password: '' }, currentUser)).rejects.toThrow(UnauthorizedException);
+
+            expect(mockPrisma.user.findUnique).not.toHaveBeenCalled();
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
+
+        it('TC-SIGN-03 [Abnormal]: wrong password -> UnauthorizedException BEFORE the prescription is even loaded, not signed', async () => {
+            await expect(service.sign('rx-01', { password: 'wrong-password' }, currentUser)).rejects.toThrow(UnauthorizedException);
+
+            expect(mockPrisma.prescription.findUnique).not.toHaveBeenCalled(); // không lộ việc đơn tồn tại hay không
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
+
+        it('TC-SIGN-04 [Abnormal]: account without a stored password hash cannot sign', async () => {
+            mockPrisma.user.findUnique.mockResolvedValue({ passwordHash: null });
+
+            await expect(service.sign('rx-01', { password: PASSWORD }, currentUser)).rejects.toThrow(UnauthorizedException);
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
+
+        it('TC-SIGN-05 [Abnormal]: correct password but prescription of another doctor -> ForbiddenException', async () => {
+            mockPrisma.prescription.findUnique.mockResolvedValue({ ...draftWithItems, doctorId: 'doc-other' });
+
+            await expect(service.sign('rx-01', { password: PASSWORD }, currentUser)).rejects.toThrow(ForbiddenException);
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
+
+        it('TC-SIGN-06 [Abnormal]: unknown prescription -> NotFoundException', async () => {
+            mockPrisma.prescription.findUnique.mockResolvedValue(null);
+
+            await expect(service.sign('nope', { password: PASSWORD }, currentUser)).rejects.toThrow(NotFoundException);
+        });
+
+        it('TC-SIGN-07 [Abnormal]: prescription not in draft (already signed) -> BadRequestException, no double signing', async () => {
+            mockPrisma.prescription.findUnique.mockResolvedValue({ ...draftWithItems, status: 'signed' });
+
+            await expect(service.sign('rx-01', { password: PASSWORD }, currentUser)).rejects.toThrow(BadRequestException);
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
+
+        it('TC-SIGN-08 [Boundary]: draft prescription with 0 items cannot be signed', async () => {
+            mockPrisma.prescription.findUnique.mockResolvedValue({ ...draftWithItems, _count: { items: 0 } });
+
+            await expect(service.sign('rx-01', { password: PASSWORD }, currentUser)).rejects.toThrow(BadRequestException);
+            expect(mockPrisma.prescription.update).not.toHaveBeenCalled();
+        });
     });
 });

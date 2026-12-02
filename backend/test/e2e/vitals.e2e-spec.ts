@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import { randomUUID } from 'crypto';
 import { PrismaService } from '../../prisma/prisma.service';
 import { client, createE2EApp, expectSuccess } from './helpers/app';
 import { Fixtures, seedFixtures } from './helpers/fixtures';
@@ -96,17 +97,30 @@ describe('Workflow 2: vitals -> doctor queue', () => {
     expect(res.status).toBe(400);
   });
 
+  it('5b. [exception] encounter và bệnh nhân đều không tồn tại -> 404 (không còn rơi về UUID 0000 rồi lỗi FK 500)', async () => {
+    const res = await client(app, fixtures.nurse.token).post('/vital-sessions', {
+      encounterId: randomUUID(),
+      patientId: randomUUID(),
+      pulse: 80,
+    });
+
+    expect(res.status).toBe(404);
+    expect(await prisma.vitalSignSession.count({ where: { encounterId: state.encounterId } })).toBe(0);
+  });
+
   it('6. y tá ghi sinh hiệu kèm queueEntryId -> có BMI tự tính, triage done, encounter waiting_for_doctor', async () => {
     const session = expectSuccess(
       await client(app, fixtures.nurse.token).post('/vital-sessions', {
         encounterId: state.encounterId,
         patientId: state.patientId,
-        recordedByUserId: fixtures.nurse.userId,
+        recordedByUserId: randomUUID(), // client cố gửi người khác -> phải bị bỏ qua, người ghi là user trong JWT
         queueEntryId: state.triageQueueEntryId,
         ...vitals,
       }),
       'record vitals',
     );
+
+    expect(session.recordedByUserId).toBe(fixtures.nurse.userId);
 
     const byCode = Object.fromEntries(session.observations.map((o: any) => [o.item.itemCode, Number(o.observationValue)]));
     expect(byCode).toMatchObject({

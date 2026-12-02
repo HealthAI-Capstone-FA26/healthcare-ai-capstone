@@ -2,7 +2,7 @@ import { INestApplication } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { PrismaService } from '../../prisma/prisma.service';
 import { client, createE2EApp, expectSuccess } from './helpers/app';
-import { Fixtures, seedFixtures } from './helpers/fixtures';
+import { E2E_DOCTOR_PASSWORD, Fixtures, seedFixtures } from './helpers/fixtures';
 import { FlowContext } from './helpers/flow';
 import {
   ageAt,
@@ -26,7 +26,7 @@ import {
  *   -> Encounter tự chuyển sang 'awaiting_review'.
  *
  * Lưu ý sự khác biệt giữa Report và Code thực tế:
- *   - POST /prescriptions/:id/sign hiện chỉ chuyển draft -> signed (chưa gắn X.509 PIN / PDF signing).
+ *   - POST /prescriptions/:id/sign yêu cầu bác sĩ nhập lại mật khẩu, rồi chuyển draft -> signed (chưa gắn X.509 PIN / PDF signing).
  *   - POST /encounters/:id/finish gửi PDF phiếu khám qua Zalo (best-effort) và email hướng dẫn Portal nếu BN chưa liên kết;
  *     SmsService vẫn là mock.
  */
@@ -211,24 +211,28 @@ describe('Workflow 4: post-test consultation, e-prescription & follow-up', () =>
       expect(JSON.stringify(res.body)).toContain('đơn thuốc đã ký');
     });
 
-    it('5. [F-13] bác sĩ ký xác nhận đơn thuốc (xác thực mật khẩu) -> status=signed, có signedAt', async () => {
-      const doctorPassword = 'E2eDoctorSign@123';
-      await prisma.user.update({
-        where: { userId: ordered.doctor.userId },
-        data: { passwordHash: await bcrypt.hash(doctorPassword, 4) },
-      });
+    it('5. [F-13] bác sĩ ký xác nhận đơn thuốc bằng mật khẩu -> status=signed, có signedAt (sai/thiếu mật khẩu bị chặn 401)', async () => {
+      // Bác sĩ được điều phối có thể là bác sĩ thật trong DB dùng chung (không phải fixture) -> đặt tạm mật khẩu đã biết rồi trả lại nguyên trạng.
+      const doctorUserId = ordered.doctor.userId;
+      const originalHash = (await prisma.user.findUniqueOrThrow({ where: { userId: doctorUserId }, select: { passwordHash: true } })).passwordHash;
+      await prisma.user.update({ where: { userId: doctorUserId }, data: { passwordHash: bcrypt.hashSync(E2E_DOCTOR_PASSWORD, 4) } });
 
-      const wrongPass = await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {
-        password: 'WrongPassword@123',
-      });
-      expect(wrongPass.status).toBe(401);
+      let signed: any;
+      try {
+        const noPassword = await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {});
+        expect([400, 401]).toContain(noPassword.status); // DTO validation (400) hoặc service (401): đều không được ký
 
-      const signed = expectSuccess(
-        await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, {
-          password: doctorPassword,
-        }),
-        'sign prescription',
-      );
+        const wrongPassword = await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, { password: 'sai-mat-khau' });
+        expect(wrongPassword.status).toBe(401);
+        expect((await prisma.prescription.findUniqueOrThrow({ where: { prescriptionId } })).status).toBe('draft');
+
+        signed = expectSuccess(
+          await doctorHttp().post(`/prescriptions/${prescriptionId}/sign`, { password: E2E_DOCTOR_PASSWORD }),
+          'sign prescription',
+        );
+      } finally {
+        await prisma.user.update({ where: { userId: doctorUserId }, data: { passwordHash: originalHash } });
+      }
 
       expect(signed.status).toBe('signed');
       expect(signed.signedAt).toBeTruthy();

@@ -64,6 +64,18 @@ const CORE_DIRS = (process.env.RELIABILITY_CORE_SPEC_DIRS || '').split(',').map(
 const JEST_CONFIG = process.env.RELIABILITY_JEST_CONFIG;
 const INCLUDE_E2E = process.env.RELIABILITY_INCLUDE_E2E === '1';
 const MONITOR_LOG = process.env.RELIABILITY_MONITOR_LOG;
+const E2E_TIMEOUT_MS = Number(process.env.RELIABILITY_E2E_TIMEOUT_MS) || 180_000; // e2e chậm hơn unit (DB + Redis thật) -> không dùng timeout 60s của unit
+
+/** Điều kiện tối thiểu để chạy e2e: có DATABASE_URL (shell hoặc .env) và có spec e2e. Trả về '' nếu đủ. */
+function e2ePreflightProblem(): string {
+    const envFile = path.join(ROOT, '.env');
+    const inDotEnv = fs.existsSync(envFile) && /^\s*DATABASE_URL\s*=/m.test(fs.readFileSync(envFile, 'utf8'));
+    if (!process.env.DATABASE_URL && !inDotEnv) {
+        return 'E2E NOT RUN: DATABASE_URL không có trong môi trường hoặc .env (e2e cần PostgreSQL đã `prisma migrate` + `prisma db seed`, và Redis). Dùng DB e2e riêng, KHÔNG dùng DB production.';
+    }
+    if (collectE2eSpecs(ROOT).length === 0) return 'E2E NOT RUN: không tìm thấy test/e2e/*.e2e-spec.ts.';
+    return '';
+}
 
 // ------------------------------------------------------------------------------------------------ monitor
 async function bootHealthApp(port = 0): Promise<{ app: INestApplication; port: number }> {
@@ -156,7 +168,14 @@ describe('NFR-2 · Reliability (non-functional)', () => {
     // ---- Bước 2: core-workflow test runs (jest con) -> critical defects + AI-failure scenarios
     beforeAll(() => {
         const runs = [runCoreWorkflowTests(ROOT, collectCoreSpecs(ROOT, CORE_DIRS), JEST_CONFIG)];
-        if (INCLUDE_E2E) runs.push(runCoreWorkflowTests(ROOT, collectE2eSpecs(ROOT), 'test/jest-e2e.json'));
+        if (INCLUDE_E2E) {
+            // Chưa đủ điều kiện chạy e2e thì báo RÕ "NOT RUN" (core.executed=false -> TC-REL-03 FAIL, không bao giờ "0 lỗi" giả),
+            // thay vì để từng suite e2e sập vì thiếu DATABASE_URL rồi bị đếm nhầm là lỗi sản phẩm.
+            const problem = e2ePreflightProblem();
+            runs.push(problem
+                ? { ...emptyCoreRun(), note: problem }
+                : runCoreWorkflowTests(ROOT, collectE2eSpecs(ROOT), 'test/jest-e2e.json', E2E_TIMEOUT_MS));
+        }
         core = mergeCoreRuns(runs);
     }, 1_800_000);
 

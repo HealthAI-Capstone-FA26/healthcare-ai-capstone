@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VitalSignItem, VitalSignObservation } from '@prisma/client';
 import { PrismaService } from '../../../../../../prisma/prisma.service';
@@ -19,6 +19,9 @@ interface PendingObservation {
 
 type ObservationWithItem = VitalSignObservation & { item: VitalSignItem };
 
+const isUuid = (str?: string) =>
+    Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str));
+
 /**
  * Ghi nhận chỉ số sinh hiệu / thể trạng của bệnh nhân (do Điều dưỡng thực hiện):
  * mạch, huyết áp, nhiệt độ, nhịp thở, SpO2, chiều cao, cân nặng — và tự động tính
@@ -38,7 +41,16 @@ export class VitalInputService {
         private readonly triageQueueService: TriageQueueService,
     ) { }
 
-    async recordVitalSigns(dto: RecordVitalSignsDto) {
+    /**
+     * @param actorUserId userId của người đang đăng nhập (lấy từ JWT ở controller). Đây là NGUỒN DUY NHẤT của
+     *   `recordedByUserId`: giá trị `dto.recordedByUserId` do client gửi (nếu có) bị bỏ qua để không ai ghi sinh hiệu
+     *   dưới tên người khác.
+     */
+    async recordVitalSigns(dto: RecordVitalSignsDto, actorUserId: string) {
+        if (!isUuid(actorUserId)) {
+            throw new UnauthorizedException('Không xác định được người dùng thực hiện ghi nhận sinh hiệu.');
+        }
+
         const observations = this.buildObservations(dto);
 
         if (observations.length === 0) {
@@ -47,14 +59,7 @@ export class VitalInputService {
             );
         }
 
-        const isUuid = (str?: string) =>
-            Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str));
-
-        let targetEncounterId = dto.encounterId;
-        let targetPatientId = dto.patientId;
-        let targetRecordedByUserId = isUuid(dto.recordedByUserId)
-            ? dto.recordedByUserId
-            : '00000000-0000-0000-0000-000000000000';
+        const targetRecordedByUserId = actorUserId;
 
         // Lookup encounter by UUID or encounterCode
         const encounter = await this.prisma.encounter.findFirst({
@@ -66,11 +71,14 @@ export class VitalInputService {
             },
         });
 
+        let targetEncounterId: string;
+        let targetPatientId: string;
+
         if (encounter) {
             targetEncounterId = encounter.encounterId;
             targetPatientId = encounter.patientId;
         } else {
-            // Lookup patient by UUID or patientCode if encounter was not found
+            // Không thấy encounter -> thử tra bệnh nhân (UUID hoặc patientCode).
             const patient = await this.prisma.patient.findFirst({
                 where: {
                     OR: [
@@ -80,26 +88,28 @@ export class VitalInputService {
                 },
             });
 
-            if (patient) {
-                targetPatientId = patient.patientId;
+            // Không có encounter lẫn bệnh nhân: trước đây rơi về UUID 0000... rồi lỗi FK (500). Nay trả 404 rõ ràng.
+            if (!patient) {
+                throw new NotFoundException(
+                    `Không tìm thấy lượt khám "${dto.encounterId}" hoặc bệnh nhân "${dto.patientId}".`,
+                );
+            }
+            targetPatientId = patient.patientId;
+
+            // encounterId là UUID hợp lệ nhưng không tồn tại -> không thể ghi (sẽ vi phạm FK).
+            if (isUuid(dto.encounterId)) {
+                throw new NotFoundException(`Không tìm thấy lượt khám ${dto.encounterId}.`);
             }
 
-            if (!isUuid(targetEncounterId)) {
-                // Check if patient has any existing encounter
-                const latestEnc = await this.prisma.encounter.findFirst({
-                    where: { patientId: targetPatientId },
-                    orderBy: { arrivedAt: 'desc' },
-                });
-                if (latestEnc) {
-                    targetEncounterId = latestEnc.encounterId;
-                } else {
-                    targetEncounterId = '00000000-0000-0000-0000-000000000000';
-                }
+            // encounterId là mã (encounterCode) không khớp: giữ hành vi cũ — gắn vào lượt khám gần nhất của bệnh nhân.
+            const latestEnc = await this.prisma.encounter.findFirst({
+                where: { patientId: targetPatientId },
+                orderBy: { arrivedAt: 'desc' },
+            });
+            if (!latestEnc) {
+                throw new NotFoundException(`Bệnh nhân ${targetPatientId} chưa có lượt khám nào để ghi nhận sinh hiệu.`);
             }
-
-            if (!isUuid(targetPatientId)) {
-                targetPatientId = '00000000-0000-0000-0000-000000000000';
-            }
+            targetEncounterId = latestEnc.encounterId;
         }
 
         const itemCodes = observations.map((o) => o.itemCode);
