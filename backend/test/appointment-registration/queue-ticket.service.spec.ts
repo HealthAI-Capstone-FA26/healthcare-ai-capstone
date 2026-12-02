@@ -24,6 +24,7 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
         create: jest.fn(async ({ data }: any) => ({ ticketId: 't-1', ticketDate: new Date('2026-11-20'), calledAt: null, counterNumber: null, ...data })),
         count: jest.fn().mockResolvedValue(3),
         findUnique: jest.fn(),
+        findMany: jest.fn().mockResolvedValue([]),
         update: jest.fn(),
         updateMany: jest.fn(),
       },
@@ -134,14 +135,30 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
 
     it('UTCID04 [N]: notification failure does not break calling a ticket of an online patient', async () => {
       prisma.queueTicket.findUnique.mockResolvedValue({
-        ticketId: 't-1', status: 'waiting', appointment: { patient: { patientId: 'pat-1', userId: 'u-1' } },
+        ticketId: 't-1', status: 'waiting', ticketDate: new Date('2026-11-20'), appointment: { patient: { patientId: 'pat-1', userId: 'u-1' } },
       });
+      prisma.queueTicket.findMany.mockResolvedValue([
+        { ticketId: 't-1', ticketPrefix: 'A', ticketNumber: 1, status: 'waiting', issuedAt: new Date('2026-11-20T01:00:00Z'), appointment: { priority: 'normal' } },
+      ]);
       prisma.queueTicket.update.mockResolvedValue({
         ticketId: 't-1', ticketPrefix: 'A', ticketNumber: 1, status: 'called', counterNumber: null, ticketDate: new Date('2026-11-20'), calledAt: new Date(),
       });
       notificationService.enqueue.mockRejectedValue(new Error('smtp down'));
 
       await expect(service.call('t-1', {} as any)).resolves.toMatchObject({ status: 'called' });
+    });
+
+    it('UTCID05 [A]: cannot dequeue/call a ticket in the middle of the queue (strict FIFO)', async () => {
+      prisma.queueTicket.findUnique.mockResolvedValue({
+        ticketId: 't-2', ticketPrefix: 'B', ticketNumber: 2, status: 'waiting', ticketDate: new Date('2026-11-20'), appointment: null,
+      });
+      prisma.queueTicket.findMany.mockResolvedValue([
+        { ticketId: 't-1', ticketPrefix: 'B', ticketNumber: 1, status: 'waiting', issuedAt: new Date('2026-11-20T01:00:00Z'), appointment: null },
+        { ticketId: 't-2', ticketPrefix: 'B', ticketNumber: 2, status: 'waiting', issuedAt: new Date('2026-11-20T01:05:00Z'), appointment: null },
+      ]);
+
+      await expect(service.call('t-2', { counterNumber: 'Quầy 1' } as any)).rejects.toThrow(BadRequestException);
+      expect(prisma.queueTicket.update).not.toHaveBeenCalled();
     });
   });
 
@@ -276,35 +293,38 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
   });
 });
 
-describe('compareQueueTickets (F-04: online ticket is called before walk-in)', () => {
-  const t = (prefix: 'A' | 'B', n: number, priority?: string): any => ({
+describe('compareQueueTickets (F-04: FIFO by arrival time, A breaks ties with B)', () => {
+  const t = (prefix: 'A' | 'B', n: number, priority?: string, issuedAt = '2026-11-20T08:00:00.000Z'): any => ({
     ticketPrefix: prefix,
     ticketNumber: n,
+    issuedAt: new Date(issuedAt),
     appointment: priority ? { priority } : null,
   });
   const order = (list: any[]) => [...list].sort(compareQueueTickets).map((x) => `${x.ticketPrefix}${x.ticketNumber}`);
 
-  it('UTCID01 [N]: A (online) is listed before B (walk-in) even if B was issued first', () => {
-    expect(order([t('B', 1), t('A', 5)])).toEqual(['A5', 'B1']);
+  it('UTCID01 [N]: B enqueued earlier stays ahead of A enqueued later', () => {
+    expect(order([t('A', 5, 'normal', '2026-11-20T08:05:00.000Z'), t('B', 1, 'normal', '2026-11-20T08:00:00.000Z')])).toEqual(['B1', 'A5']);
   });
 
-  it('UTCID02 [N]: same prefix and priority -> FIFO by ticket number', () => {
+  it('UTCID01b [B]: A is prioritized over B when both are enqueued within the same minute', () => {
+    expect(order([t('B', 1, 'normal', '2026-11-20T08:00:10.000Z'), t('A', 5, 'normal', '2026-11-20T08:00:45.000Z')])).toEqual(['A5', 'B1']);
+  });
+
+  it('UTCID02 [N]: same prefix and priority -> FIFO by arrival time / ticket number', () => {
     expect(order([t('B', 3), t('B', 1), t('B', 2)])).toEqual(['B1', 'B2', 'B3']);
   });
 
-  it('UTCID03 [N]: urgent jumps ahead only inside its own prefix', () => {
-    expect(order([t('A', 1, 'normal'), t('A', 2, 'urgent'), t('B', 1, 'urgent')])).toEqual(['A2', 'A1', 'B1']);
+  it('UTCID03 [N]: priority does not reorder tickets — strictly FIFO by arrival time', () => {
+    expect(
+      order([
+        t('A', 1, 'normal', '2026-11-20T08:00:00.000Z'),
+        t('A', 2, 'urgent', '2026-11-20T08:05:00.000Z'),
+        t('B', 1, 'emergency', '2026-11-20T08:02:00.000Z'),
+      ]),
+    ).toEqual(['A1', 'B1', 'A2']);
   });
 
-  it('UTCID04 [N]: emergency beats everything, even a normal ticket of the other prefix', () => {
-    expect(order([t('A', 1, 'normal'), t('B', 9, 'emergency')])).toEqual(['B9', 'A1']);
-  });
-
-  it('UTCID05 [B]: two emergencies are served FIFO regardless of prefix', () => {
-    expect(order([t('B', 2, 'emergency'), t('A', 5, 'emergency')])).toEqual(['B2', 'A5']);
-  });
-
-  it('UTCID06 [B]: walk-in ticket without appointment is treated as normal priority', () => {
-    expect(order([t('B', 1), t('B', 2, 'urgent')])).toEqual(['B2', 'B1']);
+  it('UTCID04 [B]: same arrival time and different prefix -> A precedes B regardless of priority', () => {
+    expect(order([t('B', 9, 'emergency', '2026-11-20T08:00:00.000Z'), t('A', 1, 'normal', '2026-11-20T08:00:00.000Z')])).toEqual(['A1', 'B9']);
   });
 });
