@@ -14,7 +14,6 @@ import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { DoctorService } from '../../identity-access/doctor/doctor.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
-import { PrescriptionSafetyCheckOrchestrator } from './prescription-safety/orchestrators/prescription-safety-check.orchestrator';
 import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
 import { PrescriptionItemDto } from './dtos/prescription-item.dto';
@@ -28,9 +27,6 @@ export const PRESCRIPTION_INCLUDE = {
         include: {
             drug: true,
         },
-    },
-    safetyAlerts: {
-        orderBy: { createdAt: 'desc' },
     },
     doctor: true,
     diagnosis: {
@@ -47,7 +43,6 @@ export class PrescriptionService {
         private readonly prisma: PrismaService,
         private readonly doctorService: DoctorService,
         private readonly actorRoleService: ActorRoleService,
-        private readonly safetyCheckOrchestrator: PrescriptionSafetyCheckOrchestrator,
     ) {}
 
     private generatePrescriptionCode(): Promise<string> {
@@ -119,7 +114,7 @@ export class PrescriptionService {
         await this.validateDrugItems(dto.items);
         const prescriptionCode = await this.generatePrescriptionCode();
 
-        const prescription = await this.prisma.$transaction(async (tx) => {
+        return this.prisma.$transaction(async (tx) => {
             return tx.prescription.create({
                 data: {
                     prescriptionCode,
@@ -144,10 +139,6 @@ export class PrescriptionService {
                 include: PRESCRIPTION_INCLUDE,
             });
         });
-
-        await this.safetyCheckOrchestrator.run(prescription.prescriptionId);
-
-        return this.findById(prescription.prescriptionId);
     }
 
     // PATCH /prescriptions/:id/items — thay toàn bộ danh sách item, chỉ cho phép khi status=draft
@@ -169,7 +160,7 @@ export class PrescriptionService {
 
         await this.validateDrugItems(dto.items);
 
-        await this.prisma.$transaction(async (tx) => {
+        return this.prisma.$transaction(async (tx) => {
             await tx.prescriptionItem.deleteMany({ where: { prescriptionId } });
             return tx.prescription.update({
                 where: { prescriptionId },
@@ -191,10 +182,6 @@ export class PrescriptionService {
                 include: PRESCRIPTION_INCLUDE,
             });
         });
-
-        await this.safetyCheckOrchestrator.run(prescriptionId);
-
-        return this.findById(prescriptionId);
     }
 
     // POST /prescriptions/:id/sign — bác sĩ kê đơn xác thực mật khẩu và ký xác nhận (draft -> signed)

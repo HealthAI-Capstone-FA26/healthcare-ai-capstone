@@ -64,7 +64,7 @@ export class PrescriptionController {
 
     @Get(':id')
     @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.READ}:${Scope.OWN}`)
-    @ApiOperation({ summary: 'Chi tiết đơn thuốc kèm items (tên thuốc) và safetyAlerts' })
+    @ApiOperation({ summary: 'Chi tiết đơn thuốc kèm items (tên thuốc)' })
     findOne(@Param('id') id: string) {
         return this.prescriptionService.findById(id);
     }
