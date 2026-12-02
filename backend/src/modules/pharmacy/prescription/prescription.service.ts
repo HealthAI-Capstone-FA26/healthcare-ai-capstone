@@ -17,6 +17,7 @@ import { ActorRoleService } from '../../identity-access/user/actor-role.service'
 import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
 import { PrescriptionItemDto } from './dtos/prescription-item.dto';
+import { UpdatePrescriptionItemDto } from './dtos/update-prescription-item.dto';
 import { FindPrescriptionsQueryDto } from './dtos/find-prescriptions-query.dto';
 import { SignPrescriptionDto } from './dtos/sign-prescription.dto';
 
@@ -182,6 +183,110 @@ export class PrescriptionService {
                 include: PRESCRIPTION_INCLUDE,
             });
         });
+    }
+
+    private async assertEditableDraftPrescription(prescriptionId: string, currentUser: RequestUser) {
+        const doctor = await this.resolveCurrentDoctor(currentUser);
+        const prescription = await this.prisma.prescription.findUnique({ where: { prescriptionId } });
+
+        if (!prescription) {
+            throw new NotFoundException('Không tìm thấy đơn thuốc');
+        }
+        if (prescription.doctorId !== doctor.doctorId) {
+            throw new ForbiddenException('Bạn chỉ có thể chỉnh sửa đơn thuốc do chính mình kê');
+        }
+        if (prescription.status !== 'draft') {
+            throw new ForbiddenException(
+                `Không thể chỉnh sửa đơn thuốc đã ở trạng thái "${prescription.status}"`,
+            );
+        }
+
+        return prescription;
+    }
+
+    // POST /prescriptions/:id/items — thêm 1 dòng thuốc vào đơn nháp
+    async addItem(prescriptionId: string, dto: PrescriptionItemDto, currentUser: RequestUser) {
+        await this.assertEditableDraftPrescription(prescriptionId, currentUser);
+        await this.validateDrugItems([dto]);
+
+        await this.prisma.prescriptionItem.create({
+            data: {
+                prescriptionId,
+                drugId: dto.drugId,
+                quantity: new Prisma.Decimal(dto.quantity),
+                dosage: dto.dosage,
+                routeCode: dto.routeCode,
+                routeSystem: dto.routeSystem,
+                routeDisplay: dto.routeDisplay,
+                frequency: dto.frequency,
+                durationDays: dto.durationDays,
+                instruction: dto.instruction,
+            },
+        });
+
+        return this.findById(prescriptionId);
+    }
+
+    // PATCH /prescriptions/:id/items/:itemId — sửa 1 dòng thuốc trong đơn nháp
+    async updateItem(
+        prescriptionId: string,
+        itemId: string,
+        dto: UpdatePrescriptionItemDto,
+        currentUser: RequestUser,
+    ) {
+        await this.assertEditableDraftPrescription(prescriptionId, currentUser);
+
+        const existingItem = await this.prisma.prescriptionItem.findUnique({
+            where: { prescriptionItemId: itemId },
+        });
+        if (!existingItem || existingItem.prescriptionId !== prescriptionId) {
+            throw new NotFoundException('Không tìm thấy dòng thuốc trong đơn thuốc này');
+        }
+
+        if (dto.drugId !== undefined) {
+            const drug = await this.prisma.drugCatalog.findUnique({ where: { drugId: dto.drugId } });
+            if (!drug) {
+                throw new BadRequestException(`Thuốc với ID "${dto.drugId}" không tồn tại trong danh mục`);
+            }
+            if (!drug.isActive) {
+                throw new BadRequestException(`Thuốc "${drug.drugName}" đã ngừng sử dụng, không thể kê đơn`);
+            }
+        }
+
+        await this.prisma.prescriptionItem.update({
+            where: { prescriptionItemId: itemId },
+            data: {
+                ...(dto.drugId !== undefined ? { drugId: dto.drugId } : {}),
+                ...(dto.quantity !== undefined ? { quantity: new Prisma.Decimal(dto.quantity) } : {}),
+                ...(dto.dosage !== undefined ? { dosage: dto.dosage } : {}),
+                ...(dto.routeCode !== undefined ? { routeCode: dto.routeCode } : {}),
+                ...(dto.routeSystem !== undefined ? { routeSystem: dto.routeSystem } : {}),
+                ...(dto.routeDisplay !== undefined ? { routeDisplay: dto.routeDisplay } : {}),
+                ...(dto.frequency !== undefined ? { frequency: dto.frequency } : {}),
+                ...(dto.durationDays !== undefined ? { durationDays: dto.durationDays } : {}),
+                ...(dto.instruction !== undefined ? { instruction: dto.instruction } : {}),
+            },
+        });
+
+        return this.findById(prescriptionId);
+    }
+
+    // DELETE /prescriptions/:id/items/:itemId — xoá 1 dòng thuốc khỏi đơn nháp
+    async removeItem(prescriptionId: string, itemId: string, currentUser: RequestUser) {
+        await this.assertEditableDraftPrescription(prescriptionId, currentUser);
+
+        const existingItem = await this.prisma.prescriptionItem.findUnique({
+            where: { prescriptionItemId: itemId },
+        });
+        if (!existingItem || existingItem.prescriptionId !== prescriptionId) {
+            throw new NotFoundException('Không tìm thấy dòng thuốc trong đơn thuốc này');
+        }
+
+        await this.prisma.prescriptionItem.delete({
+            where: { prescriptionItemId: itemId },
+        });
+
+        return this.findById(prescriptionId);
     }
 
     // POST /prescriptions/:id/sign — bác sĩ kê đơn xác thực mật khẩu và ký xác nhận (draft -> signed)

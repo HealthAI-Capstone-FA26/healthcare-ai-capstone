@@ -9,7 +9,7 @@ import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signa
 import { isStreamableFormat, parseEcgSignal } from '../ecg-stream/ecg-signal-reader';
 import { isExternalUrl, presignDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
 import { buildBloodTestPdf, buildEcgPdf, ResultPdfPatient } from './lab-result-pdf.builder';
-
+g
 /** Mỗi dịch vụ hình ảnh (X-quang / siêu âm) gửi tối đa bấy nhiêu ảnh để không spam chat. */
 const MAX_IMAGES_PER_TASK = 3;
 /** Zalo tải ảnh ngay khi nhận lệnh gửi nên URL chỉ cần sống ngắn. */
@@ -46,7 +46,7 @@ export class LabResultZaloDeliveryService {
         private readonly contactResolver: NotificationContactResolver,
         private readonly redis: RedisService,
         @Inject(ECG_SIGNAL_STORAGE) private readonly ecgStorage: EcgSignalStorage,
-    ) {}
+    ) { }
 
     /**
      * @param opts.zaloUserId chỉ dùng khi test: gửi thẳng tới chat_id này, bỏ qua liên kết bệnh nhân / preference.
@@ -164,10 +164,10 @@ export class LabResultZaloDeliveryService {
                                 v.valueNumeric != null
                                     ? String(Number(v.valueNumeric.toString())) // bỏ số 0 thừa của Decimal(12,4)
                                     : v.valueBoolean != null
-                                      ? v.valueBoolean
-                                          ? 'Dương tính'
-                                          : 'Âm tính'
-                                      : (v.valueText ?? '-'),
+                                        ? v.valueBoolean
+                                            ? 'Dương tính'
+                                            : 'Âm tính'
+                                        : (v.valueText ?? '-'),
                             unit: v.parameter.unit ?? '',
                             abnormal: v.isAbnormal,
                         }));
@@ -201,15 +201,15 @@ export class LabResultZaloDeliveryService {
         patient: ResultPdfPatient,
         rec:
             | {
-                  sampleRateHz: number;
-                  numLeads: number;
-                  leadNames: string[];
-                  signalFormat: string | null;
-                  signalFileUrl: string | null;
-                  startedAt: Date | null;
-                  createdAt: Date;
-                  analyses: { overallResult: string | null; events: { anomalyType: string | null; severity: string; startOffsetMs: number; endOffsetMs: number }[] }[];
-              }
+                sampleRateHz: number;
+                numLeads: number;
+                leadNames: string[];
+                signalFormat: string | null;
+                signalFileUrl: string | null;
+                startedAt: Date | null;
+                createdAt: Date;
+                analyses: { overallResult: string | null; events: { anomalyType: string | null; severity: string; startOffsetMs: number; endOffsetMs: number }[] }[];
+            }
             | undefined,
         encounterId: string,
         patientId: string,
