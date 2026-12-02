@@ -100,6 +100,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
     const blob = vault.encrypt('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----');
     expect(blob).toMatch(FORMAT_RE);
     const r = independentDecrypt(blob);
+    rc.detail(`master key: ${MASTER().length} bytes; IV: ${r.ivLen} bytes; auth tag: ${r.tagLen} bytes; blob format v1.iv.tag.ct: ${FORMAT_RE.test(blob)}; independent node:crypto decrypt OK: ${r.plaintext.includes('BEGIN PRIVATE KEY')}`);
     expect(r.ivLen).toBe(12);
     expect(r.tagLen).toBe(16);
     expect(r.plaintext).toContain('BEGIN PRIVATE KEY');
@@ -107,6 +108,8 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
   });
 
   it('TC-NFR3-ENC-02 Đường ghi thật: 3 đường × ≥30 khoá; 100% cột encryptedPrivateKey đúng định dạng vault, 0 plaintext', () => {
+    rc.detail(`write paths: ${paths.map((p) => `${p.path}=${p.stored.length} keys`).join(', ')}`);
+    rc.detail(`keys stored: ${stats.keysStored}; format v1.iv.tag.ct OK: ${stats.formatOk}; independent decrypt → PEM: ${stats.independentRoundTrip}; plaintext leaks: ${stats.plaintextLeaks}; null/empty: ${stats.nullOrEmpty}`);
     expect(paths.map((p) => p.path).sort()).toEqual(['import-p12', 'issue', 'root-ca']);
     expect(paths.find((p) => p.path === 'issue')!.stored.length).toBeGreaterThanOrEqual(PER_PATH);
     expect(paths.find((p) => p.path === 'import-p12')!.stored.length).toBeGreaterThanOrEqual(PER_PATH);
@@ -128,6 +131,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
         checked++;
       }
     }
+    rc.detail(`certificates checked (stored key ↔ certificate public key): ${checked}; required ≥ ${2 * PER_PATH}`);
     expect(checked).toBeGreaterThanOrEqual(2 * PER_PATH);
   });
 
@@ -140,6 +144,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
       seen.add(iv);
     }
     ivCollisions = dup;
+    rc.detail(`encryptions: ${IV_SAMPLES}; unique IVs: ${seen.size}; collisions: ${dup}`);
     expect(seen.size + dup).toBe(IV_SAMPLES);
     expect(dup).toBe(0);
   });
@@ -180,6 +185,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
       process.env.PKI_MASTER_KEY = prev;
     }
     tamper = { total: variants.length + 1, detected: detected + (wrongKey ? 1 : 0) };
+    rc.detail(`tamper variants: ${variants.length} (version, 12 IV bytes, 16 tag bytes, sampled ciphertext bytes, truncated, missing part) + wrong key; detected ${tamper.detected}/${tamper.total}; wrong key rejected: ${wrongKey}`);
     expect(tamper.detected).toBe(tamper.total);
     expect(vault.decrypt(blob)).toContain('BEGIN PRIVATE KEY'); // đối chứng dương: bản gốc vẫn giải mã được
   });
@@ -204,18 +210,22 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
     afterAll(() => warn.mockRestore());
 
     it('production thiếu PKI_MASTER_KEY → ném lỗi', () => {
+      rc.detail('NODE_ENV=production, PKI_MASTER_KEY unset → encrypt() throws PKI_MASTER_KEY error');
       withEnv({ NODE_ENV: 'production', PKI_MASTER_KEY: undefined }, () => expect(() => new PkiKeyVaultService().encrypt('x')).toThrow(/PKI_MASTER_KEY/));
     });
     it('độ dài sai (chuỗi 37 ký tự, 63 hex, 65 hex, 16 byte base64) → ném lỗi', () => {
+      rc.detail('invalid keys tested (all must throw "32 byte" error): 37-char string, 63 hex, 65 hex, 16-byte base64, 31-byte base64');
       for (const bad of ['x'.repeat(37), 'a'.repeat(63), 'a'.repeat(65), Buffer.alloc(16, 1).toString('base64'), Buffer.alloc(31, 1).toString('base64')]) {
         withEnv({ NODE_ENV: 'production', PKI_MASTER_KEY: bad }, () => expect(() => new PkiKeyVaultService().encrypt('x')).toThrow(/32 byte/));
       }
     });
     it('hex-64 và base64 của 32 byte được chấp nhận', () => {
+      rc.detail('valid keys: 64-hex and base64 of 32 bytes → encrypt/decrypt round-trip OK');
       withEnv({ PKI_MASTER_KEY: 'ab'.repeat(32) }, () => expect(new PkiKeyVaultService().decrypt(new PkiKeyVaultService().encrypt('p'))).toBe('p'));
       withEnv({ PKI_MASTER_KEY: Buffer.alloc(32, 7).toString('base64') }, () => expect(new PkiKeyVaultService().decrypt(new PkiKeyVaultService().encrypt('p'))).toBe('p'));
     });
     it('môi trường development thiếu PKI_MASTER_KEY → vẫn ném lỗi (đã bỏ dev fallback)', () => {
+      rc.detail('NODE_ENV=development, PKI_MASTER_KEY unset → encrypt() throws (no dev fallback)');
       withEnv({ NODE_ENV: 'development', PKI_MASTER_KEY: undefined }, () => {
         const v = new PkiKeyVaultService();
         expect(() => v.encrypt('p')).toThrow(/PKI_MASTER_KEY/);
@@ -254,6 +264,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
           if (blobs.some((b) => text.includes(b))) leaked.push(`${name}:ciphertext`);
           if (text.includes(process.env.PKI_MASTER_KEY as string)) leaked.push(`${name}:master-key`);
         }
+        rc.detail(`PkiController outputs inspected: ${outputs.length} (issue, import, revoke, list ×2, CA, CRL, authorities); stored ciphertext blobs checked: ${blobs.length}; response bytes: ${body.length}; captured log calls: ${[...spies, ...conSpies].reduce((n, s) => n + s.mock.calls.length, 0)}; leaks: ${leaked.length}${leaked.length ? ' → ' + leaked.join(', ') : ''}`);
         expect(blobs.length).toBeGreaterThanOrEqual(3);
         expect(leaked).toEqual([]);
         // toPublicCertificate bỏ trường nhạy cảm
@@ -297,6 +308,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
         writes += (text.match(/\bencryptedPrivateKey\s*:\s*this\.vault\.encrypt\(/g) ?? []).length;
         violations.push(...plaintextPrivateKeyWrites(f, text));
       }
+      rc.detail(`files scanned: ${files.length}; private-key fields (from schema.prisma): ${KEY_FIELDS.join(', ')}; writes via vault.encrypt: ${writes} (expected 3: issueForDoctor, importPkcs12, getOrCreateRootCa); plaintext writes: ${violations.length}${violations.length ? ' → ' + violations.join(' ; ') : ''}`);
       expect(writes).toBe(3); // issueForDoctor, importPkcs12, getOrCreateRootCa
       expect(violations).toEqual([]);
     });
@@ -310,10 +322,12 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
         const map = /@map\("([^"]+)"\)/.exec(l)?.[1] ?? '';
         return !/^encrypted/.test(field) || !/^encrypted_/.test(map);
       });
+      rc.detail(`private_key columns in schema.prisma: ${cols.length} (${cols.map((l) => l.trim().split(/\s+/)[0]).join(', ')}); not prefixed 'encrypted': ${bad.length}${bad.length ? ' → ' + bad.join(' ; ') : ''}`);
       expect(bad).toEqual([]);
     });
 
     it('bộ quét thật sự bắt được ghi plaintext (đối chứng)', () => {
+      rc.detail('scanner flags plaintext sample (1 hit) and ignores vault.encrypt sample (0 hits)');
       expect(KEY_FIELDS).toContain('encryptedPrivateKey');
       expect(plaintextPrivateKeyWrites('x.ts', 'create({ data: { encryptedPrivateKey: privateKeyPem } })')).toHaveLength(1);
       expect(plaintextPrivateKeyWrites('x.ts', 'create({ data: { encryptedPrivateKey: this.vault.encrypt(pem) } })')).toHaveLength(0);
@@ -325,6 +339,7 @@ describe('NFR-3 / M2 Encryption coverage (AES-256-GCM)', () => {
     const bad = await exerciseWritePaths(plainVault, 2);
     const s = evaluate(bad);
     const caught = s.formatOk < s.keysStored && s.plaintextLeaks > 0 && s.independentRoundTrip < s.keysStored;
+    rc.detail(`plaintext vault: keys ${s.keysStored}; format OK ${s.formatOk}; plaintext leaks ${s.plaintextLeaks}; independent round-trip ${s.independentRoundTrip}; caught=${caught}`);
     rc.selfCheck('TC-NFR3-ENC-08', caught);
     expect(caught).toBe(true);
     // đối chứng: cùng bộ đánh giá trên vault thật vẫn xanh

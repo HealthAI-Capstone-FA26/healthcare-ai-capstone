@@ -7,7 +7,7 @@ import { AuditLogService } from '../../../src/modules/platform/audit-log/audit-l
 import { AUDITED_READ_RESOURCES } from '../../../src/modules/platform/audit-log/audit-log.constants';
 import { LoginService } from '../../../src/modules/identity-access/auth/login/login.service';
 import { buildInventory, concretePath, EndpointInfo, SRC_ROOT, uuid } from './helpers/inventory';
-import { buildSeedOracle, PRINCIPALS, Principal } from './helpers/oracle';
+import { buildSeedOracle, oracleAllowsPermission, PRINCIPALS, Principal } from './helpers/oracle';
 import { buildMatrixApp, Cell, expectedFor, runMatrix } from './helpers/matrix';
 import {
   expectedAction,
@@ -84,6 +84,13 @@ describe('NFR-3 / M3 Audit logging', () => {
   let leaks = 0;
   let nonHttp: { actor: string; audited: boolean; evidence: string }[] = [];
   let spoof = false;
+
+  /** Role đầu tiên (theo seed thật) được phép gọi TẤT CẢ endpoint đã cho — không giả định ADMIN có quyền nghiệp vụ. */
+  const allowedRole = (eps: EndpointInfo[]): Principal => {
+    const role = PRINCIPALS.find((p) => p !== 'anonymous' && eps.every((e) => e.permissions.every((perm) => oracleAllowsPermission(grants.get(p) ?? [], perm))));
+    if (!role) throw new Error(`Không có role nào trong seed được phép gọi: ${eps.map((e) => e.id).join(', ')}`);
+    return role;
+  };
 
   const hooks = () => ({
     before: () => {
@@ -168,6 +175,7 @@ describe('NFR-3 / M3 Audit logging', () => {
   });
 
   it('TC-NFR3-AUD-01 Phân loại PHI duyệt tay: tập không rỗng, mọi endpoint nằm trong inventory; ghi nhận chênh lệch với AUDITED_READ_RESOURCES', () => {
+    rc.detail(`PHI endpoints: ${phi.length} (GET ${phi.filter((e) => e.method === 'GET').length}, non-GET ${phi.filter((e) => e.method !== 'GET').length}); resource families: ${PHI_RESOURCES.length}; extra endpoints: ${PHI_EXTRA.length}`);
     expect(phi.length).toBeGreaterThan(0);
     for (const x of PHI_EXTRA) expect(inv.endpoints.map((e) => e.id)).toContain(x);
     const readPhiRes = new Set(phi.filter((e) => e.method === 'GET').map((e) => e.path.replace('/api/v1/', '').split('/')[0]));
@@ -178,15 +186,19 @@ describe('NFR-3 / M3 Audit logging', () => {
 
   it('TC-NFR3-AUD-02 Độ phủ: 100% endpoint PHI sinh đúng 1 dòng audit đủ field & đúng giá trị (mọi role được phép)', () => {
     const bad = [...coverage].filter(([, e]) => !e.ok).map(([id, e]) => `${id} → ${e.problems[0]}`);
+    rc.detail(`PHI endpoints: ${phi.length}; measured: ${coverage.size}; audited correctly (exactly 1 row, all fields/values): ${coverage.size - bad.length}; failures: ${bad.length}`);
+    if (bad.length) rc.detail(`failing endpoints: ${bad.slice(0, 20).join(' ; ')}`);
     expect(coverage.size).toBeGreaterThanOrEqual(phi.length - 0); // mọi endpoint PHI phải có ≥1 ô được phép để đo
     expect(bad).toEqual([]);
   });
 
   it('TC-NFR3-AUD-02b occurredAt do DB sinh (@default(now())) và schema khai báo đúng', () => {
+    rc.detail(`schema declares occurredAt @default(now()): ${OCCURRED_AT_DEFAULT_NOW}`);
     expect(OCCURRED_AT_DEFAULT_NOW).toBe(true);
   });
 
   it('TC-NFR3-AUD-03 Bị từ chối: 100% request 401/403 có dòng audit outcome=denied (kể cả anonymous)', () => {
+    rc.detail(`denied (401/403) requests: ${denied.total}, logged outcome=denied: ${denied.logged}; PHI-only: ${denied.phiLogged}/${denied.phiTotal}; unlogged endpoints: ${denied.unlogged.size}`);
     expect(denied.total).toBeGreaterThan(0);
     const bad = [...denied.unlogged].map(([ep, who]) => `${ep} [${who.length} ô]`);
     expect(denied.phiTotal).toBeGreaterThan(0);
@@ -213,6 +225,7 @@ describe('NFR-3 / M3 Audit logging', () => {
         t.markRequest();
         const good = await request(a.getHttpServer()).post('/api/v1/auth/login').send({ email: 'a@b.c', password: 'good-password' });
         await t.settle();
+        rc.detail(`wrong password → HTTP ${bad.status}; correct password → HTTP ${good.status}; audit rows: ${JSON.stringify(lp.rows.map((r: any) => [r.action, r.outcome, r.actorRole]))}`);
         expect(bad.status).toBe(401);
         expect(good.status).toBeLessThan(400);
         expect(lp.rows.map((r: any) => [r.action, r.outcome, r.actorRole])).toEqual([
@@ -252,6 +265,7 @@ describe('NFR-3 / M3 Audit logging', () => {
       const fieldNames: string[] = lp.rows.flatMap((r: any) => r.changes?.fields ?? []);
       const sensitiveNames = fieldNames.filter((f) => /pass|secret|token|otp|signature|private|authorization/i.test(f));
       leaks += sensitiveNames.length;
+      rc.detail(`requests sent: ${calls.length}; canaries: ${canaries.length}; audit rows written: ${lp.rows.length}; canary leaks: ${found.length}${found.length ? ' → ' + found.join(', ') : ''}; sensitive field names listed: ${sensitiveNames.length}${sensitiveNames.length ? ' → ' + sensitiveNames.join(', ') : ''}`);
       expect({ found, sensitiveNames }).toEqual({ found: [], sensitiveNames: [] });
     } finally {
       await a.close();
@@ -261,6 +275,8 @@ describe('NFR-3 / M3 Audit logging', () => {
   it('TC-NFR3-AUD-05 Độ bền: lỗi ghi audit / tra cứu role KHÔNG làm hỏng response', async () => {
     const target = inv.endpoints.find((e) => e.id === `POST /api/v1/patients`)!;
     const read = inv.endpoints.find((e) => e.id === `GET /api/v1/patients/:id`)!;
+    const role = allowedRole([target, read]);
+    rc.detail(`role dùng để gọi (được seed cấp quyền cho POST /patients + GET /patients/:id): ${role}`);
     const statusWith = async (opts: any) => {
       const lp = makeAuditPrisma(opts);
       const a = await buildMatrixApp({ controllers: inv.controllers.filter((c) => /patient\.controller/.test(c.file)), grants, audit: { prisma: lp, enabled: true } });
@@ -269,7 +285,7 @@ describe('NFR-3 / M3 Audit logging', () => {
         const out: number[] = [];
         for (const ep of [target, read]) {
           t.markRequest();
-          const r = await (request(a.getHttpServer()) as any)[ep.method.toLowerCase()](concretePath(ep.path)).set('x-test-role', 'ADMIN').send({});
+          const r = await (request(a.getHttpServer()) as any)[ep.method.toLowerCase()](concretePath(ep.path)).set('x-test-role', role).send({});
           await t.settle();
           out.push(r.status);
         }
@@ -279,13 +295,19 @@ describe('NFR-3 / M3 Audit logging', () => {
       }
     };
     const healthy = await statusWith({});
+    rc.detail(`healthy audit: POST/GET statuses = [${healthy.join(', ')}]`);
     expect(healthy.every((s) => s < 400)).toBe(true);
-    expect(await statusWith({ failCreate: true })).toEqual(healthy);
-    expect(await statusWith({ failUserLookup: true })).toEqual(healthy);
+    const failCreate = await statusWith({ failCreate: true });
+    rc.detail(`audit write fails: statuses = [${failCreate.join(', ')}] (expected same as healthy)`);
+    expect(failCreate).toEqual(healthy);
+    const failLookup = await statusWith({ failUserLookup: true });
+    rc.detail(`role lookup fails: statuses = [${failLookup.join(', ')}] (expected same as healthy)`);
+    expect(failLookup).toEqual(healthy);
   });
 
   it('TC-NFR3-AUD-06 Append-only: AuditLogController chỉ có GET và chỉ ADMIN; ghi nhận bảo vệ mức DB', () => {
     const eps = inv.endpoints.filter((e) => e.controller === AuditLogController.name);
+    rc.detail(`AuditLogController endpoints: ${eps.length} (${eps.map((e) => e.id).join(', ')}); non-GET: ${eps.filter((e) => e.method !== 'GET').length}`);
     expect(eps.length).toBeGreaterThan(0);
     expect(eps.filter((e) => e.method !== 'GET')).toEqual([]);
     for (const r of recs.filter((x) => x.ep.controller === AuditLogController.name)) {
@@ -332,6 +354,7 @@ describe('NFR-3 / M3 Audit logging', () => {
       const wired = params.includes(AuditLogService);
       return { actor, audited: wired && auditRefs.length > 0, evidence: `AuditLogService được inject: ${wired}; file ngoài module audit-log tham chiếu AuditLogService: ${auditRefs.length}` };
     });
+    nonHttp.forEach((a) => rc.detail(`${a.actor}: audited=${a.audited}; ${a.evidence}`));
     expect(actors.length).toBe(NON_HTTP_ACTORS);
     let n = 1;
     for (const a of nonHttp.filter((x) => !x.audited)) {
@@ -349,8 +372,10 @@ describe('NFR-3 / M3 Audit logging', () => {
     const a = await buildMatrixApp({ controllers: ctl, grants, audit: { prisma: lp, enabled: true } });
     const t = trackAudit(a);
     try {
+      const role = allowedRole(inv.endpoints.filter((e) => e.id === 'GET /api/v1/patients/:id'));
+      rc.detail(`role dùng để gọi GET /api/v1/patients/:id: ${role}`);
       t.markRequest();
-      await request(a.getHttpServer()).get(`/api/v1/patients/${uuid(1)}`).set('x-test-role', 'ADMIN').set('x-forwarded-for', '6.6.6.6');
+      await request(a.getHttpServer()).get(`/api/v1/patients/${uuid(1)}`).set('x-test-role', role).set('x-forwarded-for', '6.6.6.6');
       await t.settle();
       spoof = lp.rows[0]?.ipAddress === '6.6.6.6';
       if (spoof) {
@@ -360,6 +385,7 @@ describe('NFR-3 / M3 Audit logging', () => {
           repro: 'GET /api/v1/patients/:id với header X-Forwarded-For: 6.6.6.6 → audit_logs.ip_address = 6.6.6.6 (TC-NFR3-AUD-09)',
         });
       }
+      rc.detail(`request header X-Forwarded-For=6.6.6.6 → audit ip_address=${lp.rows[0]?.ipAddress}; spoofed=${spoof} (expected false)`);
       expect(spoof).toBe(false);
     } finally {
       await a.close();
@@ -381,6 +407,7 @@ describe('NFR-3 / M3 Audit logging', () => {
       const cov = evaluateCoverage(off);
       const audited = [...cov.values()].filter((e) => e.ok).length;
       const caught = cov.size > 0 && audited === 0;
+      rc.detail(`audit middleware OFF: sampled endpoints ${sample.length}; measured ${cov.size}; audited ${audited} (expected 0); caught=${caught}`);
       rc.selfCheck('TC-NFR3-AUD-08', caught);
       expect(caught).toBe(true);
       // đối chứng dương: cùng bộ đánh giá trên app có middleware vẫn đo được endpoint đạt

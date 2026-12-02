@@ -58,6 +58,7 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
     if (token !== null) r = r.set('Authorization', `Bearer ${token}`);
     const res = await r;
     results.push({ name, status: res.status, ok: res.status === expected });
+    rc.detail(`case '${name}': HTTP ${res.status} (expected ${expected}) → ${res.status === expected ? 'OK' : 'MISMATCH'}`);
     expect({ name, status: res.status }).toEqual({ name, status: expected });
   };
 
@@ -117,12 +118,14 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
         status = e instanceof UnauthorizedException ? 401 : 500;
       }
       results.push({ name, status, ok: status === 401 });
+      rc.detail(`refresh case '${name}': ${status} (expected 401) → ${status === 401 ? 'OK' : 'MISMATCH'}`);
       expect({ name, status }).toEqual({ name, status: 401 });
     };
 
     it('refresh hợp lệ → cấp token mới', async () => {
       const rt = await open();
       await expect(login.refreshToken({ refreshToken: rt } as any)).resolves.toBeDefined();
+      rc.detail("refresh case 'valid': new token pair issued (expected success)");
     });
     it('session không tồn tại → 401', async () => {
       const rt = token.signRefreshToken('u-active', 24);
@@ -167,6 +170,7 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
       await expect(c.handle({}, undefined)).rejects.toBeInstanceOf(UnauthorizedException);
       await expect(c.handle({}, 'wrong')).rejects.toBeInstanceOf(UnauthorizedException);
       await expect(c.handle({}, 's3cret')).resolves.toEqual({ ok: true });
+      rc.detail('secret set: header missing → 401; header wrong → 401; header correct → {ok:true}');
     });
 
     it('Zalo webhook: CHƯA đặt secret → KHÔNG được nhận request ẩn danh (fail-closed)', async () => {
@@ -186,6 +190,7 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
           repro: 'new ZaloBotWebhookController(config{}, link).handle(body, undefined)  (TC-NFR3-AC-08)',
         });
       }
+      rc.detail(`Zalo webhook, secret NOT set: anonymous request accepted = ${accepted} (expected false → fail-closed)`);
       expect(accepted).toBe(false);
     });
 
@@ -195,6 +200,7 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
 
     it('PayOS webhook: signature đúng được chấp nhận; thiếu/sai/bị sửa dữ liệu bị từ chối', () => {
       const a = adapter('payos-key');
+      rc.detail(`PayOS verify: correct=${a.verifyWebhookSignature(data, hmac('payos-key'))} (true), empty=${a.verifyWebhookSignature(data, '')} (false), other key=${a.verifyWebhookSignature(data, hmac('other-key'))} (false), tampered amount=${a.verifyWebhookSignature({ ...data, amount: 1 }, hmac('payos-key'))} (false)`);
       expect(a.verifyWebhookSignature(data, hmac('payos-key'))).toBe(true);
       expect(a.verifyWebhookSignature(data, '')).toBe(false);
       expect(a.verifyWebhookSignature(data, hmac('other-key'))).toBe(false);
@@ -213,6 +219,7 @@ describe('NFR-3 / M1 Access control — xác thực JWT/session thật (AC-05) v
           repro: 'new PayOsPaymentGatewayAdapter(config{}).verifyWebhookSignature(data, HMAC_SHA256("", payload))  (TC-NFR3-AC-08)',
         });
       }
+      rc.detail(`PayOS webhook, PAYOS_CHECKSUM_KEY NOT set: HMAC("") signature accepted = ${accepted} (expected false → fail-closed)`);
       expect(accepted).toBe(false);
     });
   });

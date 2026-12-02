@@ -17,6 +17,8 @@ import { LatestVitalSessionQueryDto } from '../dtos/latest-vital-session-query.d
 import { JwtAuthGuard } from '../../../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../../../common/decorators/permissions.decorator';
+import { CurrentUser } from '../../../../../common/decorators/current-user.decorator';
+import { RequestUser } from '../../../../identity-access/auth/strategies/jwt.strategy';
 import { Action, Resource, Scope } from '../../../../../common/constants/permissions.dictionary';
 
 /**
@@ -37,7 +39,7 @@ export class VitalInputController {
 
     /**
      * POST /vital-sessions
-     * Body: encounterId, patientId, recordedByUserId, measuredAt?, notes?,
+     * Body: encounterId, patientId, recordedByUserId? (bỏ qua - lấy từ JWT), measuredAt?, notes?,
      *       pulse?, systolicBp?, diastolicBp?, temperature?, respiratoryRate?, spo2?, height?, weight?
      *
      * BMI được hệ thống tự động tính khi có cả height và weight — điều dưỡng không cần tính tay.
@@ -53,8 +55,9 @@ export class VitalInputController {
             'BMI tự động tính nếu có đủ chiều cao + cân nặng. Sau khi lưu, hệ thống tự chạy phát hiện bất thường ở background.',
     })
     @ApiCreatedResponse({ description: 'Đã tạo phiên ghi nhận sinh hiệu, kèm các chỉ số đã lưu.' })
-    async record(@Body() dto: RecordVitalSignsDto) {
-        return this.vitalInputService.recordVitalSigns(dto);
+    async record(@Body() dto: RecordVitalSignsDto, @CurrentUser() user: RequestUser) {
+        // Người ghi nhận LUÔN là user trong JWT; `recordedByUserId` trong body (nếu có) bị bỏ qua.
+        return this.vitalInputService.recordVitalSigns(dto, user.userId);
     }
 
     /**

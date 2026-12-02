@@ -18,9 +18,14 @@ export class RecordVitalSignsDto extends VitalMeasurementsDto {
     @IsString()
     patientId: string;
 
-    @ApiProperty({ description: 'ID người dùng (điều dưỡng) thực hiện ghi nhận' })
+    @ApiPropertyOptional({
+        description:
+            'DEPRECATED - bị bỏ qua. Người ghi nhận luôn là người dùng đang đăng nhập (JWT). Giữ field để client cũ vẫn gửi được.',
+        deprecated: true,
+    })
+    @IsOptional()
     @IsString()
-    recordedByUserId: string;
+    recordedByUserId?: string;
 
     @ApiPropertyOptional({
         description: 'Thời điểm đo (ISO 8601). Mặc định là thời điểm gọi API nếu không truyền.',
