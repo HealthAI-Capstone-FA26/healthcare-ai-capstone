@@ -321,6 +321,10 @@ export class GuestAppointmentService {
     if (!slot || slot.status !== 'free') {
       throw new BadRequestException('Slot không tồn tại hoặc đã hết chỗ');
     }
+    // Lịch làm việc đã bị huỷ thì không cho đặt (slot có thể vẫn 'free')
+    if (slot.schedule.status === 'cancelled') {
+      throw new BadRequestException('Lịch làm việc của bác sĩ đã bị huỷ, vui lòng chọn khung giờ khác');
+    }
     if (slot.schedule.doctorId !== doctorId) {
       throw new BadRequestException('Slot không thuộc bác sĩ đã chọn');
     }

@@ -221,9 +221,8 @@ export class QueueTicketService {
         appointment: {
           include: {
             patient: true,
-            doctor: {
-              include: { user: true },
-            },
+            // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+            doctor: true,
             slot: true,
           },
         },
@@ -250,9 +249,8 @@ export class QueueTicketService {
         appointment: {
           include: {
             patient: true,
-            doctor: {
-              include: { user: true },
-            },
+            // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+            doctor: true,
             slot: true,
             encounter: {
               select: { encounterId: true, encounterCode: true },
@@ -329,9 +327,8 @@ export class QueueTicketService {
         where: { appointmentId: dto.appointmentId },
         include: {
           patient: true,
-          doctor: {
-            include: { user: true },
-          },
+          // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+          doctor: true,
           slot: true,
         },
       });

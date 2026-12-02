@@ -84,13 +84,13 @@ export class PatientService {
 
     const duplicatePatient = duplicateConditions.length
       ? await tx.patient.findFirst({
-          where: { OR: duplicateConditions },
-          select: {
-            identityNumber: true,
-            insuranceNumber: true,
-            email: true,
-          },
-        })
+        where: { OR: duplicateConditions },
+        select: {
+          identityNumber: true,
+          insuranceNumber: true,
+          email: true,
+        },
+      })
       : null;
 
     if (duplicatePatient) {
