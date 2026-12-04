@@ -34,6 +34,16 @@ export class QueueTicketController {
     return this.queueTicketService.issueWalkInTicket(clientIp);
   }
 
+  // [MỚI] Quầy bấm "Gọi số tiếp theo": server tự chọn vé đầu hàng (online ưu tiên, FIFO).
+  @Patch('call-next')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({ summary: 'Gọi số tiếp theo ở đầu hàng đợi (chỉ reception staff)' })
+  callNext(@Body() dto: CallQueueTicketDto) {
+    return this.queueTicketService.callNext(dto);
+  }
+
   @Patch(':id/call')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, PermissionsGuard)

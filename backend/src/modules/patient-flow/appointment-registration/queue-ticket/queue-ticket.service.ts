@@ -260,12 +260,12 @@ export class QueueTicketService {
       },
     });
 
-    // Sắp theo đúng thứ tự ưu tiên: online trước at_hospital, urgent lên đầu nhóm, FIFO nội bộ.
+    // Sắp theo compareQueueTickets: FIFO theo giờ vào hàng, vé online được cộng bonus ưu tiên.
     return tickets.sort(compareQueueTickets);
   }
 
   // PATCH /queue-tickets/:id/call — chỉ reception staff.
-  // Bắt buộc FIFO: chỉ được gọi số đang đứng ĐẦU hàng đợi WAITING trong ngày (theo compareQueueTickets),
+  // Chỉ được gọi số đang đứng ĐẦU hàng đợi WAITING trong ngày (theo compareQueueTickets),
   // không cho phép dequeue nhảy cóc số ở giữa hàng đợi.
   async call(ticketId: string, dto: CallQueueTicketDto) {
     const ticket = await this.findById(ticketId);
@@ -281,44 +281,72 @@ export class QueueTicketService {
       // Serialize các quầy gọi số đồng thời trong cùng ngày để giữ chặt thứ tự FIFO
       await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`queue-call:${ticketDateKey}`}))`;
 
-      const waitingTickets = await tx.queueTicket.findMany({
-        where: {
-          ticketDate: ticket.ticketDate,
-          status: QueueTicketStatus.WAITING,
-        },
-        include: {
-          appointment: {
-            select: { priority: true },
-          },
-        },
-      });
-
-      const [head] = waitingTickets.sort(compareQueueTickets);
+      const head = await this.findQueueHead(tx, ticket.ticketDate);
       if (head && head.ticketId !== ticketId) {
         throw new BadRequestException(
-          `Hàng đợi hoạt động theo FIFO: cần gọi số đầu hàng đợi (${this.ticketLabel(head)}) trước, không thể gọi nhảy cóc`,
+          `Hàng đợi hoạt động theo thứ tự ưu tiên: cần gọi số đầu hàng đợi (${this.ticketLabel(head)}) trước, không thể gọi nhảy cóc`,
         );
       }
 
-      return tx.queueTicket
-        .update({
-          where: { ticketId, status: QueueTicketStatus.WAITING },
-          data: {
-            status: QueueTicketStatus.CALLED,
-            calledAt: new Date(),
-            counterNumber: dto.counterNumber,
-          },
-        })
-        .catch((error) => {
-          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-            throw new BadRequestException('Số thứ tự này vừa được gọi bởi quầy khác');
-          }
-          throw error;
-        });
+      return this.markCalled(tx, ticketId, dto.counterNumber);
     });
 
     await this.emitQueueEvent(QUEUE_TICKET_EVENT.CALLED, called);
     await this.notifyPatientCalled(called, ticket.appointment?.patient ?? null);
+    return called;
+  }
+
+  // [MỚI] Lấy vé đứng ĐẦU hàng đợi WAITING của 1 ngày theo compareQueueTickets. Chỉ select các cột dùng
+  // để xếp thứ tự (không join appointment như trước) nên nhẹ hơn khi hàng dài; chọn min O(n), không sort cả mảng.
+  private async findQueueHead(tx: Prisma.TransactionClient, ticketDate: Date) {
+    const waiting = await tx.queueTicket.findMany({
+      where: { ticketDate, status: QueueTicketStatus.WAITING },
+      select: { ticketId: true, ticketPrefix: true, ticketNumber: true, issuedAt: true },
+    });
+    if (waiting.length === 0) return null;
+    return waiting.reduce((best, t) => (compareQueueTickets(t, best) < 0 ? t : best));
+  }
+
+  // [MỚI] waiting -> called. Guard status=WAITING ngay trong where: 2 quầy gọi cùng lúc thì request đến sau bị P2025.
+  private markCalled(tx: Prisma.TransactionClient, ticketId: string, counterNumber?: string) {
+    return tx.queueTicket
+      .update({
+        where: { ticketId, status: QueueTicketStatus.WAITING },
+        data: { status: QueueTicketStatus.CALLED, calledAt: new Date(), counterNumber },
+      })
+      .catch((error) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+          throw new BadRequestException('Số thứ tự này vừa được gọi bởi quầy khác');
+        }
+        throw error;
+      });
+  }
+
+  // [MỚI] PATCH /queue-tickets/call-next — quầy bấm "Gọi số tiếp theo", server tự chọn vé đầu hàng.
+  // Không cần FE biết ticketId nên không còn lỗi "nhảy cóc" khi 2 quầy cùng bấm vào 1 vé: quầy đến sau
+  // (sau khi lấy được advisory lock) sẽ nhận vé kế tiếp thay vì bị từ chối.
+  async callNext(dto: CallQueueTicketDto) {
+    const ticketDate = toDateOnlyUTC(getHospitalWallClockNow());
+    const ticketDateKey = ticketDate.toISOString().slice(0, 10);
+
+    const called = await this.prisma.$transaction(async (tx) => {
+      // Cùng lock key với call() để 2 đường gọi số không chạy song song
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`queue-call:${ticketDateKey}`}))`;
+
+      const head = await this.findQueueHead(tx, ticketDate);
+      if (!head) {
+        throw new NotFoundException('Hàng đợi hiện không có số nào đang chờ');
+      }
+      return this.markCalled(tx, head.ticketId, dto.counterNumber);
+    });
+
+    await this.emitQueueEvent(QUEUE_TICKET_EVENT.CALLED, called);
+    // Chỉ lấy đúng 2 cột cần để gửi thông báo, không đưa hồ sơ bệnh nhân vào response/log.
+    const withPatient = await this.prisma.queueTicket.findUnique({
+      where: { ticketId: called.ticketId },
+      select: { appointment: { select: { patient: { select: { patientId: true, userId: true } } } } },
+    });
+    await this.notifyPatientCalled(called, withPatient?.appointment?.patient ?? null);
     return called;
   }
 

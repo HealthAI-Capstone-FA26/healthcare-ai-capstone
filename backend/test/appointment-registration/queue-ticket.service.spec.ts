@@ -162,6 +162,49 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
     });
   });
 
+  // ---------------------------------------------------------------- callNext
+  describe('callNext', () => {
+    it('UTCID01 [N]: server picks the head itself — online arriving 10 minutes after an at-hospital ticket is called first', async () => {
+      prisma.queueTicket.findMany.mockResolvedValue([
+        { ticketId: 't-b', ticketPrefix: 'B', ticketNumber: 1, issuedAt: new Date('2026-11-20T01:00:00Z') },
+        { ticketId: 't-a', ticketPrefix: 'A', ticketNumber: 1, issuedAt: new Date('2026-11-20T01:10:00Z') },
+      ]);
+      prisma.queueTicket.update.mockResolvedValue({
+        ticketId: 't-a', ticketPrefix: 'A', ticketNumber: 1, status: 'called', counterNumber: 'Quầy 2', ticketDate: new Date('2026-11-20'), calledAt: new Date(),
+      });
+      prisma.queueTicket.findUnique.mockResolvedValue({ appointment: { patient: { patientId: 'pat-1', userId: 'u-1' } } });
+
+      const result = await service.callNext({ counterNumber: 'Quầy 2' } as any);
+
+      expect(prisma.queueTicket.update).toHaveBeenCalledWith(expect.objectContaining({ where: { ticketId: 't-a', status: 'waiting' } }));
+      expect(result.status).toBe('called');
+      expect(eventEmitter.emit).toHaveBeenCalledWith(QUEUE_TICKET_EVENT.CALLED, expect.objectContaining({ counterNumber: 'Quầy 2' }));
+      expect(notificationService.enqueue).toHaveBeenCalled();
+    });
+
+    it('UTCID02 [A]: empty queue -> NotFoundException, nothing is updated', async () => {
+      prisma.queueTicket.findMany.mockResolvedValue([]);
+
+      await expect(service.callNext({ counterNumber: 'Quầy 1' } as any)).rejects.toThrow(NotFoundException);
+      expect(prisma.queueTicket.update).not.toHaveBeenCalled();
+    });
+
+    it('UTCID03 [N]: at-hospital ticket that already waited longer than the online bonus is called before a newer online ticket', async () => {
+      prisma.queueTicket.findMany.mockResolvedValue([
+        { ticketId: 't-a', ticketPrefix: 'A', ticketNumber: 1, issuedAt: new Date('2026-11-20T01:20:00Z') },
+        { ticketId: 't-b', ticketPrefix: 'B', ticketNumber: 1, issuedAt: new Date('2026-11-20T01:00:00Z') },
+      ]);
+      prisma.queueTicket.update.mockResolvedValue({
+        ticketId: 't-b', ticketPrefix: 'B', ticketNumber: 1, status: 'called', counterNumber: null, ticketDate: new Date('2026-11-20'), calledAt: new Date(),
+      });
+      prisma.queueTicket.findUnique.mockResolvedValue({ appointment: null });
+
+      await service.callNext({} as any);
+
+      expect(prisma.queueTicket.update).toHaveBeenCalledWith(expect.objectContaining({ where: { ticketId: 't-b', status: 'waiting' } }));
+    });
+  });
+
   // ---------------------------------------------------------------- done
   describe('done', () => {
     const receptionist: any = { userId: 'recep-01', permissions: [] };
@@ -293,7 +336,7 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
   });
 });
 
-describe('compareQueueTickets (F-04: FIFO by arrival time, A breaks ties with B)', () => {
+describe('compareQueueTickets (F-04: FIFO by arrival time, online gets a 15-minute priority bonus)', () => {
   const t = (prefix: 'A' | 'B', n: number, priority?: string, issuedAt = '2026-11-20T08:00:00.000Z'): any => ({
     ticketPrefix: prefix,
     ticketNumber: n,
@@ -302,29 +345,30 @@ describe('compareQueueTickets (F-04: FIFO by arrival time, A breaks ties with B)
   });
   const order = (list: any[]) => [...list].sort(compareQueueTickets).map((x) => `${x.ticketPrefix}${x.ticketNumber}`);
 
-  it('UTCID01 [N]: B enqueued earlier stays ahead of A enqueued later', () => {
-    expect(order([t('A', 5, 'normal', '2026-11-20T08:05:00.000Z'), t('B', 1, 'normal', '2026-11-20T08:00:00.000Z')])).toEqual(['B1', 'A5']);
+  it('UTCID01 [N]: A enqueued up to 15 minutes after B is still ahead of B', () => {
+    expect(order([t('B', 1, 'normal', '2026-11-20T08:00:00.000Z'), t('A', 5, 'normal', '2026-11-20T08:10:00.000Z')])).toEqual(['A5', 'B1']);
   });
 
-  it('UTCID01b [B]: A is prioritized over B when both are enqueued within the same minute', () => {
-    expect(order([t('B', 1, 'normal', '2026-11-20T08:00:10.000Z'), t('A', 5, 'normal', '2026-11-20T08:00:45.000Z')])).toEqual(['A5', 'B1']);
+  it('UTCID01b [B]: boundary — exactly 15 minutes later ties and A wins; 1 second later B stays ahead (no minute-bucket artifacts)', () => {
+    expect(order([t('B', 1, 'normal', '2026-11-20T08:00:00.000Z'), t('A', 5, 'normal', '2026-11-20T08:15:00.000Z')])).toEqual(['A5', 'B1']);
+    expect(order([t('B', 1, 'normal', '2026-11-20T08:00:00.000Z'), t('A', 5, 'normal', '2026-11-20T08:15:01.000Z')])).toEqual(['B1', 'A5']);
   });
 
-  it('UTCID02 [N]: same prefix and priority -> FIFO by arrival time / ticket number', () => {
+  it('UTCID02 [N]: same prefix -> FIFO by arrival time / ticket number', () => {
     expect(order([t('B', 3), t('B', 1), t('B', 2)])).toEqual(['B1', 'B2', 'B3']);
   });
 
-  it('UTCID03 [N]: priority does not reorder tickets — strictly FIFO by arrival time', () => {
+  it('UTCID03 [N]: appointment.priority (urgent/emergency, out of scope) is ignored — only arrival time and prefix matter', () => {
     expect(
       order([
         t('A', 1, 'normal', '2026-11-20T08:00:00.000Z'),
         t('A', 2, 'urgent', '2026-11-20T08:05:00.000Z'),
         t('B', 1, 'emergency', '2026-11-20T08:02:00.000Z'),
       ]),
-    ).toEqual(['A1', 'B1', 'A2']);
+    ).toEqual(['A1', 'A2', 'B1']);
   });
 
   it('UTCID04 [B]: same arrival time and different prefix -> A precedes B regardless of priority', () => {
     expect(order([t('B', 9, 'emergency', '2026-11-20T08:00:00.000Z'), t('A', 1, 'normal', '2026-11-20T08:00:00.000Z')])).toEqual(['A1', 'B9']);
   });
-});
+}); 

@@ -19,42 +19,38 @@ export enum QueueTicketStatus {
   CANCELLED = 'cancelled',
 }
 
-// Rank càng nhỏ càng được ưu tiên, áp dụng CHO CÙNG 1 prefix (urgent chỉ lên đầu nhóm của mình,
-// không vượt ranh giới online/at_hospital). Riêng `emergency` xử lý riêng ở compareQueueTickets
-// bên dưới vì nó vượt cả ranh giới prefix — quyết định chốt cho Câu hỏi mở #2 Phase 5.
-export const QUEUE_TICKET_PRIORITY_RANK: Record<string, number> = {
-  emergency: 0,
-  urgent: 1,
-  normal: 2,
-};
+// Ưu tiên online KHÔNG tuyệt đối: vé online (prefix A) được tính như thể đã vào hàng sớm hơn thực tế
+// ONLINE_PRIORITY_BONUS_MS. Hệ quả: A đến sau B tối đa 15 phút vẫn được gọi trước B, còn B đã chờ
+// lâu hơn 15 phút thì A mới đến không chen lên được (chống bỏ đói vé at_hospital).
+// Muốn FIFO thuần: đặt = 0. Muốn ưu tiên online mạnh hơn: tăng giá trị này.
+// urgent/emergency nằm ngoài phạm vi nên KHÔNG có rank theo priority ở đây.
+export const ONLINE_PRIORITY_BONUS_MS = 15 * 60_000;
 
 // Chuẩn hoá 1 Date về mốc 00:00 UTC để so khớp với cột ticket_date (@db.Date).
 export function toDateOnlyUTC(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-// appointment có thể null: ticket walk-in được cấp trước khi có appointment.
-type QueueTicketWithPriority = QueueTicket & { appointment?: { priority: string } | null };
+type QueueTicketOrderable = Pick<QueueTicket, 'ticketPrefix' | 'ticketNumber' | 'issuedAt'>;
 
-// Thứ tự hiển thị/gọi số (thuần FIFO theo mốc phút):
-//  1. Khác phút (`Math.floor(issuedAt / 60_000)`): ai vào trước đứng trước, không phân biệt priority hay prefix.
-//  2. Chung 1 phút: prefix `A` (online) ưu tiên trước `B` (at_hospital).
-//  3. Chung 1 phút và cùng prefix: FIFO theo `issuedAt` chính xác, rồi `ticketNumber`.
-export function compareQueueTickets(a: QueueTicketWithPriority, b: QueueTicketWithPriority): number {
-  const timeA = a.issuedAt ? new Date(a.issuedAt).getTime() : 0;
-  const timeB = b.issuedAt ? new Date(b.issuedAt).getTime() : 0;
-  const minuteA = Math.floor(timeA / 60_000);
-  const minuteB = Math.floor(timeB / 60_000);
-  if (minuteA !== minuteB) {
-    return minuteA - minuteB;
-  }
+// "Giờ vào hàng hiệu lực" dùng để xếp thứ tự — nhỏ hơn = đứng trước. Một nguồn duy nhất cho mọi nơi
+// cần thứ tự hàng đợi (màn hình, gọi số, ước lượng thời gian chờ ở StatisticsService).
+export function queueSortTime(ticket: QueueTicketOrderable): number {
+  const issued = ticket.issuedAt ? new Date(ticket.issuedAt).getTime() : 0;
+  return ticket.ticketPrefix === QueueTicketPrefix.ONLINE ? issued - ONLINE_PRIORITY_BONUS_MS : issued;
+}
+
+// Thứ tự hiển thị/gọi số:
+//  1. Giờ vào hàng hiệu lực (queueSortTime): online được cộng bonus, at_hospital giữ nguyên giờ thật.
+//  2. Bằng nhau: prefix `A` (online) trước `B`.
+//  3. Vẫn bằng: `ticketNumber`.
+// Không còn gom theo phút (Math.floor) — cách cũ khiến kết quả phụ thuộc ranh giới phút trên đồng hồ.
+export function compareQueueTickets(a: QueueTicketOrderable, b: QueueTicketOrderable): number {
+  const diff = queueSortTime(a) - queueSortTime(b);
+  if (diff !== 0) return diff;
 
   if (a.ticketPrefix !== b.ticketPrefix) {
-    return a.ticketPrefix < b.ticketPrefix ? -1 : 1;
-  }
-
-  if (timeA !== timeB) {
-    return timeA - timeB;
+    return a.ticketPrefix === QueueTicketPrefix.ONLINE ? -1 : 1;
   }
 
   return a.ticketNumber - b.ticketNumber;
