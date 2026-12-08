@@ -7,12 +7,12 @@ export class FindConsentsQueryDto {
   @IsUUID()
   patientId?: string;
 
-  @ApiPropertyOptional({ description: 'active | revoked' })
+  @ApiPropertyOptional({ description: 'active | revoked | expired' })
   @IsOptional()
   @IsString()
   status?: string;
 
-  @ApiPropertyOptional({ description: 'data_processing | treatment_consent | telehealth_consent' })
+  @ApiPropertyOptional({ description: 'ai_assisted_analysis | ai_model_training' })
   @IsOptional()
   @IsString()
   policyType?: string;

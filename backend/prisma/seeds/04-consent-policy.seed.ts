@@ -15,7 +15,7 @@ import { LEGAL_DOCUMENTS, LEGAL_DOCUMENT_BY_CODE } from './legal/legal-documents
  * ── Quy tắc: văn bản pháp lý (manifest) <-> ConsentPolicy <-> file PDF ──────────────────────
  * Mỗi policy có `policyCode` và `policyType` duy nhất, trỏ tới `contentUrl` của 1 văn bản luật
  * trong manifest (nhiều policy có thể cùng căn cứ 1 văn bản luật, vd Luật BVDLCN / NĐ 356 cho AI).
- * Seed sẽ báo lỗi nếu `legalDoc` không có trong manifest hoặc có văn bản trong manifest chưa có policy nào.
+ * Seed sẽ báo lỗi nếu `legalDoc` không có trong manifest; văn bản không được policy nào dùng thì bỏ qua.
  *
  * ── Phạm vi (đồ án) ─────────────────────────────────────────────────────────────────────────
  * Cơ sở không có phiếu đồng ý do pháp lý soạn, nên `contentUrl` trỏ tới văn bản luật làm căn cứ.
@@ -48,42 +48,6 @@ interface PolicySeed {
 }
 
 const POLICIES: PolicySeed[] = [
-    {
-        // Luật Bảo vệ dữ liệu cá nhân: đồng ý xử lý dữ liệu cá nhân, gồm dữ liệu sức khỏe.
-        policyCode: 'CONSENT-DATA-PROCESSING-V1',
-        policyType: 'data_processing',
-        version: 'v1.0',
-        legalDoc: 'LAW-PDPL-91-2025',
-        effectiveFrom: new Date('2026-01-01'),
-        effectiveTo: null,
-    },
-    {
-        // Nghị định 356/2025/NĐ-CP: hướng dẫn Luật BVDLCN; dữ liệu cá nhân nhạy cảm (gồm tình trạng sức khỏe).
-        policyCode: 'CONSENT-SENSITIVE-DATA-V1',
-        policyType: 'sensitive_data_processing',
-        version: 'v1.0',
-        legalDoc: 'DECREE-356-2025',
-        effectiveFrom: new Date('2026-01-01'),
-        effectiveTo: null,
-    },
-    {
-        // Thông tư 13/2025/TT-BYT: lập, lưu trữ, khai thác hồ sơ bệnh án điện tử.
-        policyCode: 'CONSENT-EMR-V1',
-        policyType: 'electronic_medical_record',
-        version: 'v1.0',
-        legalDoc: 'CIRCULAR-13-2025-BYT',
-        effectiveFrom: new Date('2025-07-21'),
-        effectiveTo: null,
-    },
-    {
-        // Luật KCB (bản hợp nhất): đồng ý khám, chữa bệnh sau khi được thông tin, giải thích.
-        policyCode: 'CONSENT-TREATMENT-V1',
-        policyType: 'treatment_consent',
-        version: 'v1.0',
-        legalDoc: 'LAW-KCB-2023-CONSOLIDATED',
-        effectiveFrom: new Date('2024-01-01'),
-        effectiveTo: null,
-    },
     {
         // Nghị định 356/2025/NĐ-CP: đồng ý xử lý dữ liệu sức khỏe nhạy cảm bởi công cụ AI hỗ trợ phân tích lâm sàng.
         policyCode: 'CONSENT-AI-ANALYSIS-V1',
@@ -172,8 +136,14 @@ function legalKey(code: string): string {
     return `${LEGAL_PREFIX}/${doc.code}/${doc.localFile}`;
 }
 
+/** Chỉ các văn bản đang được policy sử dụng. */
+function usedDocuments() {
+    const used = new Set(POLICIES.map((p) => p.legalDoc));
+    return LEGAL_DOCUMENTS.filter((doc) => used.has(doc.code));
+}
+
 async function uploadLegalDocuments(storage: Storage): Promise<void> {
-    for (const doc of LEGAL_DOCUMENTS) {
+    for (const doc of usedDocuments()) {
         await uploadPdf(storage, legalKey(doc.code), join(FILES_ROOT, 'legal', 'files', doc.localFile));
         if (!doc.verified) console.warn(`  ! ${doc.code} chưa được xác thực với nguồn chính thống — cần rà soát pháp lý.`);
     }
@@ -182,19 +152,14 @@ async function uploadLegalDocuments(storage: Storage): Promise<void> {
 // ─────────────────────────────────── Seed ───────────────────────────────────
 
 function validatePolicies(): void {
-    const used = new Set<string>();
     const codes = new Set<string>();
     const types = new Set<string>();
     for (const p of POLICIES) {
         if (!LEGAL_DOCUMENT_BY_CODE.has(p.legalDoc)) throw new Error(`${p.policyCode}: legalDoc không có trong manifest: ${p.legalDoc}`);
         if (codes.has(p.policyCode)) throw new Error(`Trùng policyCode: ${p.policyCode}`);
         if (types.has(p.policyType)) throw new Error(`Trùng policyType: ${p.policyType}`);
-        used.add(p.legalDoc);
         codes.add(p.policyCode);
         types.add(p.policyType);
-    }
-    for (const doc of LEGAL_DOCUMENTS) {
-        if (!used.has(doc.code)) throw new Error(`Văn bản ${doc.code} trong manifest chưa có policy nào.`);
     }
 }
 
@@ -225,16 +190,18 @@ export async function seedConsentPolicies(prisma: PrismaService): Promise<void> 
         });
     }
 
-    // Dọn các policy cũ không còn trong danh sách (vd: FINANCIAL / INVASIVE / REFUSAL từ lần seed trước).
-    // Nếu đã có consent tham chiếu tới policy cũ thì FK sẽ chặn xoá -> chỉ cảnh báo, không làm hỏng seed.
+    // Xoá policy không còn trong danh sách. Policy đã có consent tham chiếu thì FK chặn xoá:
+    // đóng hiệu lực (effectiveTo = hôm qua) để API không trả về nữa, vẫn giữ lịch sử.
     const keep = POLICIES.map((p) => p.policyCode);
     const stale = await prisma.consentPolicy.findMany({ where: { policyCode: { notIn: keep } }, select: { policyCode: true } });
-    for (const s of stale) {
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    for (const { policyCode } of stale) {
         try {
-            await prisma.consentPolicy.delete({ where: { policyCode: s.policyCode } });
-            console.log(`  - đã xoá policy cũ: ${s.policyCode}`);
+            await prisma.consentPolicy.delete({ where: { policyCode } });
+            console.log(`  - đã xoá policy cũ: ${policyCode}`);
         } catch {
-            console.warn(`  ! không xoá được ${s.policyCode} (đang được consent tham chiếu) — xử lý thủ công.`);
+            await prisma.consentPolicy.update({ where: { policyCode }, data: { effectiveTo: yesterday } });
+            console.log(`  - đã ngừng hiệu lực policy cũ (còn consent tham chiếu): ${policyCode}`);
         }
     }
 

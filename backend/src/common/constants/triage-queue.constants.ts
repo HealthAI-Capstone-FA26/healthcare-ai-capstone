@@ -21,11 +21,9 @@ export const TRIAGE_QUEUE_PRIORITY_RANK: Record<string, number> = {
   normal: 2,
 };
 
-// Danh sách policy bắt buộc phải có consent active trước khi cho phép complete-registration.
-// LƯU Ý: danh sách này cần đội nghiệp vụ/pháp lý xác nhận lại trước khi lên production, hiện lấy
-// theo 2 policy bắt buộc nhất — data_processing và treatment_consent — không chặn
-// financial_responsibility (xem module3.md mục 2, quyết định "Policy bắt buộc trước khi vào queue").
-export const MANDATORY_CONSENT_POLICY_TYPES: string[] = ['data_processing', 'treatment_consent'];
+// Policy bắt buộc phải có consent active trước khi complete-registration.
+// Hiện chỉ còn 2 policy AI, đều là tự nguyện, nên không bắt buộc policy nào.
+export const MANDATORY_CONSENT_POLICY_TYPES: string[] = [];
 
 type TriageQueueEntryWithPriority = Pick<TriageQueueEntry, 'priority' | 'queueOrder'>;
 

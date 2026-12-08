@@ -1,5 +1,6 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../../prisma/prisma.service';
+import { notExpired } from '../../patient-flow/reception-intake/consent/consent-expiry.util';
 
 export const AI_MODEL_TRAINING_POLICY_TYPE = 'ai_model_training';
 export const AI_TRAINING_ELIGIBLE_VERDICTS = ['true_positive', 'false_positive'] as const;
@@ -18,6 +19,7 @@ export class AiTrainingDataService {
             where: {
                 status: 'active',
                 policy: { policyType: AI_MODEL_TRAINING_POLICY_TYPE },
+                ...notExpired(),
             },
             select: { patientId: true },
             distinct: ['patientId'],
