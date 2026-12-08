@@ -57,6 +57,16 @@ export class AppointmentController {
     return this.appointmentService.createPatientForAppointment(id, dto);
   }
 
+  @Get(':id/visit-summary')
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.READ}:${Scope.OWN}`)
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiOperation({
+    summary: 'Tổng hợp kết quả khám sau khi hoàn thành (sinh hiệu, chẩn đoán, cận lâm sàng, tư vấn, đơn thuốc đã ký)',
+  })
+  getVisitSummary(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.appointmentService.getVisitSummary(id, user);
+  }
+
   @Get(':id')
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.READ}:${Scope.OWN}`)
   @UseGuards(JwtAuthGuard, PermissionsGuard)

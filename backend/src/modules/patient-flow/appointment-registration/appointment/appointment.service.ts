@@ -204,6 +204,100 @@ export class AppointmentService {
     return appointment;
   }
 
+  /**
+   * Trả về bản tổng hợp đầy đủ của 1 lượt khám gắn với lịch hẹn cho chính chủ hồ sơ hoặc nhân viên.
+   */
+  async getVisitSummary(appointmentId: string, currentUser: RequestUser) {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      include: {
+        patient: true,
+        doctor: true,
+        slot: true,
+        queueTicket: true,
+        encounter: {
+          include: {
+            chiefComplaint: true,
+            vitalSignSessions: {
+              orderBy: { measuredAt: 'desc' },
+              take: 1,
+              include: {
+                observations: {
+                  include: { item: true },
+                },
+              },
+            },
+            diagnoses: {
+              orderBy: [
+                { diagnosisType: 'desc' },
+                { isPrimary: 'desc' },
+                { diagnosedAt: 'desc' },
+              ],
+            },
+            treatmentConsultation: true,
+            diagnosticOrders: {
+              orderBy: { orderedAt: 'asc' },
+              include: {
+                items: {
+                  where: { status: { not: 'cancelled' } },
+                  include: {
+                    service: true,
+                    task: {
+                      include: {
+                        result: {
+                          include: {
+                            values: {
+                              include: { parameter: true },
+                            },
+                            attachments: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            prescriptions: {
+              where: { status: 'signed' },
+              orderBy: { signedAt: 'desc' },
+              include: {
+                items: {
+                  include: { drug: true },
+                },
+              },
+            },
+            followUpAppointment: {
+              include: {
+                doctor: true,
+                slot: true,
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!appointment) {
+      throw new NotFoundException('Không tìm thấy lịch hẹn');
+    }
+
+    const isStaff =
+      hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.ALL) ||
+      hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.GROUP);
+
+    if (!isStaff) {
+      const isOwner =
+        appointment.bookedByUserId === currentUser.userId ||
+        appointment.patient?.userId === currentUser.userId;
+      if (!isOwner) {
+        throw new ForbiddenException('Bạn không có quyền xem kết quả khám này');
+      }
+    }
+
+    return appointment;
+  }
+
   // POST /appointments/sync-patient — chỉ áp dụng cho case matched nhưng chưa xác nhận.
   // Lễ tân phải xác nhận đồng thời CCCD và số điện thoại của suggestedPatient.
   async syncPatient(dto: SyncPatientDto) {
