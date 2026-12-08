@@ -1,14 +1,10 @@
-/** Cộng số tháng; nếu tháng đích không có ngày tương ứng thì lấy ngày cuối tháng (31/08 + 6 -> 28/02). */
-export function addMonths(date: Date, months: number): Date {
-  const result = new Date(date);
-  result.setUTCDate(1);
-  result.setUTCMonth(result.getUTCMonth() + months);
-  const lastDay = new Date(Date.UTC(result.getUTCFullYear(), result.getUTCMonth() + 1, 0)).getUTCDate();
-  result.setUTCDate(Math.min(date.getUTCDate(), lastDay));
-  return result;
-}
-
-/** Điều kiện "chưa hết hạn". effectiveTo NULL = consent cũ, không thời hạn. */
+/**
+ * Điều kiện "chưa hết hạn" cho Consent.
+ * Model Consent không có cột effectiveTo — hiệu lực của consent đi theo ConsentPolicy:
+ * policy.effectiveTo NULL = vô thời hạn, ngược lại phải >= thời điểm hiện tại.
+ *
+ * Trả về dưới dạng AND để có thể spread cạnh `policy: { policyType }` mà không ghi đè nhau.
+ */
 export const notExpired = (now = new Date()) => ({
-  OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }],
+  AND: [{ policy: { OR: [{ effectiveTo: null }, { effectiveTo: { gte: now } }] } }],
 });

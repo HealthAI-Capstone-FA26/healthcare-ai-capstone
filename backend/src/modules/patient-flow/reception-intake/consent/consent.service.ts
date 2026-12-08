@@ -2,8 +2,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Request } from 'express';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
-import { CreateConsentDto, DEFAULT_CONSENT_DURATION_MONTHS } from './dto/create-consent.dto';
-import { addMonths, notExpired } from './consent-expiry.util';
+import { CreateConsentDto } from './dto/create-consent.dto';
+import { notExpired } from './consent-expiry.util';
 import { RevokeConsentDto } from './dto/revoke-consent.dto';
 import { FindConsentsQueryDto } from './dto/find-consent-query.dto';
 
@@ -36,7 +36,6 @@ export class ConsentService {
         signatureType: dto.signatureType,
         signatureDataUrl: dto.signatureDataUrl,
         signedAt,
-        effectiveTo: addMonths(signedAt, dto.durationMonths ?? DEFAULT_CONSENT_DURATION_MONTHS),
         // Schema v2: witnessedByUserId NOT NULL -> luôn ghi user thực hiện thao tác (lễ tân tại quầy hoặc chính
         // tài khoản bệnh nhân khi ký online). `witnessedAtCounter` trong body chỉ còn mang tính thông tin.
         witnessedByUserId: currentUser.userId,

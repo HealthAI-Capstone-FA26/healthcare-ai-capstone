@@ -7,8 +7,8 @@ const LOCK_TTL_SECONDS = 5 * 60;
 const LOCK_KEY = 'expire-consents';
 
 /**
- * Hằng ngày: consent 'active' có effectiveTo đã qua -> 'expired' (xoá mềm, giữ lịch sử chữ ký).
- * Consent đã 'revoked' hoặc không có effectiveTo được giữ nguyên.
+ * Hằng ngày: consent 'active' mà policy tương ứng đã hết hiệu lực (ConsentPolicy.effectiveTo đã qua)
+ * -> 'expired' (xoá mềm, giữ lịch sử chữ ký). Consent đã 'revoked' hoặc thuộc policy vô thời hạn được giữ nguyên.
  */
 @Injectable()
 export class ExpireConsentsCron {
@@ -36,7 +36,7 @@ export class ExpireConsentsCron {
 
   async run(now = new Date()) {
     const result = await this.prisma.consent.updateMany({
-      where: { status: 'active', effectiveTo: { lt: now } },
+      where: { status: 'active', policy: { effectiveTo: { lt: now } } },
       data: { status: 'expired' },
     });
     this.logger.log(`Đã chuyển ${result.count} consent sang 'expired'`);
