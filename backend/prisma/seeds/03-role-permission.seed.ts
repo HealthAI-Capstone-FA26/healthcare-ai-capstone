@@ -43,144 +43,104 @@ const SCOPE_RANK: Record<string, number> = {
     [Scope.ALL]: 3,
 };
 
-// Quyền cơ bản cho MỌI role đã đăng nhập: tài khoản cá nhân, thông báo, ETA hàng đợi, đặt/điều phối lịch.
+// Quyền cơ bản cho MỌI role đã đăng nhập. Chỉ để ở đây quyền mà role nào cũng thực sự dùng.
+// Danh sách bác sĩ / slot trống là API public nên không cần cấp quyền.
 const COMMON_GRANTS: Grant[] = [
     grant(Resource.USER, [READ, UPDATE], Scope.OWN), // logout, change-password, /users/me, /notifications*
-    grant(Resource.ROLE, [READ], Scope.OWN), // GET /admin/permissions
     grant(Resource.ORGANIZATION, [READ], Scope.OWN), // GET /statistics/eta*
-    grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.OWN),
-    grant(Resource.APPOINTMENT_SLOT, [READ], Scope.GROUP), // xem slot trống khi đặt lịch
-    grant(Resource.CONSENT_POLICY, [READ], Scope.GROUP), // nội dung chính sách đồng ý (xử lý dữ liệu, huấn luyện AI)
-    grant(Resource.DOCTOR, [READ], Scope.GROUP), // danh sách bác sĩ: chọn bác sĩ khi đặt lịch, điều phối khám
-    grant(Resource.DOCTOR_DEPARTMENT, [READ], Scope.GROUP), // chuyên khoa / phòng khám
 ];
 
+// Mỗi grant phải tương ứng với ít nhất 1 route/nhánh service hiện có. Có API mới thì mới thêm quyền.
 const ROLE_GRANTS: Record<string, Grant[]> = {
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // PATIENT — cổng bệnh nhân (SE01 đặt lịch, SE03 thanh toán, SE06 xem đơn thuốc/tái khám). Chỉ dữ liệu của mình.
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // PATIENT: chỉ dữ liệu của mình.
     [ACTOR_ROLE.PATIENT]: [
-        grant(Resource.PATIENT, CRU, Scope.OWN), // tự tạo / cập nhật hồ sơ của mình
-        grant(Resource.APPOINTMENT, CRU, Scope.OWN), // đặt / xem / đổi / huỷ lịch của mình
-        grant(Resource.QUEUE_TICKET, [READ], Scope.OWN), // xem số thứ tự của mình
-        grant(Resource.INVOICE, [READ], Scope.OWN), // xem / tải hoá đơn PDF
-        grant(Resource.PAYMENT, [CREATE, READ], Scope.OWN), // tự thanh toán QR/PayOS
-        grant(Resource.PRESCRIPTION, [READ], Scope.OWN), // xem / tải đơn thuốc
-        grant(Resource.CARE_PLAN, [READ], Scope.OWN), // xem lịch tái khám & hướng dẫn điều trị
-        grant(Resource.CONSENT, [READ, UPDATE], Scope.OWN), // xem / rút đồng ý (huấn luyện AI) — quyền chủ thể dữ liệu
+        grant(Resource.PATIENT, CRU, Scope.OWN),
+        grant(Resource.APPOINTMENT, CRU, Scope.OWN),
+        grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.OWN),
+        grant(Resource.CONSENT_POLICY, [READ], Scope.GROUP),
+        grant(Resource.INVOICE, [READ], Scope.OWN),
+        grant(Resource.PAYMENT, [CREATE, READ], Scope.OWN),
+        grant(Resource.PRESCRIPTION, [READ], Scope.OWN),
     ],
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // RECEPTIONIST — SE01 tiếp đón + SE03 thu phí. Không có dữ liệu lâm sàng ngoài lý do khám.
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // RECEPTIONIST: tiếp đón + thu phí.
     [ACTOR_ROLE.RECEPTIONIST]: [
-        grant(Resource.PATIENT, CRU, Scope.GROUP), // tạo / tra cứu / cập nhật hồ sơ hành chính
-        grant(Resource.APPOINTMENT, CRU, Scope.GROUP), // đặt lịch hộ bệnh nhân
-        grant(Resource.APPOINTMENT, [UPDATE], Scope.ALL), // sync-patient / confirm / no-show / cancel
-        grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.GROUP), // xem lịch bác sĩ khi xếp lịch
-        grant(Resource.QUEUE_TICKET, [CREATE, READ], Scope.GROUP), // cấp số cho bệnh nhân vãng lai
-        grant(Resource.QUEUE_TICKET, [UPDATE], Scope.ALL), // gọi số / kết thúc lượt gọi
-        grant(Resource.ENCOUNTER, CRU, Scope.GROUP), // mở lượt khám khi check-in
-        grant(Resource.CHIEF_COMPLAINT, CRU, Scope.GROUP), // ghi nhận lý do khám / triệu chứng
-        grant(Resource.IDENTITY_VERIFICATION, [CREATE, READ], Scope.GROUP), // xác minh CCCD / thẻ BHYT
-        grant(Resource.PAYER, [READ], Scope.GROUP), // tra cứu đơn vị bảo hiểm khi xác minh thẻ
-        grant(Resource.CONSENT, CRU, Scope.GROUP), // thu thập đồng ý xử lý dữ liệu / huấn luyện AI
-        grant(Resource.DOCTOR_QUEUE_ENTRY, [READ], Scope.GROUP), // theo dõi hàng đợi bác sĩ
-        grant(Resource.INVOICE, CRU, Scope.ALL), // lập / sửa hoá đơn (không xoá)
-        grant(Resource.PAYMENT, [CREATE, UPDATE], Scope.ALL), // thu tiền mặt / xác nhận đối soát
+        grant(Resource.PATIENT, CRU, Scope.GROUP),
+        grant(Resource.APPOINTMENT, [CREATE, READ], Scope.GROUP),
+        grant(Resource.APPOINTMENT, [UPDATE], Scope.ALL), // confirm / check-in / no-show / cancel
+        grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.OWN),
+        grant(Resource.QUEUE_TICKET, [READ], Scope.GROUP),
+        grant(Resource.QUEUE_TICKET, [UPDATE], Scope.ALL),
+        grant(Resource.ENCOUNTER, CRU, Scope.GROUP),
+        grant(Resource.CHIEF_COMPLAINT, [CREATE, READ], Scope.GROUP),
+        grant(Resource.IDENTITY_VERIFICATION, [CREATE, READ], Scope.GROUP),
+        grant(Resource.CONSENT_POLICY, [READ], Scope.GROUP),
+        grant(Resource.CONSENT, CRU, Scope.GROUP),
+        grant(Resource.DOCTOR_QUEUE_ENTRY, [READ], Scope.GROUP),
+        grant(Resource.INVOICE, CRU, Scope.ALL),
+        grant(Resource.PAYMENT, [CREATE, UPDATE], Scope.ALL),
         grant(Resource.PAYMENT, [READ], Scope.GROUP),
     ],
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // NURSE — SE02 đo sinh hiệu, phân luồng vào phòng bác sĩ.
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // NURSE: sinh hiệu + phân luồng.
     [ACTOR_ROLE.NURSE]: [
         grant(Resource.PATIENT, [READ], Scope.GROUP),
-        grant(Resource.ENCOUNTER, [READ, UPDATE], Scope.GROUP), // route-doctor, xem lượt khám
+        grant(Resource.ENCOUNTER, [READ, UPDATE], Scope.GROUP), // route-doctor
         grant(Resource.CHIEF_COMPLAINT, [READ], Scope.GROUP),
-        grant(Resource.DOCTOR_QUEUE_ENTRY, [CREATE, READ, UPDATE], Scope.GROUP), // triage: đưa bệnh nhân vào hàng đợi bác sĩ
-        grant(Resource.OBSERVATION, CRU, Scope.GROUP), // sinh hiệu, BMI, cờ cảnh báo (không xoá)
-        grant(Resource.DEVICE, [READ], Scope.GROUP), // thiết bị đo (huyết áp, SpO2, nhiệt kế)
+        grant(Resource.DOCTOR_QUEUE_ENTRY, [READ, UPDATE], Scope.GROUP),
+        grant(Resource.OBSERVATION, CRU, Scope.GROUP),
         grant(Resource.PROCEDURE, [READ], Scope.GROUP),
-        grant(Resource.MEDICATION, [READ], Scope.GROUP),
-        grant(Resource.ALLERGY, [READ], Scope.ALL), // xem dị ứng / bệnh nền để cảnh báo (không sửa)
+        grant(Resource.ALLERGY, [READ], Scope.ALL),
         grant(Resource.CONDITION, [READ], Scope.ALL),
     ],
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // LAB_STAFF — SE04 thực hiện cận lâm sàng: xét nghiệm máu, ECG, siêu âm tim, X-quang.
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // LAB_STAFF: thực hiện cận lâm sàng. Không cập nhật lượt khám.
     [ACTOR_ROLE.LAB_STAFF]: [
         grant(Resource.PATIENT, [READ], Scope.GROUP),
-        grant(Resource.ENCOUNTER, [READ, UPDATE], Scope.GROUP),
-        grant(Resource.ORGANIZATION, [READ], Scope.GROUP), // danh sách phòng Lab
-        grant(Resource.DEVICE, [READ], Scope.GROUP), // máy ECG / siêu âm / X-quang
-        grant(Resource.PROCEDURE, [READ, UPDATE], Scope.GROUP), // tiếp nhận & cập nhật trạng thái lab task
-        grant(Resource.OBSERVATION, CRUD, Scope.GROUP), // kết quả xét nghiệm, ECG, cảnh báo
-        grant(Resource.IMAGING_STUDY, CRU, Scope.GROUP), // tải lên / cập nhật ảnh siêu âm, X-quang
+        grant(Resource.ENCOUNTER, [READ], Scope.GROUP),
+        grant(Resource.ORGANIZATION, [READ], Scope.GROUP), // phòng Lab
+        grant(Resource.PROCEDURE, [READ, UPDATE], Scope.GROUP),
+        grant(Resource.OBSERVATION, CRUD, Scope.GROUP),
     ],
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // DOCTOR — SE02 khám & chỉ định, SE05 kết luận, SE06 kê đơn & hẹn tái khám.
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // DOCTOR: khám, chỉ định, kết luận, kê đơn.
     [ACTOR_ROLE.DOCTOR]: [
-        grant(Resource.APPOINTMENT, [READ], Scope.GROUP),
-        grant(Resource.APPOINTMENT, [CREATE], Scope.GROUP), // đặt lịch tái khám cho bệnh nhân
-        grant(Resource.APPOINTMENT, [UPDATE], Scope.OWN), // bắt đầu / hoàn tất khám
+        grant(Resource.APPOINTMENT, [CREATE, READ], Scope.GROUP),
+        grant(Resource.APPOINTMENT, [UPDATE], Scope.OWN),
+        grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.OWN),
         grant(Resource.PATIENT, [READ], Scope.GROUP),
         grant(Resource.ENCOUNTER, [READ, UPDATE], Scope.GROUP),
         grant(Resource.CHIEF_COMPLAINT, [READ], Scope.GROUP),
         grant(Resource.DOCTOR_QUEUE_ENTRY, [READ, UPDATE], Scope.GROUP),
-        grant(Resource.CONDITION, [DELETE], Scope.GROUP), // gỡ chẩn đoán nhập sai
-        grant(Resource.CONDITION, CRU, Scope.ALL), // chẩn đoán ICD-10 + tiền sử bệnh
+        grant(Resource.CONDITION, CRU, Scope.ALL),
+        grant(Resource.CONDITION, [DELETE], Scope.GROUP),
         grant(Resource.ALLERGY, CRU, Scope.ALL),
-        grant(Resource.IMMUNIZATION, [READ], Scope.GROUP), // tiền sử tiêm chủng
-        grant(Resource.PROCEDURE, CRU, Scope.GROUP), // chỉ định xét nghiệm / thăm dò
-        grant(Resource.OBSERVATION, CRU, Scope.GROUP), // phát hiện lâm sàng + xem kết quả
-        grant(Resource.IMAGING_STUDY, [READ], Scope.GROUP), // xem ảnh siêu âm / X-quang
-        grant(Resource.CARE_PLAN, CRU, Scope.GROUP), // kế hoạch điều trị / tư vấn / hẹn tái khám
-        grant(Resource.MEDICATION, [READ], Scope.GROUP), // danh mục thuốc quốc gia
-        grant(Resource.PRESCRIPTION, CRU, Scope.OWN), // kê đơn, ký số (update)
-        grant(Resource.PRESCRIPTION, [READ], Scope.GROUP), // xem đơn cũ của bệnh nhân (tương tác thuốc)
-        grant(Resource.CONSENT, [READ], Scope.GROUP), // kiểm tra đồng ý trước khi dùng AI / dữ liệu huấn luyện
+        grant(Resource.PROCEDURE, CRU, Scope.GROUP),
+        grant(Resource.OBSERVATION, CRU, Scope.GROUP),
+        grant(Resource.CARE_PLAN, [READ, UPDATE], Scope.GROUP),
+        grant(Resource.MEDICATION, [READ], Scope.GROUP),
+        grant(Resource.PRESCRIPTION, CRU, Scope.OWN),
+        grant(Resource.PRESCRIPTION, [READ], Scope.GROUP), // xem đơn của bệnh nhân (own = chỉ đơn của chính mình)
+        grant(Resource.CONSENT_POLICY, [READ], Scope.GROUP),
+        grant(Resource.CONSENT, [READ], Scope.GROUP),
     ],
 
-    // ─────────────────────────────────────────────────────────────────────────────────────────
-    // ADMIN — chỉ quản trị: tài khoản, phân quyền, nhân sự, danh mục, cấu hình, báo cáo vận hành.
-    // Không có quyền lâm sàng (patient, encounter, observation, condition, allergy, prescription, procedure,
-    // care-plan, chief-complaint, imaging-study, immunization, consent, identity-verification).
-    // Scope all bao hàm group và own nên ADMIN vẫn qua được các route dùng chung (user/role/doctor... scope own/group).
-    // ─────────────────────────────────────────────────────────────────────────────────────────
+    // ADMIN: chỉ quản trị và giám sát vận hành, không có quyền lâm sàng.
     [ACTOR_ROLE.ADMIN]: [
-        // Tài khoản & phân quyền
-        grant(Resource.USER, CRUD, Scope.ALL), // tạo / khoá tài khoản nhân viên
-        grant(Resource.ROLE, CRUD, Scope.ALL), // /admin/roles/:id/permissions
-
-        // Nhân sự & tổ chức
-        grant(Resource.DOCTOR, CRUD, Scope.ALL), // hồ sơ bác sĩ
-        grant(Resource.DOCTOR_DEPARTMENT, CRUD, Scope.ALL), // chuyên khoa
-        grant(Resource.DOCTOR_SCHEDULE, CRUD, Scope.ALL), // lịch làm việc
-        grant(Resource.PROVIDER, CRUD, Scope.ALL),
-        grant(Resource.ORGANIZATION, CRUD, Scope.ALL), // cơ sở, phòng khám, phòng Lab
-
-        // Cấu hình hệ thống & danh mục
-        grant(Resource.APPOINTMENT_SLOT, CRUD, Scope.ALL), // cấu hình khung giờ
-        grant(Resource.SECURITY_CONFIG, CRUD, Scope.ALL), // cấu hình bảo mật, tra cứu audit log
-        grant(Resource.CONSENT_POLICY, CRUD, Scope.ALL), // chính sách đồng ý
-        grant(Resource.MEDICATION, CRUD, Scope.ALL), // danh mục thuốc (nội dung danh mục, không phải đơn thuốc)
-        grant(Resource.DEVICE, CRUD, Scope.ALL), // thiết bị
-        grant(Resource.SUPPLY, CRUD, Scope.ALL), // vật tư
-        grant(Resource.PAYER, CRUD, Scope.ALL), // đơn vị bảo hiểm / bảng giá
-
-        // Báo cáo & giám sát vận hành (chỉ đọc, không chỉnh sửa nghiệp vụ)
+        grant(Resource.USER, [READ, UPDATE], Scope.ALL),
+        grant(Resource.ROLE, [READ, UPDATE], Scope.ALL),
+        grant(Resource.DOCTOR, [CREATE, UPDATE], Scope.ALL),
+        grant(Resource.DOCTOR_SCHEDULE, CRU, Scope.ALL),
+        grant(Resource.ORGANIZATION, CRUD, Scope.ALL),
+        grant(Resource.SECURITY_CONFIG, CRU, Scope.ALL),
+        grant(Resource.CONSENT_POLICY, [READ], Scope.ALL),
+        grant(Resource.MEDICATION, [READ], Scope.ALL),
         grant(Resource.APPOINTMENT, [READ], Scope.ALL),
         grant(Resource.QUEUE_TICKET, [READ], Scope.ALL),
         grant(Resource.DOCTOR_QUEUE_ENTRY, [READ], Scope.ALL),
-        grant(Resource.INVOICE, [READ], Scope.ALL), // báo cáo doanh thu
+        grant(Resource.INVOICE, [READ], Scope.ALL),
+        grant(Resource.INVOICE, [CREATE, UPDATE], Scope.GROUP), // /examination-fees (service chỉ cho ADMIN)
         grant(Resource.PAYMENT, [READ], Scope.ALL),
-        grant(Resource.CLAIM, [READ], Scope.ALL),
-        grant(Resource.CLAIMS_TRANSACTION, [READ], Scope.ALL),
-        grant(Resource.PAYER_TRANSITION, [READ], Scope.ALL),
     ],
 };
 

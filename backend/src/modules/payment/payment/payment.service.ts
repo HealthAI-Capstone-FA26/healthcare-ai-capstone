@@ -357,6 +357,14 @@ export class PaymentService {
   }
 
   /** GET /payments/:id — đã login. */
+  async getInvoiceId(paymentId: string): Promise<string> {
+    const payment = await this.prisma.payment.findUnique({ where: { paymentId }, select: { invoiceId: true } });
+    if (!payment) {
+      throw new NotFoundException(`Không tìm thấy giao dịch thanh toán ${paymentId}`);
+    }
+    return payment.invoiceId;
+  }
+
   async getById(paymentId: string) {
     let payment = await this.prisma.payment.findUnique({
       where: { paymentId },

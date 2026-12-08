@@ -388,7 +388,8 @@ export class PrescriptionService {
     }
 
     // GET /prescriptions
-    findMany(query: FindPrescriptionsQueryDto) {
+    // ownerUserId: chỉ trả đơn thuốc thuộc hồ sơ bệnh nhân của user này
+    findMany(query: FindPrescriptionsQueryDto, ownerUserId?: string) {
         const where: Prisma.PrescriptionWhereInput = {};
         if (query.encounterId) {
             where.encounterId = query.encounterId;
@@ -396,8 +397,11 @@ export class PrescriptionService {
         if (query.doctorId) {
             where.doctorId = query.doctorId;
         }
-        if (query.patientId) {
-            where.encounter = { patientId: query.patientId };
+        if (query.patientId || ownerUserId) {
+            where.encounter = {
+                ...(query.patientId ? { patientId: query.patientId } : {}),
+                ...(ownerUserId ? { patient: { userId: ownerUserId } } : {}),
+            };
         }
         if (query.status) {
             where.status = query.status;

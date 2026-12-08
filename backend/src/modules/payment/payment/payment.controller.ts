@@ -7,6 +7,8 @@ import { Action, Resource, Scope } from '../../../common/constants/permissions.d
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { PaymentService } from './payment.service';
+import { InvoiceService } from '../invoice/invoice.service';
+import { assertOwnerOrStaff } from '../../../common/utils/ownership.util';
 import { CreateCashPaymentDto } from './dtos/create-cash-payment.dto';
 import { ConfirmCashPaymentDto } from './dtos/confirm-cash-payment.dto';
 import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-payment.dto';
@@ -22,7 +24,10 @@ import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-paymen
 @UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller('payments')
 export class PaymentController {
-  constructor(private readonly paymentService: PaymentService) {}
+  constructor(
+    private readonly paymentService: PaymentService,
+    private readonly invoiceService: InvoiceService,
+  ) {}
 
   @Post('cash')
   @RequirePermissions(`${Resource.PAYMENT}:${Action.CREATE}:${Scope.ALL}`)
@@ -54,14 +59,22 @@ export class PaymentController {
   @Get(':id')
   @RequirePermissions(`${Resource.PAYMENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Chi tiết 1 giao dịch thanh toán — đã login' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
+  async findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: RequestUser) {
+    // Kiểm tra quyền TRƯỚC getById vì getById có thể đối soát và cập nhật giao dịch
+    await this.assertCanReadInvoice(await this.paymentService.getInvoiceId(id), user);
     return this.paymentService.getById(id);
   }
 
   @Get()
   @RequirePermissions(`${Resource.PAYMENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Lịch sử thanh toán của 1 hoá đơn — đã login' })
-  findByInvoice(@Query('invoiceId', ParseUUIDPipe) invoiceId: string) {
+  async findByInvoice(@Query('invoiceId', ParseUUIDPipe) invoiceId: string, @CurrentUser() user: RequestUser) {
+    await this.assertCanReadInvoice(invoiceId, user);
     return this.paymentService.findByInvoice(invoiceId);
+  }
+
+  private async assertCanReadInvoice(invoiceId: string, user: RequestUser) {
+    const invoice = await this.invoiceService.findById(invoiceId);
+    assertOwnerOrStaff(user, Resource.PAYMENT, invoice.patient?.userId);
   }
 }

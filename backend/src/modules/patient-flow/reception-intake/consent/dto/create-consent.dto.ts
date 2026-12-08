@@ -1,11 +1,14 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
+import { IsBoolean, IsEnum, IsIn, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export enum SignatureType {
   E_SIGNATURE_DRAW = 'e_signature_draw',
   OTP_CONFIRMED = 'otp_confirmed',
   CHECKBOX_CLICK = 'checkbox_click',
 }
+
+export const CONSENT_DURATION_MONTHS = [3, 6] as const;
+export const DEFAULT_CONSENT_DURATION_MONTHS = 6;
 
 export class CreateConsentDto {
   @ApiProperty()
@@ -39,4 +42,9 @@ export class CreateConsentDto {
   @IsOptional()
   @IsBoolean()
   witnessedAtCounter?: boolean;
+
+  @ApiPropertyOptional({ enum: CONSENT_DURATION_MONTHS, default: DEFAULT_CONSENT_DURATION_MONTHS })
+  @IsOptional()
+  @IsIn(CONSENT_DURATION_MONTHS)
+  durationMonths?: (typeof CONSENT_DURATION_MONTHS)[number];
 }

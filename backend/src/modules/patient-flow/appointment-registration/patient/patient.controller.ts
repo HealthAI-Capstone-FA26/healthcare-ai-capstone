@@ -62,8 +62,8 @@ export class PatientController {
   @Get(':id')
   @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Xem chi tiết hồ sơ bệnh nhân' })
-  findOne(@Param('id') id: string) {
-    return this.patientService.findById(id);
+  findOne(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.patientService.getFullProfile(id, user);
   }
 
   @Get(':id/full')

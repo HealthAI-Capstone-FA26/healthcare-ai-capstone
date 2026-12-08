@@ -7,6 +7,7 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
 import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { PrescriptionService } from './prescription.service';
+import { assertOwnerOrStaff, canReadBeyondOwn } from '../../../common/utils/ownership.util';
 import { CreatePrescriptionDto } from './dtos/create-prescription.dto';
 import { UpdatePrescriptionItemsDto } from './dtos/update-prescription-items.dto';
 import { PrescriptionItemDto } from './dtos/prescription-item.dto';
@@ -101,14 +102,17 @@ export class PrescriptionController {
     @Get(':id')
     @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.READ}:${Scope.OWN}`)
     @ApiOperation({ summary: 'Chi tiết đơn thuốc kèm items (tên thuốc)' })
-    findOne(@Param('id') id: string) {
-        return this.prescriptionService.findById(id);
+    async findOne(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+        const prescription = await this.prescriptionService.findById(id);
+        assertOwnerOrStaff(user, Resource.PRESCRIPTION, prescription.encounter?.patient?.userId);
+        return prescription;
     }
 
     @Get()
     @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.READ}:${Scope.OWN}`)
     @ApiOperation({ summary: 'Liệt kê đơn thuốc theo bộ lọc (encounterId, doctorId, status)' })
-    findMany(@Query() query: FindPrescriptionsQueryDto) {
-        return this.prescriptionService.findMany(query);
+    findMany(@Query() query: FindPrescriptionsQueryDto, @CurrentUser() user: RequestUser) {
+        const ownerUserId = canReadBeyondOwn(user, Resource.PRESCRIPTION) ? undefined : user.userId;
+        return this.prescriptionService.findMany(query, ownerUserId);
     }
 }
