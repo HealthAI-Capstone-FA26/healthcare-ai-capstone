@@ -15,6 +15,8 @@ import time
 import numpy as np
 import torch
 
+from utils.timing import sync_device
+
 BUNDLE_VERSION = 1
 
 
@@ -49,7 +51,7 @@ class Detector(object):
         return ((x - self.center) / self.scale).astype(np.float32)
 
     @torch.no_grad()
-    def score(self, x, stride=None, batch_size=256, seed=0, nan_policy="raise"):
+    def score(self, x, stride=None, batch_size=256, seed=0, nan_policy="raise", timing=None):
         """
         x: (T, C) tín hiệu RAW (chưa scale)  ->  điểm bất thường theo từng điểm, shape (T,)
 
@@ -59,6 +61,9 @@ class Detector(object):
         window phủ thì lấy trung bình.
         Model có lấy mẫu nhiễu khuếch tán, nên seed được cố định và RNG toàn cục được khôi phục sau đó
         -> cùng input luôn cho cùng kết quả.
+
+        timing: dict rỗng (tùy chọn) sẽ được điền n_windows, stride, model_seconds (thời gian model.anomaly_score +
+        chuyển kết quả về CPU, đã đồng bộ GPU). Không truyền -> không đo, hành vi y hệt cũ. Xem score_timed().
         """
         x = self._prepare(x, nan_policy)
         T, win = len(x), self.win_size
@@ -72,6 +77,8 @@ class Detector(object):
         if starts[-1] != T - win:
             starts.append(T - win)
 
+        if timing is not None:
+            timing.update(n_windows=len(starts), stride=stride, model_seconds=0.0)
         acc, cnt = np.zeros(T), np.zeros(T)
         cuda_devs = [self.device.index or 0] if self.device.type == "cuda" else []
         self.model.eval()
@@ -80,7 +87,12 @@ class Detector(object):
             for i in range(0, len(starts), batch_size):
                 idx = starts[i:i + batch_size]
                 batch = torch.from_numpy(np.stack([x[s:s + win] for s in idx])).to(self.device)
+                if timing is not None:
+                    sync_device(self.device)
+                    t0 = time.perf_counter()
                 sc = self.model.anomaly_score(batch).float().cpu().numpy()      # (B, L)
+                if timing is not None:
+                    timing["model_seconds"] += time.perf_counter() - t0
                 for s, row in zip(idx, sc):
                     acc[s:s + win] += row
                     cnt[s:s + win] += 1
@@ -88,6 +100,28 @@ class Detector(object):
         if not np.isfinite(out).all():
             raise RuntimeError("Model trả về điểm không hữu hạn (NaN/Inf)")
         return out
+
+    def score_timed(self, x, **kw):
+        """
+        Như score() nhưng trả thêm thời gian: (scores, info) với info = {seconds (end-to-end), model_seconds,
+        n_points, n_windows, stride}. GPU được đồng bộ trước và sau. Điểm trả về y hệt score().
+        """
+        info = {}
+        sync_device(self.device)
+        t0 = time.perf_counter()
+        out = self.score(x, timing=info, **kw)
+        sync_device(self.device)
+        info.update(seconds=time.perf_counter() - t0, n_points=int(len(out)))
+        return out, info
+
+    def warmup(self, x, n_windows=4, **kw):
+        """Chạy thử trên vài window đầu để khởi tạo CUDA/cudnn trước khi đo giờ (RNG toàn cục được khôi phục)."""
+        x = np.asarray(x)
+        n = min(len(x), self.win_size * int(n_windows))
+        if n < self.win_size:
+            return False
+        self.score(x[:n], **kw)
+        return True
 
     def detect(self, x, **kw):
         """Trả về (scores, flags). flags = scores > threshold."""
@@ -143,7 +177,7 @@ def save_bundle(path, detector, model_config, data_info=None):
 
 
 def load_bundle(path, device="cpu"):
-    from model.TCN_VAE_Diff import Model   # import muộn để utils không phụ thuộc model khi chỉ cần save/score
+    from model.TCN_AE import build_model   # (Model hoặc AEModel theo branches) import muộn để utils không phụ thuộc model khi chỉ cần save/score
 
     if str(device).startswith("cuda") and not torch.cuda.is_available():
         print("[WARN] CUDA không khả dụng, chuyển sang CPU")
@@ -152,7 +186,7 @@ def load_bundle(path, device="cpu"):
     if bundle.get("format_version") != BUNDLE_VERSION:
         raise ValueError(f"Bundle version {bundle.get('format_version')} không được hỗ trợ (cần {BUNDLE_VERSION})")
 
-    model = Model(**bundle["model_config"])
+    model = build_model(**bundle["model_config"])
     model.load_state_dict(bundle["state_dict"])
     cal = bundle["calibration"]
     return Detector(

@@ -1,42 +1,33 @@
 export CUDA_VISIBLE_DEVICES=0
 
-# ====================== CHIẾN LƯỢC: pretrain PTB-XL -> finetune ECG_A..F gộp -> test từng tập ======================
-# Model dùng: model/TCN_VAE_Diff.py (bản version_capstone: loss MSE, score = alpha*e_rec + (1-alpha)*e_diff).
-# Hai bước dùng CÙNG kiến trúc (in/out_channels, kernel_size, z_dim, diff_steps). PTB-XL 12 kênh -> ECG 2 kênh: solver chỉ nạp các tensor cùng shape,
-# các lớp phụ thuộc số kênh (conv đầu encoder, noisy_proj, proj_head) khởi tạo lại. Checkpoint model CŨ (HighFreqWeight) bị từ chối -> phải chạy lại bước 1.
+# ====================== DEPLOYMENT-VERSE ======================
+# PTB-XL pretrain -> FINETUNE ECG_A..F NỐI NHAU -> TEST TỪNG TẬP ĐỘC LẬP.
+# Ngưỡng = percentile 97.5 của điểm trên VALIDATION của dữ liệu finetune (đuôi 30% mỗi tập, không dùng trong train, không dùng nhãn).
+#   VARIANT=full|vae_only|diff_only|k3|k3_5   SEED=42
+VARIANT=${VARIANT:-full}
+SEED=${SEED:-42}
 
-# ---- Bước 1: PRETRAIN trên PTB-XL (chỉ bản ghi NORM; fold 1-8 train, fold 9 val) ----
-# Ghi checkpoints/ptbxl/PTBXL_wsize100_checkpoint.pth  (+ PTBXL_wsize100_deploy.pt, chỉ dùng để eval_ptbxl.py)
-# bash scripts/PTBXL.sh   # hoặc chạy lệnh dưới
-# py main.py --mode train --dataset PTBXL --data_path E:/Capstone/ecg/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.1 --sampling_rate 100 \
-#   --win_size 100 --train_step 50 \
-#   --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
-#   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
-#   --lr 5e-4 --batch_size 256 --num_epochs 50 --patience 5 --grad_clip 1.0 --seed 42 \
-#   --model_save_path checkpoints/ptbxl
+# ---- Bước 1: pretrain PTB-XL cùng variant/seed (xem scripts/PTBXL.sh) ----
+#   VARIANT=$VARIANT SEED=$SEED bash scripts/PTBXL.sh
 
-# ---- Bước 2: FINETUNE trên ECG_A..F gộp theo thời gian (input_c tự lấy từ dữ liệu) ----
-# Khởi tạo từ checkpoint bước 1. Kết thúc train ghi checkpoints/ECG_wsize100_deploy.pt (model + scaler + ngưỡng).
+# ---- Bước 2: finetune. --pretrained_model auto = checkpoints/ptbxl/$VARIANT/seed$SEED/PTBXL_wsize100_checkpoint.pth ----
+# PTB-XL 12 kênh -> ECG 2 kênh: các module phụ thuộc số kênh được khởi tạo lại, phần còn lại chuyển giao; khác kiến trúc -> báo lỗi.
+# Ghi checkpoints/deploy/$VARIANT/seed$SEED/ECG_wsize100_{checkpoint.pth,deploy.pt}
 py main.py --mode train --dataset ECG --data_path dataset --win_size 100 \
-  --pretrained_model checkpoints/ptbxl/PTBXL_wsize100_checkpoint.pth \
-  --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
+  --variant $VARIANT --seed $SEED --pretrained_model auto \
+  --in_channels 32 64 128 --out_channels 128 64 32 \
   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
-  --lr 5e-4 --batch_size 256 --num_epochs 50 --patience 5 --grad_clip 1.0 --seed 42 \
+  --lr 5e-4 --batch_size 256 --num_epochs 50 --patience 5 --grad_clip 1.0 \
   --val_ratio 0.3 --holdout_val true --threshold_percentile 97.5
 
-# ---- Bước 3: TEST trên từng tập ECG riêng (cần dataset/ECG_x/ECG_test.npy và ECG_test_label.npy) ----
-# Bảng PER-SET RESULTS in ra ở cuối.
-# LƯU Ý: --val_ratio/--holdout_val PHẢI giống bước 2 (scaler được dựng lại từ train; lệch sẽ báo lỗi so với bundle).
-# py main.py --mode test --dataset ECG --data_path dataset --win_size 100 \
-#   --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
-#   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
-#   --val_ratio 0.3 --holdout_val true
+# ---- Bước 3: test từng tập độc lập (bảng PER-SET RESULTS; cột @deploy là kết quả Deployment-verse) ----
+# Cấu hình model lấy từ bundle (CLI lệch bundle sẽ được cảnh báo). --val_ratio/--holdout_val PHẢI giống bước 2.
+py main.py --mode test --dataset ECG --data_path dataset --win_size 100 \
+  --variant $VARIANT --seed $SEED --pretrained_model auto \
+  --in_channels 32 64 128 --out_channels 128 64 32 \
+  --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
+  --val_ratio 0.3 --holdout_val true
 
-# Suy luận production + đánh giá (ngưỡng calibrate trên validation, không dùng label):
-# py predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset
-# py predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --input signal.npy
-#
-# Bundle calibrate ở percentile khác -> tạo bundle p92.5 mà không cần train lại.
-# (Trường hợp DEPLOYED: percentile chỉ được chọn dựa trên validation, không nhìn kết quả test.)
-# py recalibrate.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset --val_frac 0.2 --percentile 92.5 \
-#   --out checkpoints/ECG_wsize100_deploy_p92.5.pt
+# Suy luận production: py predict.py --bundle checkpoints/deploy/$VARIANT/seed$SEED/ECG_wsize100_deploy.pt --data_path dataset
+# Phân tích độ nhạy theo percentile (báo cáo TẤT CẢ mức, không chọn theo test):
+#   py compare_percentiles.py --bundle checkpoints/deploy/$VARIANT/seed$SEED/ECG_wsize100_deploy.pt --data_path dataset

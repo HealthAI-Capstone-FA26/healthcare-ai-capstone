@@ -5,7 +5,7 @@ OBJ-02 · metric (2): sensitivity (recall) của model trên TẬP TEST GIỮ L�
   TC-OBJ02-12a kiểm tra hàm đo recall (điểm / sự kiện) trên dữ liệu tổng hợp      [luôn chạy]
 
 Chạy (từ thư mục gốc TSAD_PTBXL):
-    ECG_BUNDLE_PATH=checkpoints/ECG_wsize100_deploy.pt ECG_DATASET_PATH=dataset python -m pytest tests/test_obj02_recall.py -s
+    ECG_BUNDLE_PATH=checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt ECG_DATASET_PATH=dataset python -m pytest tests/test_obj02_recall.py -s
     (hoặc python -m unittest tests.test_obj02_recall -v)
 
 Định nghĩa (CẦN CHỐT với nhóm — bảng objectives chỉ ghi "sensitivity (recall)"):
@@ -51,8 +51,8 @@ class RecallMetricSelfCheck(unittest.TestCase):
         self.assertEqual(event_recall(np.zeros(5), np.ones(5)), (0, 0))
 
 
-@unittest.skipUnless(os.getenv("ECG_BUNDLE_PATH") or os.path.isfile("checkpoints/ECG_wsize100_deploy.pt"),
-                     "Thiếu bundle checkpoints/ECG_wsize100_deploy.pt (đặt ECG_BUNDLE_PATH) — không đo được recall của model thật")
+@unittest.skipUnless(os.getenv("ECG_BUNDLE_PATH") or os.path.isfile("checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt"),
+                     "Thiếu bundle checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt (đặt ECG_BUNDLE_PATH) — không đo được recall của model thật")
 class ModelRecallOnHeldOutTest(unittest.TestCase):
     """TC-OBJ02-12 — sensitivity trên ECG_A..F/ECG_test.npy + ECG_test_label.npy."""
 
@@ -63,7 +63,7 @@ class ModelRecallOnHeldOutTest(unittest.TestCase):
         except Exception as e:                                                         # noqa: BLE001
             self.skipTest(f"Không nạp được torch/utils.deploy: {e}")
 
-        bundle = os.getenv("ECG_BUNDLE_PATH", "checkpoints/ECG_wsize100_deploy.pt")
+        bundle = os.getenv("ECG_BUNDLE_PATH", "checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt")
         root = os.getenv("ECG_DATASET_PATH", "dataset")
         mode = os.getenv("ECG_RECALL_MODE", "event")
         det = load_bundle(bundle, device=os.getenv("ECG_AI_DEVICE", "cpu"))

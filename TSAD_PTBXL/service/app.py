@@ -6,7 +6,7 @@ Dịch vụ AI ECG (FastAPI) — hiện thực HỢP ĐỒNG mà backend NestJS 
 Chạy (từ thư mục gốc TSAD_PTBXL):  uvicorn service.app:app --host 0.0.0.0 --port 8000
 
 Biến môi trường:
-    ECG_BUNDLE_PATH            bundle deploy (mặc định checkpoints/ECG_wsize100_deploy.pt)
+    ECG_BUNDLE_PATH            bundle deploy (mặc định checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt)
     ECG_AI_API_KEY             nếu đặt: bắt buộc header Authorization: Bearer <key> (khớp ECG_AI_API_KEY của backend)
     ECG_AI_DEVICE              cpu | cuda (mặc định cpu)
     ECG_AI_SEVERITY            severity gán cho mọi đoạn bất thường (mặc định high; backend chỉ gửi thông báo từ 'high')
@@ -29,7 +29,7 @@ from service import postprocess as pp
 log = logging.getLogger("ecg-ai")
 logging.basicConfig(level=logging.INFO)
 
-BUNDLE_PATH = os.getenv("ECG_BUNDLE_PATH", "checkpoints/ECG_wsize100_deploy.pt")
+BUNDLE_PATH = os.getenv("ECG_BUNDLE_PATH", "checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt")
 API_KEY = (os.getenv("ECG_AI_API_KEY") or "").strip() or None
 DEVICE = os.getenv("ECG_AI_DEVICE", "cpu")
 SEVERITY = os.getenv("ECG_AI_SEVERITY", "high")
