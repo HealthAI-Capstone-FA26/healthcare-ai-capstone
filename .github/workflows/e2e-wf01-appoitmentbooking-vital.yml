@@ -89,8 +89,13 @@ jobs:
       - name: Seed reference data (roles, permissions, consent policies, vital items...)
         run: npx prisma db seed
 
-      - name: Run appointment registration tests
-        run: npm test -- --runInBand test/appointment-registration
+      - name: Run WF-01 full-flow e2e (appointment registration + vitals)
+        run: npx jest --config test/jest-e2e.json --runInBand --ci test/e2e/wf01-appointment-booking-vitals
 
-      - name: Run vitals tests
-        run: npm test -- --runInBand test/vitals
+      - name: Upload test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: e2e-wf01-logs
+          path: backend/logs/
+          if-no-files-found: ignore

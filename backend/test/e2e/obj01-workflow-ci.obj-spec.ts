@@ -10,7 +10,7 @@ import * as path from 'path';
  *   - How measured : Workflow demonstration (Workflow CI Tests: WF-01, WF-02, WF-03, WF-04, WF-05)
  *
  * Mapping từ Report 2 (Commitment Section 6.1..6.5) sang các file E2E thực tế:
- *   - WF-01: appointment-registration.e2e-spec.ts + vitals.e2e-spec.ts (DS-01 Main + exception cases)
+ *   - WF-01: wf01-appointment-booking-vitals.e2e-spec.ts (DS-01 Main + exception cases)
  *   - WF-02: wf02-initial-exam-payment.e2e-spec.ts (DS-03 Main + DS-04 Exception)
  *   - WF-03: wf03-lab-testing.e2e-spec.ts           (DS-05 Main + DS-06 Exception)
  *   - WF-04: wf04-post-test-consultation.e2e-spec.ts (DS-07 Main + DS-08 Exception)
@@ -43,7 +43,7 @@ const WORKFLOWS: WorkflowSpec[] = [
     name: 'Patient Registration, Reception, Queue & Vital Signs',
     mainScenarioId: 'DS-01',
     exceptionScenarioId: 'DS-02/Ex',
-    files: ['test/e2e/appointment-registration.e2e-spec.ts', 'test/e2e/vitals.e2e-spec.ts'],
+    files: ['test/e2e/wf01-appointment-booking-vitals.e2e-spec.ts'],
   },
   {
     id: 'WF-02',
