@@ -6,7 +6,9 @@ from utils.utils import *
 
 from solver import Solver
 from data_factory.data_loader import ECG_SETS
-
+from model.TCN_AE import ALL_BRANCHES as BRANCHES      # (both, vae, diff) + ae
+from utils.experiment import PRESETS, resolve_run
+from run_per_set import set_seed
 
 
 def str2bool(v):
@@ -24,7 +26,8 @@ def parse_sets(v):
 
 
 def main(config):
-    cudnn.benchmark = True
+    cudnn.benchmark = False
+    cudnn.deterministic = False
     if not os.path.exists(config.model_save_path):
         mkdir(config.model_save_path)
 
@@ -51,7 +54,9 @@ if __name__ == '__main__':
                         help='Early stopping: số epoch không cải thiện validation loss')
     parser.add_argument('--grad_clip', type=float, default=0.0,
                         help='Gradient clipping theo norm (0 = tắt)')
-    parser.add_argument('--pretrained_model', type=str, default=None)
+    parser.add_argument('--pretrained_model', type=str, default=None,
+                        help="đường dẫn checkpoint pretrain, hoặc 'auto' = checkpoint PTB-XL của CHÍNH --variant/--seed này "
+                             "(<exp_root>/ptbxl/<variant>/seed<seed>/...)")
     parser.add_argument(
         "--scheduler",
         type=str,
@@ -61,8 +66,10 @@ if __name__ == '__main__':
     )
 
     # ---------------- Data ----------------
-    parser.add_argument('--dataset', type=str, default='ECG', choices=['ECG', 'PTBXL'],
-                        help='ECG: 6 tập ECG_A..F; PTBXL: train thẳng trên PTB-XL (12 kênh, chỉ bản ghi NORM)')
+    parser.add_argument('--dataset', type=str, default='ECG',
+                        choices=['ECG', 'PTBXL', 'PSM', 'MSL', 'SMAP', 'SMD', 'SWaT', '2DGesture'],
+                        help='ECG: 6 tập ECG_A..F; PTBXL: train thẳng trên PTB-XL (12 kênh, chỉ bản ghi NORM); '
+                             'PSM/MSL/SMAP/SMD/SWaT/2DGesture: benchmark (xem data_factory/data_loader.py)')
     parser.add_argument('--data_path', type=str, default='./dataset')
     parser.add_argument('--win_size', type=int, default=100,
                         help='Độ dài sample/window')
@@ -85,17 +92,32 @@ if __name__ == '__main__':
     parser.add_argument('--train_step', type=int, default=None,
                         help='Bước giữa các window (ECG mặc định 1; PTBXL mặc định win_size//2)')
 
+    # ---------------- Đo thời gian suy luận (mode test) ----------------
+    parser.add_argument('--timing_repeats', type=int, default=1,
+                        help='số lượt đo thời gian suy luận mỗi tập để lấy trung vị (điểm số luôn lấy từ lượt đầu, không đổi). '
+                             'Báo cáo chính thức nên dùng >= 3')
+    parser.add_argument('--timing_warmup', type=str2bool, default=True,
+                        help='warm-up vài window trước khi đo (loại thời gian khởi tạo CUDA/cudnn khỏi tập đầu tiên)')
+
     # ---------------- Mode / IO ----------------
     parser.add_argument('--mode', type=str, default='train', choices=['train', 'test'])
-    parser.add_argument('--model_save_path', type=str, default='checkpoints')
+    parser.add_argument('--exp_root', type=str, default='checkpoints',
+                        help='thư mục gốc; chạy lưu vào <exp_root>/<stage>/<variant>/seed<seed>[/ECG_X] (xem utils/experiment.py)')
+    parser.add_argument('--model_save_path', type=str, default=None,
+                        help='GHI ĐÈ thư mục lưu tự động (không khuyến nghị: dễ đè lên nhau khi chạy ablation)')
 
     # ---------------- TCN Encoder / Decoder ----------------
     parser.add_argument('--in_channels', type=int, nargs='+', default=[32, 64, 128],
                         help='Channels của từng TCN block trong encoder')
     parser.add_argument('--out_channels', type=int, nargs='+', default=[128, 64, 32],
                         help='Channels của từng TCN block trong decoder (dùng chung VAE + diffusion)')
-    parser.add_argument('--kernel_size', type=int, nargs='+', default=[3, 5, 7],
-                        help='Các kernel của encoder (Inception-style)')
+    parser.add_argument('--kernel_size', type=int, nargs='+', default=None,
+                        help='Các kernel của encoder (Inception-style); mặc định 3 5 7')
+    # ---------------- Ablation ----------------
+    parser.add_argument('--variant', type=str, default=None, choices=sorted(PRESETS),
+                        help='preset ablation: full | vae_only | diff_only | k3 | k3_5 | ae (đặt branches + kernel_size)')
+    parser.add_argument('--branches', type=str, default=None, choices=list(BRANCHES),
+                        help='both (mặc định) | vae (chỉ nhánh VAE) | diff (chỉ nhánh diffusion) | ae (autoencoder tất định, không KL); tự suy ra khi dùng --variant')
     parser.add_argument('--dropout', type=float, default=0.1)
     parser.add_argument('--causal', type=str2bool, default=True)
 
@@ -116,7 +138,7 @@ if __name__ == '__main__':
     parser.add_argument('--detach_gen', type=str2bool, default=False,
                         help='Stop-gradient nhánh VAE trong loss consistency')
 
-    config = parser.parse_args()
+    config = resolve_run(parser.parse_args())
     set_seed(config.seed)
 
     args = vars(config)

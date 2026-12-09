@@ -5,8 +5,10 @@ So sánh nhiều percentile calibrate trong MỘT lần chạy.
 đúng một lần, rồi với mỗi percentile: ngưỡng = percentile của điểm validation -> flags -> P/R/F1/F1-PA/Aff-F1.
 Mỗi percentile ứng với MỘT ngưỡng cố định duy nhất cho mọi tập (đúng ràng buộc deploy).
 
-  py compare_percentiles.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset --val_frac 0.2 \
-      --percentiles 90 92.5 95 99.5
+  py compare_percentiles.py --bundle <bundle> --data_path dataset --percentiles 90 92.5 95 97.5 99 99.5
+
+ĐÂY LÀ PHÂN TÍCH ĐỘ NHẠY, không phải bước chọn tham số: giao thức chính đã cố định p97.5 từ trước. Báo cáo TẤT CẢ các mức;
+chọn percentile theo bảng này rồi báo cáo kết quả của mức đó là tinh chỉnh siêu tham số trên test.
 
   # thêm --save_dir để lưu luôn bundle cho từng percentile:
   py compare_percentiles.py ... --save_dir checkpoints
@@ -25,12 +27,12 @@ from utils.deploy import load_bundle, save_bundle
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--bundle', required=True)
-    ap.add_argument('--percentiles', type=float, nargs='+', default=[90, 92.5, 95, 99.5])
+    ap.add_argument('--percentiles', type=float, nargs='+', default=[90, 92.5, 95, 97.5, 99, 99.5])
     ap.add_argument('--val', nargs='+', default=None, help='file .npy dữ liệu bình thường (T, C), raw')
     ap.add_argument('--data_path', default='dataset')
     ap.add_argument('--sets', nargs='+', default=None)
     ap.add_argument('--split', choices=['train', 'test'], default='test')
-    ap.add_argument('--val_frac', type=float, default=0.2, help='đuôi ECG_train.npy dùng làm validation (khi không có --val)')
+    ap.add_argument('--val_frac', type=float, default=None, help='mặc định: val_ratio ghi trong bundle')
     ap.add_argument('--stride', type=int, default=None)
     ap.add_argument('--device', default='cpu')
     ap.add_argument('--nan_policy', choices=['raise', 'interpolate'], default='raise')
@@ -42,9 +44,10 @@ def main():
         raise SystemExit("Mỗi percentile phải nằm trong (0, 100)")
 
     det = load_bundle(args.bundle, device=args.device)
+    raw = torch.load(args.bundle, map_location="cpu", weights_only=True)
 
     # ---- 1. Chấm điểm validation một lần ----
-    segs, src = _load_val_segments(args)
+    segs, src = _load_val_segments(args, raw.get("data_info"))
     segs = [s for s in segs if len(s) >= det.win_size]
     val_scores = np.concatenate([det.score(s, stride=args.stride, seed=args.seed) for s in segs])
     thrs = {p: float(np.percentile(val_scores, p)) for p in args.percentiles}
@@ -89,12 +92,11 @@ def main():
         for p, thr in thrs.items():
             vals = [m[key] for m in res[p]]
             print(f"{p:>6g}{thr:>10.4f}" + "".join(f"{v:>8.4f}" for v in vals) + f"{np.nanmean(vals):>8.4f}")
-    print("\nLưu ý: chọn percentile theo bảng này là chọn trên test; hãy nêu rõ khi báo cáo, hoặc trình bày cả 4 mức như "
-          "phân tích độ nhạy. F1-PA bị thổi phồng khi dự đoán thưa, nên ưu tiên F1 và Aff-F1 để so sánh.")
+    print("\nLưu ý: đây là phân tích độ nhạy -> báo cáo TẤT CẢ các mức; chọn percentile theo bảng này là tinh chỉnh trên "
+          "test. F1-PA bị thổi phồng khi dự đoán thưa và Aff-F1 rất dễ dãi (flag-hết vẫn ~0.67), ưu tiên AUC/VUS và F1.")
 
     # ---- 4. (tuỳ chọn) lưu bundle cho từng percentile ----
     if args.save_dir:
-        raw = torch.load(args.bundle, map_location="cpu", weights_only=True)
         base = os.path.splitext(os.path.basename(args.bundle))[0]
         for p in args.percentiles:
             det.calibrate(segs, p, stride=args.stride, seed=args.seed)

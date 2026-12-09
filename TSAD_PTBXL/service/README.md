@@ -5,7 +5,7 @@ Bọc `Detector` (bundle `ECG_wsize100_deploy.pt`) thành HTTP đúng hợp đ�
 ```bash
 # local (từ thư mục gốc TSAD_PTBXL)
 pip install -r service/requirements-service.txt torch
-ECG_BUNDLE_PATH=checkpoints/ECG_wsize100_deploy.pt uvicorn service.app:app --port 8000
+ECG_BUNDLE_PATH=checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt uvicorn service.app:app --port 8000
 curl localhost:8000/health
 
 # docker (build từ gốc TSAD_PTBXL)

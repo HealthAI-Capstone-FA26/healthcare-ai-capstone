@@ -1,30 +1,27 @@
 export CUDA_VISIBLE_DEVICES=0
 
-# ====================== CHIẾN LƯỢC: train/test RIÊNG TỪNG TẬP ======================
-# Mỗi tập ECG_X: train trên dataset/ECG_X/ECG_train.npy, test trên dataset/ECG_X/ECG_test.npy (+ ECG_test_label.npy).
-# Mỗi tập có model/checkpoint/bundle riêng tại checkpoints/per_set/ECG_X. (Khác scripts/ECG.sh: ở đó 6 tập được GỘP để train 1 model.)
-# Kiến trúc + siêu tham số giống ECG.sh bước 2; xem run_per_set.py để đổi.
+# ====================== RESEARCH-VERSE: train/test RIÊNG TỪNG TẬP ======================
+# Mỗi tập ECG_X: train từ đầu trên ECG_X/ECG_train.npy (đuôi 30% làm validation), test trên ECG_X/ECG_test.npy.
+# MỘT lần chạy cho ra cả hai báo cáo (cùng model, khác cách đặt ngưỡng):
+#   (1) Research-verse            : cột @ratio  = ngưỡng chọn bằng NHÃN TEST (oracle, cận trên) + AUC/VUS
+#   (2) Research-verse + p97.5 val: cột @deploy = ngưỡng p97.5 điểm validation, không dùng nhãn
+# Lưu: checkpoints/per_set/<variant>/seed<seed>/ECG_X/  và per_set_summary.csv
 
-# Train + test cả 6 tập, cuối cùng in bảng tổng hợp và ghi checkpoints/per_set/per_set_summary.csv
-py run_per_set.py --data_path dataset
+# Một variant, một seed:
+py run_per_set.py --data_path dataset --variant full --seeds 42
 
-# ---- Các biến thể ----
-# Chỉ một số tập:
+# Nhiều seed (khuyến nghị >= 3 để có mean ± std):
+# py run_per_set.py --data_path dataset --variant full --seeds 42 43 44
+# Chỉ một số tập / chỉ test lại / đổi siêu tham số:
 # py run_per_set.py --data_path dataset --sets A C
-# Chỉ test lại (đã có checkpoint):
 # py run_per_set.py --data_path dataset --stage test
-# Khởi tạo từ pretrain PTB-XL (chạy scripts/PTBXL.sh trước):
-# py run_per_set.py --data_path dataset --pretrained checkpoints/ptbxl/PTBXL_wsize100_checkpoint.pth
-# Đổi siêu tham số (được chuyển thẳng cho main.py):
-# py run_per_set.py --data_path dataset --num_epochs 30 --lr 5e-4
+# py run_per_set.py --data_path dataset --num_epochs 30 --lr 1e-4
 
 # ---- Tương đương chạy tay cho MỘT tập (ví dụ ECG_A) ----
-# py main.py --mode train --dataset ECG --data_path dataset --sets A --model_save_path checkpoints/per_set/ECG_A --win_size 100 \
-#   --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
+# py main.py --mode train --dataset ECG --data_path dataset --sets A --variant full --seed 42 --win_size 100 \
+#   --in_channels 32 64 128 --out_channels 128 64 32 \
 #   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
-#   --lr 1e-4 --batch_size 256 --num_epochs 50 --patience 5 --grad_clip 1.0 --seed 42 \
+#   --lr 5e-4 --batch_size 256 --num_epochs 50 --patience 5 --grad_clip 1.0 \
 #   --val_ratio 0.3 --holdout_val true --threshold_percentile 97.5
-# py main.py --mode test --dataset ECG --data_path dataset --sets A --model_save_path checkpoints/per_set/ECG_A --win_size 100 \
-#   --in_channels 32 64 128 --out_channels 128 64 32 --kernel_size 3 5 7 \
-#   --z_dim 32 --dropout 0.1 --causal true --diff_steps 100 --beta_kl 0.01 --detach_gen false \
-#   --val_ratio 0.3 --holdout_val true
+# py main.py --mode test --dataset ECG --data_path dataset --sets A --variant full --seed 42 --win_size 100 \
+#   --in_channels 32 64 128 --out_channels 128 64 32 --z_dim 32 --diff_steps 100 --val_ratio 0.3 --holdout_val true
