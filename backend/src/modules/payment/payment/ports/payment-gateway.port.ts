@@ -40,6 +40,9 @@ export interface PaymentGatewayPort {
 
   /** Tra cứu trực tiếp thông tin thanh toán từ PayOS qua orderCode. */
   getPaymentLinkInformation(orderCode: number | string): Promise<any>;
+
+  /** Huỷ link thanh toán trên PayOS (best-effort khi huỷ hoá đơn để khoá mã QR cũ). */
+  cancelPaymentLink?(orderCode: number | string, cancellationReason?: string): Promise<boolean>;
 }
 
 /**
@@ -129,6 +132,31 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
     } catch (err) {
       this.logger.warn(`Lỗi gọi PayOS getPaymentLinkInformation cho orderCode=${orderCode}: ${(err as Error)?.message}`);
       return null;
+    }
+  }
+
+  async cancelPaymentLink(orderCode: number | string, cancellationReason?: string): Promise<boolean> {
+    try {
+      const response = await fetch(`${this.baseUrl}/v2/payment-requests/${orderCode}/cancel`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-client-id': this.clientId,
+          'x-api-key': this.apiKey,
+        },
+        body: JSON.stringify(cancellationReason ? { cancellationReason } : {}),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.ok && body?.code === '00') {
+        return true;
+      }
+      this.logger.warn(
+        `PayOS cancelPaymentLink không thành công cho orderCode=${orderCode}: ${JSON.stringify(body)}`,
+      );
+      return false;
+    } catch (err) {
+      this.logger.warn(`Lỗi gọi PayOS cancelPaymentLink cho orderCode=${orderCode}: ${(err as Error)?.message}`);
+      return false;
     }
   }
 

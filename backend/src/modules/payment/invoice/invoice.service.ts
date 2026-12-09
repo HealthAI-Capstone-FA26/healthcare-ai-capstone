@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { generateUniqueCode } from '../../../common/utils/code-generator.util';
@@ -14,6 +14,10 @@ import {
   INVOICE_PDF_GENERATOR_PORT,
   InvoicePdfGeneratorPort,
 } from '../payment/ports/invoice-pdf-generator.port';
+import {
+  PAYMENT_GATEWAY_PORT,
+  PaymentGatewayPort,
+} from '../payment/ports/payment-gateway.port';
 import { NotificationDispatcherService } from '../notification/notification-dispatcher.service';
 import { INVOICE_PAID_EVENT, InvoicePaidEvent } from './events/invoice-paid.event';
 
@@ -30,6 +34,9 @@ export class InvoiceService {
     private readonly invoicePdfGenerator: InvoicePdfGeneratorPort,
     private readonly notificationDispatcher: NotificationDispatcherService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    @Inject(PAYMENT_GATEWAY_PORT)
+    private readonly paymentGateway?: PaymentGatewayPort,
   ) { }
 
   /**
@@ -225,7 +232,7 @@ export class InvoiceService {
       where: { invoiceId },
       include: {
         items: true,
-        payments: { orderBy: { createdAt: 'desc' } },
+        payments: { orderBy: { createdAt: 'desc' }, include: { gatewayTransaction: true } },
         patient: true,
         encounter: true,
       },
@@ -275,15 +282,56 @@ export class InvoiceService {
       throw new BadRequestException('Không thể huỷ hoá đơn đã có giao dịch thanh toán thành công.');
     }
 
-    // InvoiceItem.orderItemId là UNIQUE: giải phóng các dòng CLS của hoá đơn bị huỷ để có thể lập lại hoá đơn.
-    return this.prisma.$transaction(async (tx) => {
-      await tx.invoiceItem.deleteMany({ where: { invoiceId, orderItemId: { not: null } } });
-      return tx.invoice.update({
-        where: { invoiceId },
+    // Khoá atomic trong transaction: chỉ chuyển 'cancelled' nếu lúc commit hoá đơn vẫn 'pending'
+    // và chưa có giao dịch 'success' nào (chống race condition với webhook PayOS / đối soát).
+    // InvoiceItem.orderItemId là UNIQUE: giải phóng các dòng CLS sau khi khoá thành công để có thể lập lại hoá đơn.
+    const cancelledInvoice = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.invoice.updateMany({
+        where: {
+          invoiceId,
+          status: 'pending',
+          payments: { none: { status: 'success' } },
+        },
         data: { status: 'cancelled' },
       });
+
+      if (updated.count === 0) {
+        throw new BadRequestException(
+          'Hoá đơn đã thay đổi trạng thái hoặc vừa có giao dịch thanh toán thành công, không thể huỷ.',
+        );
+      }
+
+      await tx.invoiceItem.deleteMany({ where: { invoiceId, orderItemId: { not: null } } });
+
+      const refreshed = await tx.invoice.findUnique({ where: { invoiceId } });
+      return refreshed ?? { ...invoice, status: 'cancelled' };
     });
-    // dto.cancelReason: chưa có cột lưu lý do huỷ trong schema hiện tại -> chỉ nhận, chưa lưu (TODO).
+
+    // Best-effort huỷ link thanh toán PayOS đang mở để khoá mã QR cũ ngay lập tức,
+    // giảm tối đa khả năng bệnh nhân quét chuyển khoản sau khi hoá đơn đã huỷ.
+    if (this.paymentGateway?.cancelPaymentLink) {
+      const pendingOrderCodes = invoice.payments
+        .filter((p) => p.paymentMethod === 'bank_transfer' && p.status === 'pending')
+        .map((p) => (p.gatewayTransaction?.requestPayload as any)?.orderCode)
+        .filter((code): code is number | string => code !== undefined && code !== null);
+
+      if (pendingOrderCodes.length > 0) {
+        await Promise.all(
+          pendingOrderCodes.map((orderCode) =>
+            this.paymentGateway!
+              .cancelPaymentLink!(orderCode, dto.cancelReason || 'Hoá đơn đã bị huỷ')
+              .catch((err) => {
+                this.logger.warn(
+                  `Không thể huỷ link PayOS orderCode=${orderCode} khi huỷ hoá đơn ${invoiceId}: ${(err as Error)?.message}`,
+                );
+              }),
+          ),
+        );
+      }
+    }
+
+    return cancelledInvoice;
+    // dto.cancelReason: chưa có cột lưu lý do huỷ trong schema hiện tại -> truyền sang PayOS nếu có (TODO lưu DB).
   }
 
   /**
