@@ -77,8 +77,9 @@ export class PatientController {
   }
 
   @Patch(':id')
-  @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.GROUP}`)
-  @ApiOperation({ summary: 'Cập nhật hồ sơ bệnh nhân (lễ tân/admin)' })
+  // own là mức thấp nhất; group/all tự thoả. Service kiểm tra ownership cho user chỉ có scope own.
+  @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.OWN}`)
+  @ApiOperation({ summary: 'Cập nhật hồ sơ bệnh nhân (lễ tân: mọi hồ sơ; bệnh nhân: chỉ hồ sơ của mình)' })
   update(@Param('id') id: string, @Body() dto: UpdatePatientDto, @CurrentUser() user: RequestUser) {
     return this.patientService.update(id, dto, user);
   }
