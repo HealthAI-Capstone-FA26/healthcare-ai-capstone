@@ -10,6 +10,7 @@ describe('InvoiceService (F-08 Invoice Management)', () => {
   let invoicePdfGenerator: any;
   let notificationDispatcher: any;
   let eventEmitter: any;
+  let paymentGateway: any;
 
   const baseAppointment = {
     appointmentId: 'apt-01',
@@ -44,6 +45,7 @@ describe('InvoiceService (F-08 Invoice Management)', () => {
     invoicePdfGenerator = { generateAndUpload: jest.fn().mockResolvedValue('https://cdn.local/inv.pdf') };
     notificationDispatcher = { dispatch: jest.fn().mockResolvedValue(undefined) };
     eventEmitter = { emit: jest.fn() };
+    paymentGateway = { cancelPaymentLink: jest.fn().mockResolvedValue(true) };
 
     service = new InvoiceService(
       prisma,
@@ -52,6 +54,7 @@ describe('InvoiceService (F-08 Invoice Management)', () => {
       invoicePdfGenerator,
       notificationDispatcher,
       eventEmitter,
+      paymentGateway,
     );
   });
 
@@ -163,26 +166,61 @@ describe('InvoiceService (F-08 Invoice Management)', () => {
       );
     });
 
-    it('huỷ hoá đơn pending và giải phóng các dòng CLS để có thể lập lại hoá đơn', async () => {
-      prisma.invoice.findUnique.mockResolvedValue({
-        invoiceId: 'inv-01',
-        status: 'pending',
-        payments: [],
-        items: [],
-      });
+    it('huỷ hoá đơn pending atomically, giải phóng các dòng CLS và huỷ link PayOS đang chờ', async () => {
+      prisma.invoice.findUnique
+        .mockResolvedValueOnce({
+          invoiceId: 'inv-01',
+          status: 'pending',
+          payments: [
+            {
+              paymentId: 'pay-01',
+              paymentMethod: 'bank_transfer',
+              status: 'pending',
+              gatewayTransaction: { requestPayload: { orderCode: 123456 } },
+            },
+          ],
+          items: [],
+        })
+        .mockResolvedValueOnce({ invoiceId: 'inv-01', status: 'cancelled' });
+      prisma.invoice.updateMany.mockResolvedValue({ count: 1 });
       prisma.invoiceItem.deleteMany.mockResolvedValue({ count: 1 });
-      prisma.invoice.update.mockResolvedValue({ invoiceId: 'inv-01', status: 'cancelled' });
 
       const res = await service.cancel('inv-01', { cancelReason: 'Bệnh nhân đổi chỉ định' });
 
+      expect(prisma.invoice.updateMany).toHaveBeenCalledWith({
+        where: {
+          invoiceId: 'inv-01',
+          status: 'pending',
+          payments: { none: { status: 'success' } },
+        },
+        data: { status: 'cancelled' },
+      });
       expect(prisma.invoiceItem.deleteMany).toHaveBeenCalledWith({
         where: { invoiceId: 'inv-01', orderItemId: { not: null } },
       });
-      expect(prisma.invoice.update).toHaveBeenCalledWith({
-        where: { invoiceId: 'inv-01' },
-        data: { status: 'cancelled' },
-      });
+      expect(paymentGateway.cancelPaymentLink).toHaveBeenCalledWith(123456, 'Bệnh nhân đổi chỉ định');
       expect(res.status).toBe('cancelled');
+    });
+
+    it('chặn huỷ khi hoá đơn vừa được thanh toán đồng thời (atomic updateMany count = 0)', async () => {
+      prisma.invoice.findUnique.mockResolvedValueOnce({
+        invoiceId: 'inv-01',
+        status: 'pending',
+        payments: [
+          {
+            paymentId: 'pay-01',
+            paymentMethod: 'bank_transfer',
+            status: 'pending',
+            gatewayTransaction: { requestPayload: { orderCode: 123456 } },
+          },
+        ],
+        items: [],
+      });
+      prisma.invoice.updateMany.mockResolvedValue({ count: 0 });
+
+      await expect(service.cancel('inv-01', {})).rejects.toThrow(BadRequestException);
+      expect(prisma.invoiceItem.deleteMany).not.toHaveBeenCalled();
+      expect(paymentGateway.cancelPaymentLink).not.toHaveBeenCalled();
     });
   });
 

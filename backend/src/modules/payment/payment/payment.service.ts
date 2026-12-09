@@ -5,6 +5,7 @@ import {
   Injectable,
   Logger,
   NotFoundException,
+  Optional,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -14,8 +15,9 @@ import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy'
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
 import { hasPermissionScope } from '../../../common/utils/permission.util';
 import { InvoiceService } from '../invoice/invoice.service';
+import { NotificationDispatcherService } from '../notification/notification-dispatcher.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
-import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
+import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../common/constants/actor-role.constant';
 import { CreateCashPaymentDto } from './dtos/create-cash-payment.dto';
 import { ConfirmCashPaymentDto } from './dtos/confirm-cash-payment.dto';
 import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-payment.dto';
@@ -37,6 +39,8 @@ export class PaymentService {
     private readonly configService: ConfigService,
     @Inject(PAYMENT_GATEWAY_PORT)
     private readonly paymentGateway: PaymentGatewayPort,
+    @Optional()
+    private readonly notificationDispatcher?: NotificationDispatcherService,
   ) {}
 
   /** POST /payments/cash — §3.2a. */
@@ -318,6 +322,13 @@ export class PaymentService {
             completedAt: new Date(),
             status: 'success',
           },
+        });
+        await this.notifyStaffLatePaymentOnClosedInvoice({
+          invoiceId: payment.invoiceId,
+          paymentId: payment.paymentId,
+          invoiceStatus: payment.invoice.status,
+          orderCode,
+          amount: webhookAmount !== undefined ? Number(webhookAmount) : Number(payment.amount),
         });
         return { received: true };
       }
@@ -672,6 +683,13 @@ export class PaymentService {
       this.logger.error(
         `Đối soát PayOS: giao dịch ${params.paymentId} đã PAID nhưng hoá đơn ${params.invoiceId} đang '${params.invoiceStatus}' — cần hoàn tiền thủ công.`,
       );
+      await this.notifyStaffLatePaymentOnClosedInvoice({
+        invoiceId: params.invoiceId,
+        paymentId: params.paymentId,
+        invoiceStatus: params.invoiceStatus,
+        orderCode: params.gatewayPayload?.orderCode,
+        amount: params.paidAmount ?? params.expectedAmount,
+      });
       return false;
     }
 
@@ -692,5 +710,63 @@ export class PaymentService {
 
     await this.invoiceService.markPaidIfSettled(params.invoiceId);
     return true;
+  }
+
+  /**
+   * Gửi cảnh báo in-app cho lễ tân & admin khi PayOS báo tiền đã vào nhưng hoá đơn đã bị huỷ/hoàn tiền,
+   * để nhân sự kịp thời đối soát và hoàn tiền thủ công cho bệnh nhân. Không bao giờ throw ra ngoài.
+   */
+  private async notifyStaffLatePaymentOnClosedInvoice(params: {
+    invoiceId: string;
+    paymentId: string;
+    invoiceStatus: string;
+    orderCode?: number | string;
+    amount?: number;
+  }): Promise<void> {
+    if (!this.notificationDispatcher || typeof this.prisma.user?.findMany !== 'function') {
+      return;
+    }
+
+    try {
+      const staffRoleCodes = [
+        ...roleCodesOfActorRole(ACTOR_ROLE.RECEPTIONIST),
+        ...roleCodesOfActorRole(ACTOR_ROLE.ADMIN),
+      ];
+      const staffUsers = await this.prisma.user.findMany({
+        where: {
+          status: 'active',
+          role: { roleCode: { in: staffRoleCodes } },
+        },
+        select: { userId: true },
+      });
+      if (staffUsers.length === 0) {
+        return;
+      }
+
+      const amountLabel = params.amount !== undefined ? `${params.amount.toLocaleString('vi-VN')} VND` : 'chưa rõ số tiền';
+      const orderLabel = params.orderCode !== undefined ? ` (orderCode=${params.orderCode})` : '';
+
+      await Promise.all(
+        staffUsers.map((staff) =>
+          this.notificationDispatcher!.dispatch(
+            {
+              recipient: { userId: staff.userId },
+              notificationType: 'payment_late_callback',
+              referenceType: 'invoice',
+              referenceId: params.invoiceId,
+              title: 'Cảnh báo đối soát/hoàn tiền PayOS',
+              content:
+                `PayOS báo đã nhận ${amountLabel}${orderLabel} cho giao dịch ${params.paymentId}, ` +
+                `nhưng hoá đơn ${params.invoiceId} đang ở trạng thái '${params.invoiceStatus}'. Vui lòng kiểm tra và hoàn tiền thủ công.`,
+            },
+            ['in_app'],
+          ),
+        ),
+      );
+    } catch (err) {
+      this.logger.warn(
+        `Không gửi được cảnh báo in-app đối soát hoàn tiền cho hoá đơn ${params.invoiceId}: ${(err as Error)?.message}`,
+      );
+    }
   }
 }
