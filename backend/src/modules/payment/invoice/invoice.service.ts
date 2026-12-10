@@ -335,6 +335,60 @@ export class InvoiceService {
   }
 
   /**
+   * POST /invoices/:id/confirm-paid — Xác nhận thủ công đã nhận tiền khi PayOS lỗi/chậm webhook
+   * nhưng khách hàng đã chuyển khoản thành công. Cập nhật payment sang 'success' (hoặc tạo mới
+   * nếu chưa có) rồi chạy markPaidIfSettled để mở khoá LabTask, tạo PDF và phát event đầy đủ.
+   */
+  async confirmManualPaid(invoiceId: string, confirmedByUserId?: string) {
+    const invoice = await this.findById(invoiceId);
+    if (invoice.status === 'paid') {
+      return invoice;
+    }
+    if (invoice.status !== 'pending') {
+      throw new BadRequestException(
+        `Chỉ có thể xác nhận thanh toán cho hoá đơn đang chờ thanh toán (trạng thái hiện tại: ${invoice.status}).`,
+      );
+    }
+
+    const totalPaid = invoice.payments
+      .filter((p) => p.status === 'success')
+      .reduce((sum, p) => sum + Number(p.amount), 0);
+    const remaining = Math.max(Number(invoice.totalAmount) - totalPaid, 0);
+
+    if (remaining > 0) {
+      const pendingBankTransfer = invoice.payments.find(
+        (p) => p.status === 'pending' && p.paymentMethod === 'bank_transfer',
+      );
+      const now = new Date();
+
+      if (pendingBankTransfer) {
+        await this.prisma.payment.update({
+          where: { paymentId: pendingBankTransfer.paymentId },
+          data: {
+            status: 'success',
+            paidAt: now,
+            amount: remaining > Number(pendingBankTransfer.amount) ? remaining : pendingBankTransfer.amount,
+            ...(confirmedByUserId ? { confirmedByUserId } : {}),
+          },
+        });
+      } else {
+        await this.prisma.payment.create({
+          data: {
+            invoiceId,
+            paymentMethod: 'bank_transfer',
+            amount: remaining,
+            status: 'success',
+            paidAt: now,
+            ...(confirmedByUserId ? { confirmedByUserId } : {}),
+          },
+        });
+      }
+    }
+
+    return this.markPaidIfSettled(invoiceId);
+  }
+
+  /**
    * §3.4 Side-effects khi 1 Payment -> success (dùng chung cho cash-confirm và webhook PayOS).
    * Phase 3 làm bước 1. Phase 4/5/6 nối thêm bước 2/3/4 lần lượt bên dưới — không sửa lại bước 1.
    */
