@@ -134,14 +134,33 @@ export class MailService {
     const baseUrl = (this.configService.get<string>('FRONTEND_URL') ?? 'https://www.4am.website').replace(/\/$/, '');
     const registerUrl = `${baseUrl}/register`;
     const loginUrl = `${baseUrl}/login`;
+    // Link tải ứng dụng Android (APK) — có thể đổi bằng biến môi trường ANDROID_APP_URL.
+    const androidAppUrl =
+      this.configService.get<string>('ANDROID_APP_URL') ??
+      'https://drive.google.com/file/d/1RXhxrv0F3I_AsPgYgGPNVmRnuvg3SKDI/view?usp=drive_link';
 
     await this.send(
       to,
-      'Hướng dẫn đăng ký tài khoản & liên kết hồ sơ bệnh nhân',
+      'Hướng dẫn truy cập phần mềm, đăng ký tài khoản & liên kết hồ sơ bệnh nhân',
       `
         <div style="font-family: Arial, sans-serif; line-height: 1.6; color: #1e293b; max-width: 600px;">
           <p>Xin chào Quý khách,</p>
-          <p>Cảm ơn Quý khách đã đến thăm khám tại phòng khám. Để thuận tiện cho việc đặt lịch khám trực tuyến và theo dõi lịch sử khám bệnh, đơn thuốc về sau, Quý khách vui lòng thực hiện theo 2 bước dưới đây:</p>
+          <p>Cảm ơn Quý khách đã đến thăm khám tại phòng khám. Để thuận tiện cho việc đặt lịch khám trực tuyến và theo dõi lịch sử khám bệnh, đơn thuốc về sau, Quý khách có thể truy cập phần mềm theo một trong hai cách dưới đây:</p>
+
+          <h2 style="color: #0b3c8f; margin-bottom: 6px;">Cách 1: Dùng ứng dụng di động trên điện thoại Android</h2>
+          <p style="margin-top: 0;">
+            Nếu Quý khách sử dụng điện thoại <strong>Android</strong>, vui lòng tải và cài đặt ứng dụng tại đường dẫn:<br/>
+            <a href="${androidAppUrl}" style="display: inline-block; margin: 8px 0; padding: 10px 18px; background: #16a34a; color: #ffffff; text-decoration: none; border-radius: 6px; font-weight: bold;">
+              Tải ứng dụng Android
+            </a><br/>
+            <span style="font-size: 13px; color: #475569;">Hoặc mở đường dẫn: ${androidAppUrl}</span>
+          </p>
+          <p style="font-size: 13px; color: #475569;">
+            Lưu ý: khi cài đặt tệp ứng dụng từ ngoài cửa hàng, điện thoại có thể yêu cầu cho phép "Cài đặt ứng dụng không rõ nguồn gốc". Sau khi cài đặt, Quý khách mở ứng dụng để đăng ký tài khoản và liên kết hồ sơ bệnh nhân.
+          </p>
+
+          <h2 style="color: #0b3c8f; margin-bottom: 6px;">Cách 2: Dùng trình duyệt web (nếu không dùng điện thoại Android)</h2>
+          <p style="margin-top: 0;">Nếu Quý khách sử dụng thiết bị không chạy hệ điều hành Android (iPhone, máy tính...), vui lòng thực hiện theo 2 bước dưới đây:</p>
 
           <h3 style="color: #0b3c8f; margin-bottom: 6px;">Bước 1: Đăng ký tài khoản bệnh nhân</h3>
           <p style="margin-top: 0;">
