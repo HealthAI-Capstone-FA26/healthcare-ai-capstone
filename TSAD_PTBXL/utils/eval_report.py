@@ -109,3 +109,51 @@ def scaler_mismatch(bundle_center, bundle_scale, data_center, data_scale, bundle
     detail = "; ".join(hints) if hints else "không xác định được tham số lệch (dữ liệu train có thể đã thay đổi)"
     return ("Scaler dựng lại từ dữ liệu KHÁC scaler trong bundle, nên điểm test sẽ bị lệch so với lúc train. "
             f"Nguyên nhân: {detail}. Hãy chạy test với đúng --val_ratio/--holdout_val/--sets như lúc train.")
+
+
+def best_pa_sweep(gt, score, ref=None, ratios=None):
+    """
+    ORACLE theo từng tập: quét ratio (% điểm bị flag; mặc định 0.1..50 bước 0.5, giống solver.test) và chọn ratio cho
+    F1 sau point-adjust cao nhất, dùng NHÃN. Ngưỡng = percentile(100 - ratio) của `ref` (mặc định: chính `score`;
+    solver truyền train_energy + điểm tập đó để khớp cách tính của giao thức per_set).
+    Trả p_pa_best, r_pa_best, f1_pa_best, best_ratio_pa (NaN nếu nhãn chỉ có 1 lớp). Cận trên, không phải hiệu năng deploy.
+    """
+    y = np.asarray(gt).astype(int)
+    sc = np.asarray(score, dtype=float)
+    ref = sc if ref is None else np.asarray(ref, dtype=float)
+    if not has_both_classes(y):
+        return {"p_pa_best": NAN, "r_pa_best": NAN, "f1_pa_best": NAN, "best_ratio_pa": NAN}
+    best = None
+    for ratio in (np.arange(0.1, 50.1, 0.5) if ratios is None else ratios):
+        pred = (sc > np.percentile(ref, 100 - ratio)).astype(int)
+        p, r, f1 = _prf(y, _point_adjust(y, pred))
+        if best is None or f1 > best[0]:                 # strict '>' như solver: giữ ratio nhỏ nhất khi hòa
+            best = (f1, p, r, float(ratio))
+    return {"p_pa_best": float(best[1]), "r_pa_best": float(best[2]), "f1_pa_best": float(best[0]),
+            "best_ratio_pa": best[3]}
+
+
+def best_aff_sweep(gt, score, ref=None, ratios=None):
+    """
+    ORACLE theo từng tập, giống best_pa_sweep nhưng chọn ratio cho Affiliation-F1 cao nhất (ngưỡng tối ưu CỦA CHÍNH
+    Aff-F1, không mượn ngưỡng của F1 raw hay F1-PA). Trả aff_p_best, aff_r_best, aff_f1_best, best_ratio_aff
+    (NaN nếu nhãn chỉ có 1 lớp). Cận trên, không phải hiệu năng deploy.
+    """
+    y = np.asarray(gt).astype(int)
+    sc = np.asarray(score, dtype=float)
+    ref = sc if ref is None else np.asarray(ref, dtype=float)
+    nan = {"aff_p_best": NAN, "aff_r_best": NAN, "aff_f1_best": NAN, "best_ratio_aff": NAN}
+    if not has_both_classes(y):
+        return nan
+    best = None
+    for ratio in (np.arange(0.1, 50.1, 0.5) if ratios is None else ratios):
+        pred = (sc > np.percentile(ref, 100 - ratio)).astype(int)
+        p, r, f1 = _triple(_safe(_pr_f1_from_fbeta, AffiliationbasedFScore, y, pred))
+        if f1 != f1:                                     # NaN -> bỏ qua ratio này
+            continue
+        if best is None or f1 > best[0]:                 # strict '>': giữ ratio nhỏ nhất khi hòa
+            best = (f1, p, r, float(ratio))
+    if best is None:
+        return nan
+    return {"aff_p_best": float(best[1]), "aff_r_best": float(best[2]), "aff_f1_best": float(best[0]),
+            "best_ratio_aff": best[3]}

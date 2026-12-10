@@ -2,11 +2,11 @@
 Suy luận production từ deploy bundle, trên một hoặc nhiều tập ECG bất kỳ.
 
   # Theo tên tập (đọc dataset/ECG_x/ECG_{split}.npy):
-  python predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset --sets A C --split test
-  python predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --data_path dataset            # cả A..F
+  python predict.py --bundle <bundle> --data_path dataset --sets A C --split test
+  python predict.py --bundle <bundle> --data_path dataset            # cả A..F
 
   # Hoặc file .npy bất kỳ, shape (T, C), tín hiệu RAW (chưa scale):
-  python predict.py --bundle checkpoints/ECG_wsize100_deploy.pt --input a.npy b.npy
+  python predict.py --bundle <bundle> --input a.npy b.npy
 
 Với mỗi đầu vào lưu <out_dir>/<tên>_scores.npy và <tên>_flags.npy. Nếu có file label cạnh bên
 (ECG_test.npy -> ECG_test_label.npy) thì in thêm các metric (cùng thư viện tsadmetrics như solver.py):
@@ -15,6 +15,7 @@ Với mỗi đầu vào lưu <out_dir>/<tên>_scores.npy và <tên>_flags.npy. N
 Bundle đã chứa scaler, win_size và ngưỡng nên không cần truyền thêm.
 """
 import argparse
+import json
 import os
 import sys
 
@@ -27,6 +28,7 @@ from tsadmetrics.metrics.tem.tstm import VusRoc, VusPr, AffiliationbasedFScore
 from data_factory.data_loader import ECG_SETS
 from utils.deploy import load_bundle
 from utils.metric_support import _pr_f1_from_fbeta
+from utils.timing import device_label, inference_record, summarize_inference
 
 NAN = float("nan")
 
@@ -157,8 +159,8 @@ def _global_sweep(evals, deploy_thr):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument('--bundle', default='checkpoints/ECG_wsize100_deploy_p92.5.pt',
-                    help='deploy bundle (mặc định: bundle calibrate ở p92.5)')
+    ap.add_argument('--bundle', required=True,
+                    help='deploy bundle, vd. checkpoints/deploy/full/seed42/ECG_wsize100_deploy.pt (ngưỡng p97.5 validation)')
     ap.add_argument('--input', nargs='+', default=None, help='một hoặc nhiều file .npy (T, C), tín hiệu raw')
     ap.add_argument('--data_path', default='dataset', help='thư mục chứa ECG_A..ECG_F (khi dùng --sets)')
     ap.add_argument('--sets', nargs='+', default=None, help='ví dụ: A C F (mặc định: cả 6 tập)')
@@ -173,12 +175,12 @@ def main():
                     help='ghi đè ngưỡng của bundle (chỉ để thử nghiệm). Chọn ngưỡng theo kết quả test = tinh chỉnh trên test, '
                          'cần nêu rõ khi báo cáo; ngưỡng chính thức nên calibrate lại trong bundle')
     ap.add_argument('--skip_vus', action='store_true', help='bỏ qua VUS-ROC/PR nếu muốn chạy nhanh')
+    ap.add_argument('--no_warmup', action='store_true',
+                    help='không warm-up trước khi đo thời gian suy luận (lượt đầu sẽ gồm thời gian khởi tạo CUDA)')
     args = ap.parse_args()
 
     if not os.path.isfile(args.bundle):
-        raise SystemExit(f"Không thấy bundle {args.bundle}. Tạo bundle p92.5 từ bundle hiện có:{chr(10)}"
-                         f"  py recalibrate.py --bundle <bundle gốc> --data_path dataset --val_frac 0.2 "
-                         f"--percentile 92.5 --out {args.bundle}")
+        raise SystemExit(f"Không thấy bundle {args.bundle}")
     det = load_bundle(args.bundle, device=args.device)
     if args.threshold is not None:
         print(f"[NOTE] Ghi đè ngưỡng: bundle={det.threshold} -> {args.threshold}")
@@ -205,12 +207,20 @@ def main():
     rows = []
     diags = []
     evals = []
+    timings = []
+    warmed = args.no_warmup
     for name, path in _collect_inputs(args):
         try:
             if not os.path.isfile(path):
                 raise FileNotFoundError(path)
             x = np.load(path)
-            scores, flags = det.detect(x, stride=args.stride, seed=args.seed, nan_policy=args.nan_policy)
+            if not warmed:      # warm-up một lần trên vài window đầu (RNG được khôi phục -> không đổi kết quả)
+                det.warmup(x, stride=args.stride, seed=args.seed, nan_policy=args.nan_policy)
+                warmed = True
+            scores, info = det.score_timed(x, stride=args.stride, seed=args.seed, nan_policy=args.nan_policy)
+            flags = scores > det.threshold               # = det.detect(...)
+            timings.append(inference_record(name, info['seconds'], info['n_points'], info['n_windows'],
+                                            info['model_seconds']))
         except (ValueError, FileNotFoundError) as e:      # một tập lỗi không làm hỏng cả batch
             failed += 1
             print(f"{name:<22} LỖI: {e}")
@@ -248,6 +258,18 @@ def main():
 
     if len(evals) > 1:
         _global_sweep(evals, det.threshold)
+
+    if timings:
+        tot = summarize_inference(timings)
+        dev = device_label(args.device)
+        print(f"\n--- THỜI GIAN SUY LUẬN (end-to-end RAW -> điểm + cờ; device {dev}; {'không ' if args.no_warmup else ''}warm-up) ---")
+        print(f"{'input':<22}{'steps':>8}{'windows':>9}{'seconds':>10}{'model_s':>10}{'ms/step':>10}{'ms/window':>11}")
+        for r in timings + [dict(tot, set='TOTAL')]:
+            print(f"{r['set']:<22}{r['n_points']:>8}{r['n_windows']:>9}{r['seconds']:>10.4f}"
+                  f"{r['model_seconds']:>10.4f}{r['ms_per_point']:>10.4f}{r['ms_per_window']:>11.3f}")
+        with open(os.path.join(args.out_dir, 'inference_time.json'), 'w', encoding='utf-8') as f:
+            json.dump({'device': dev, 'bundle': args.bundle, 'warmup': not args.no_warmup,
+                       'per_input': timings, 'total': tot}, f, indent=2)
 
     print(f"Đã lưu kết quả vào {args.out_dir}/" + (f" ({failed} đầu vào lỗi)" if failed else ""))
     sys.exit(1 if failed else 0)

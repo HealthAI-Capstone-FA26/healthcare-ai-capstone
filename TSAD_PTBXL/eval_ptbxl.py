@@ -1,7 +1,7 @@
 """
 Đánh giá mô hình train thẳng trên PTB-XL ở CẤP BẢN GHI.
 
-  python eval_ptbxl.py --bundle checkpoints/ptbxl/PTBXL_wsize100_deploy.pt --data_path E:/Capstone/ecg/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.1
+  python eval_ptbxl.py --bundle checkpoints/ptbxl/full/seed42/PTBXL_wsize100_deploy.pt --data_path E:/Capstone/ecg/ptb-xl-a-large-publicly-available-electrocardiography-dataset-1.0.1
 
 Nhãn PTB-XL là nhãn cả bản ghi (NORM = 0, có MI/STTC/CD/HYP = 1) nên điểm của từng mẫu được gộp thành một điểm
 cho mỗi bản ghi (mean | max | top10 = trung bình 10% điểm cao nhất). Ngưỡng lấy từ bản ghi NORM ở fold 9
@@ -9,12 +9,15 @@ cho mỗi bản ghi (mean | max | top10 = trung bình 10% điểm cao nhất). N
 AUROC/AUPRC không phụ thuộc ngưỡng; F1 'oracle' chọn ngưỡng tốt nhất trên test nên chỉ là cận trên để tham khảo.
 """
 import argparse
+import json
+import os
 
 import numpy as np
 from sklearn.metrics import average_precision_score, precision_recall_curve, roc_auc_score
 
 from data_factory.ptbxl_loader import SUPERCLASSES, load_ptbxl, record_label
 from utils.deploy import load_bundle
+from utils.timing import device_label, summarize_inference, time_scoring, training_summary
 
 AGGS = {
     "mean": lambda s: float(np.mean(s)),
@@ -37,8 +40,11 @@ def main():
     ap.add_argument("--sampling_rate", type=int, default=100, choices=[100, 500])
     ap.add_argument("--val_fold", type=int, default=9)
     ap.add_argument("--test_fold", type=int, default=10)
-    ap.add_argument("--val_percentile", type=float, default=95.0)
+    ap.add_argument("--val_percentile", type=float, default=97.5, help="mặc định 97.5, đồng nhất với giao thức ECG")
     ap.add_argument("--device", default="cuda")
+    ap.add_argument("--timing_out", default=None,
+                    help="JSON thời gian suy luận (mặc định: eval_inference_time.json cạnh bundle; summarize_results.py đọc file này)")
+    ap.add_argument("--timing_repeats", type=int, default=1, help="số lượt đo/bản ghi lấy trung vị (điểm lấy từ lượt đầu)")
     a = ap.parse_args()
 
     det = load_bundle(a.bundle, a.device)
@@ -50,8 +56,24 @@ def main():
         raise SystemExit(f"Thiếu bản ghi: val={len(val_idx)}, test={len(test_idx)}")
 
     print(f"Chấm điểm {len(val_idx)} bản ghi val và {len(test_idx)} bản ghi test ...")
-    val_scores = [det.score(d["X"][i]) for i in val_idx]
-    test_scores = [det.score(d["X"][i]) for i in test_idx]
+    # Đo thời gian suy luận ngay trong lúc chấm điểm (điểm số không đổi so với det.score): mỗi bản ghi = 1 tín hiệu
+    val_scores, val_rec = time_scoring(det, [(f"val{i}", d["X"][i]) for i in val_idx], repeats=a.timing_repeats)
+    test_scores, test_rec = time_scoring(det, [(f"test{i}", d["X"][i]) for i in test_idx], repeats=a.timing_repeats)
+    timing = {"definition": "seconds = end-to-end RAW->điểm từng bước cho MỌI bản ghi của split (chưa gồm gộp điểm theo bản ghi/AUROC); "
+                            "ms_per_record = seconds/n_signals*1000",
+              "device": device_label(a.device), "bundle": a.bundle, "repeats": a.timing_repeats,
+              "val": summarize_inference(val_rec), "test": summarize_inference(test_rec),
+              "training": training_summary(os.path.dirname(os.path.abspath(a.bundle)))}
+    for split in ("val", "test"):
+        t = timing[split]
+        t["ms_per_record"] = t["seconds"] / t["n_signals"] * 1000.0 if t["n_signals"] else None
+        print(f"[time] {split}: {t['n_signals']} bản ghi, {t['n_points']} bước, {t['n_windows']} window | "
+              f"{t['seconds']:.3f}s ({t['ms_per_record']:.3f} ms/bản ghi, {t['ms_per_point']:.4f} ms/bước, "
+              f"{t['ms_per_window']:.3f} ms/window) | device {timing['device']}")
+    out = a.timing_out or os.path.join(os.path.dirname(os.path.abspath(a.bundle)), "eval_inference_time.json")
+    with open(out, "w", encoding="utf-8") as f:
+        json.dump(timing, f, indent=2)
+    print(f"Đã ghi thời gian suy luận: {out}")
     y = np.array([labels[i] for i in test_idx])
     print(f"test: {int((y == 0).sum())} NORM, {int((y == 1).sum())} bất thường")
 
