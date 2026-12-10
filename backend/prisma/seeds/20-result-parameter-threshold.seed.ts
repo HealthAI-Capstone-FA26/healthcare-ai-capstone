@@ -2,8 +2,8 @@ import { PrismaService } from 'prisma/prisma.service';
 
 /**
  * Ngưỡng cảnh báo rule-based (ResultParameterThreshold) cho xét nghiệm máu (dịch vụ 'BLOODFULL', 27 chỉ số — mọi chỉ số đều có ngưỡng) VÀ các chỉ số số học của siêu âm tim / X-quang
- * ngực (LVEF, LVIDd, đường kính nhĩ trái, CTR). Boolean của echo/X-quang không cần ngưỡng (true = bất thường);
- * enum không được tự đánh giá.
+ * ngực (LVEF, LVIDd, đường kính nhĩ trái, CTR). Boolean của X-quang (LUNG_OPACITY) có dòng ngưỡng riêng: false(0) = normal, true(1) = high;
+ * X-quang không còn tham số enum.
  *
  * Lưu ý riêng cho LVEF/LVIDd/LA/CTR: `riskLevel` được dùng như THANG MỨC ĐỘ NGHIÊM TRỌNG (medium < high < critical),
  * KHÔNG theo quy ước "low = thấp hơn bình thường" của xét nghiệm máu — vì với LVEF chính giá trị THẤP mới là nguy hiểm.
@@ -114,7 +114,8 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         ASE_TAPSE: `ASE/EACVI 2015 (Lang et al., J Am Soc Echocardiogr 2015;28:1–39, ${URL.ASE_CHAMBER_2015}; Eur Heart J Cardiovasc Imaging 2015;16:233–71, ${URL.EACVI_CHAMBER_2015}) Table 8 & Supplemental Table 10: biên độ dịch chuyển vòng van ba lá thì tâm thu (TAPSE) bình thường >=17 mm (chung hai giới), <17 mm gợi ý giảm chức năng tâm thu thất phải; cần bác sĩ siêu âm xác nhận`,
         ASE_RVD1: `ASE/EACVI 2015 (Lang et al., J Am Soc Echocardiogr 2015;28:1–39, ${URL.ASE_CHAMBER_2015}; Eur Heart J Cardiovasc Imaging 2015;16:233–71, ${URL.EACVI_CHAMBER_2015}) Table 7 & Supplemental Table 9: đường kính đáy thất phải (RVD1, mặt cắt 4 buồng từ mỏm chuẩn) bình thường 25–41 mm (chung hai giới), >41 mm gợi ý giãn thất phải; cần bác sĩ siêu âm xác nhận`,
         // chest X-ray
-        CTR: `X-quang ngực thẳng (PA, đứng) người lớn: CTR > 50% là bất thường (${URL.CTR_RADIO}; GPnotebook, Kelly B. Ulster Med J 2012;81:143–8); mốc >=60% là quy ước thực hành, không phải ngưỡng của hướng dẫn chuẩn; CTR kém đặc hiệu so với MRI tim (Insights Imaging 2021, ${URL.CTR_INSIGHTS}; CMAJ 2021, ${URL.CTR_CMAJ}); cần bác sĩ CĐHA xác nhận`,
+        BOOL_TRUE_ABNORMAL: 'Quy ước hệ thống (RuleBasedLabDetector): tham số boolean true = có dấu hiệu bệnh lý -> mức high; false -> normal. Không có ngưỡng số từ nguồn ngoài.',
+        CTR: `X-quang ngực thẳng (PA, đứng) người lớn: CTR > 50% là bất thường (${URL.CTR_RADIO}; GPnotebook, Kelly B. Ulster Med J 2012;81:143–8); mốc >=60% là quy ước thực hành, không phải ngưỡng của hướng dẫn chuẩn; CTR kém đặc hiệu so với MRI tim (Insights Imaging 2021, ${URL.CTR_INSIGHTS}; CMAJ 2021, ${URL.CTR_CMAJ}); cần bác sĩ CĐHA xác nhận; áp dụng cùng ngưỡng cho mọi lứa tuổi (1-120t) theo quyết định của dự án, chưa có nguồn riêng cho trẻ em (CTR sinh lý ở trẻ nhỏ có thể cao hơn người lớn)`,
     };
 
     /** Gắn liên kết LOINC.org của chính chỉ số vào sourceReference. */
@@ -279,38 +280,6 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
             [14, 17, 139, 320, 158, 362],
         ]),
 
-        // ── Công thức bạch cầu số tuyệt đối (10^9/L), Mayo ── [ageMin, ageMax, nam lo, nam hi, nữ lo, nữ hi]
-        ...cbcPed('NEUT_ABS', '751-8', 0.01, [
-            [1, 1, 1.19, 7.21, 1.27, 7.18],
-            [2, 2, 1.54, 7.92, 1.60, 8.29],
-            [3, 5, 1.60, 7.80, 1.60, 7.80],
-            [6, 14, 1.40, 6.10, 1.50, 6.50],
-            [15, 16, 1.40, 6.10, 2.00, 7.40],
-            [17, 17, 1.80, 7.20, 2.00, 7.40],
-        ]),
-        ...cbcPed('LYMPH_ABS', '731-0', 0.01, [
-            [1, 1, 1.56, 7.83, 1.52, 8.09],
-            [2, 2, 1.13, 5.52, 1.25, 5.77],
-            [3, 5, 1.60, 5.30, 1.60, 5.30],
-            [6, 11, 1.40, 3.90, 1.40, 3.90],
-            [12, 17, 1.00, 3.20, 1.00, 3.20],
-        ]),
-        ...cbcPed('MONO_ABS', '742-7', 0.01, [
-            [1, 1, 0.25, 1.15, 0.26, 1.08],
-            [2, 2, 0.19, 0.94, 0.24, 0.92],
-            [3, 5, 0.30, 0.90, 0.30, 0.90],
-            [6, 17, 0.20, 0.80, 0.20, 0.80],
-        ]),
-        ...cbcPed('EOS_ABS', '711-2', 0.01, [
-            [1, 1, 0.02, 0.82, 0.02, 0.58],
-            [2, 2, 0.03, 0.53, 0.03, 0.46],
-            [3, 11, 0.0, 0.5, 0.0, 0.5],
-            [12, 17, 0.1, 0.2, 0.1, 0.2],
-        ]),
-        ...cbcPed('BASO_ABS', '704-7', 0.01, [
-            [1, 2, 0.01, 0.06, 0.01, 0.06],
-            [3, 17, 0.0, 0.1, 0.0, 0.1],
-        ]),
 
         // ── Sinh hóa / điện giải (Mayo BMP, cả hai giới 1-17t) ──
         // Na 135-145 mmol/L · K 3.6-5.2 mmol/L · BUN 7-20 mg/dL
@@ -528,7 +497,18 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
 
         // ═════════════ X-quang ngực thẳng (CXRPA) ═════════════
         // CTR (%): ≤49.9 bình thường · 50–59.9 tim to · ≥60 tim to rõ
-        ...build('CXRPA', 'CTR', [['normal', null], ['medium', 50], ['high', 60]], { step: 0.1, sourceReference: SRC.CTR }),
+        ...build('CXRPA', 'CTR', [['normal', null], ['medium', 50], ['high', 60]], { step: 0.1, ageMin: PED_MIN, ageMax: ADULT_MAX, sourceReference: SRC.CTR }),
+
+        // Đông đặc / thâm nhiễm nhu mô phổi (boolean): false = 0 -> normal, true = 1 -> high (có dấu hiệu bệnh lý -> cảnh báo).
+        // Quy ước hệ thống, không có ngưỡng số từ nguồn ngoài. Chạy cho mọi lứa tuổi (1-120).
+        {
+            serviceCode: 'CXRPA', parameterCode: 'LUNG_OPACITY', ageMin: PED_MIN, ageMax: ADULT_MAX, gender: null,
+            riskLevel: 'normal', rangeMin: 0, rangeMax: 0, sourceReference: SRC.BOOL_TRUE_ABNORMAL,
+        },
+        {
+            serviceCode: 'CXRPA', parameterCode: 'LUNG_OPACITY', ageMin: PED_MIN, ageMax: ADULT_MAX, gender: null,
+            riskLevel: 'high', rangeMin: 1, rangeMax: 1, sourceReference: SRC.BOOL_TRUE_ABNORMAL,
+        },
     ];
 
     // ── Tra parameterId theo CẶP (serviceCode, parameterCode) — không bao giờ chỉ theo parameterCode ──

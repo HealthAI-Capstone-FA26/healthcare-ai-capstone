@@ -8,7 +8,7 @@ import { PrismaService } from 'prisma/prisma.service';
  *                  · mỡ máu 4 · dấu ấn tim 3). displayOrder 1–27 theo đúng thứ tự nhóm; chưa có cột parameterGroup nên UI nhóm theo displayOrder.
  *   - echo (TTE) : chỉ số siêu âm tim có cấu trúc — numeric (LVEF, LVIDD, LA_DIAM), enum (mức độ hở/hẹp van),
  *                  boolean (RWMA, tràn dịch màng ngoài tim).
- *   - xray (CXRPA): chỉ số X-quang ngực — numeric (CTR), enum (ứ huyết phổi, tràn dịch màng phổi), boolean (đông đặc/thâm nhiễm).
+ *   - xray (CXRPA): chỉ số X-quang ngực — numeric (CTR), boolean (đông đặc/thâm nhiễm).
  * Echo/X-quang là 'image_report': nhập kết quả vẫn BẮT BUỘC có findings/kết luận; các tham số này là phần ĐO ĐẠC có cấu trúc
  * (tuỳ chọn khi nhập) để theo dõi xu hướng và cảnh báo rule-based.
  *
@@ -89,14 +89,6 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
         allowedValues?: { value: string; label: string }[];
     };
 
-    const grade5 = [
-        { value: 'none', label: 'Không' },
-        { value: 'trace', label: 'Vết' },
-        { value: 'mild', label: 'Nhẹ' },
-        { value: 'moderate', label: 'Vừa' },
-        { value: 'severe', label: 'Nặng' },
-    ];
-    const grade4 = grade5.filter((g) => g.value !== 'trace');
 
     const parameters: ParamSeed[] = [
         { serviceCode: 'BLOODFULL', parameterCode: 'RBC', parameterName: 'Số lượng hồng cầu (RBC)', loincCode: '789-8', unit: '10^12/L', displayOrder: 1 },
@@ -131,11 +123,6 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
         { serviceCode: 'BLOODFULL', parameterCode: 'HSTNT', parameterName: 'hs-Troponin T', loincCode: '67151-1', unit: 'ng/L', displayOrder: 30 },
         { serviceCode: 'BLOODFULL', parameterCode: 'CKMB', parameterName: 'CK-MB (mass)', loincCode: '13969-1', unit: 'ng/mL', displayOrder: 31 },
         { serviceCode: 'BLOODFULL', parameterCode: 'NTPROBNP', parameterName: 'NT-proBNP', loincCode: '33762-6', unit: 'pg/mL', displayOrder: 32 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'NEUT_ABS', parameterName: 'Bạch cầu trung tính (tuyệt đối)', loincCode: '751-8', unit: '10^9/L', displayOrder: 33 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'LYMPH_ABS', parameterName: 'Bạch cầu Lympho (tuyệt đối)', loincCode: '731-0', unit: '10^9/L', displayOrder: 34 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'MONO_ABS', parameterName: 'Bạch cầu Mono (tuyệt đối)', loincCode: '742-7', unit: '10^9/L', displayOrder: 35 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'EOS_ABS', parameterName: 'Bạch cầu ái toan (tuyệt đối)', loincCode: '711-2', unit: '10^9/L', displayOrder: 36 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'BASO_ABS', parameterName: 'Bạch cầu ái kiềm (tuyệt đối)', loincCode: '704-7', unit: '10^9/L', displayOrder: 37 },
 
         // ── TTE — Siêu âm tim qua thành ngực ──
         { serviceCode: 'TTE', parameterCode: 'LVEF', parameterName: 'Phân suất tống máu thất trái (LVEF)', loincCode: null, unit: '%', displayOrder: 1 },
@@ -149,16 +136,7 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
 
         // ── CXRPA — X-quang ngực thẳng ──
         { serviceCode: 'CXRPA', parameterCode: 'CTR', parameterName: 'Chỉ số tim–ngực (CTR)', loincCode: null, unit: '%', displayOrder: 1 },
-        { serviceCode: 'CXRPA', parameterCode: 'PULM_CONGESTION', parameterName: 'Ứ huyết phổi / phù phổi', loincCode: null, unit: null, displayOrder: 2, dataType: 'enum', allowedValues: grade4 },
-        {
-            serviceCode: 'CXRPA', parameterCode: 'PLEURAL_EFF', parameterName: 'Tràn dịch màng phổi', loincCode: null, unit: null, displayOrder: 3, dataType: 'enum', allowedValues: [
-                { value: 'none', label: 'Không' },
-                { value: 'left', label: 'Bên trái' },
-                { value: 'right', label: 'Bên phải' },
-                { value: 'bilateral', label: 'Hai bên' },
-            ]
-        },
-        { serviceCode: 'CXRPA', parameterCode: 'LUNG_OPACITY', parameterName: 'Đông đặc / thâm nhiễm nhu mô phổi', loincCode: null, unit: null, displayOrder: 4, dataType: 'boolean' },
+        { serviceCode: 'CXRPA', parameterCode: 'LUNG_OPACITY', parameterName: 'Đông đặc / thâm nhiễm nhu mô phổi', loincCode: null, unit: null, displayOrder: 2, dataType: 'boolean' },
     ];
 
     for (const p of parameters) {
@@ -190,6 +168,19 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
     // Không xóa: ResultValue.parameterId là FK. Gói cũ đã bị 06- xóa hẳn thì không còn dòng nào để cập nhật.
     await prisma.resultParameter.updateMany({
         where: { service: { serviceCode: { in: legacyBloodCodes } }, isActive: true },
+        data: { isActive: false },
+    });
+
+    // Vô hiệu hóa các tham số đã bị loại khỏi danh mục (DB đã seed trước đó vẫn còn chúng với isActive = true).
+    // Không xóa: ResultValue.parameterId là FK. Seed 20- chỉ kiểm tra ngưỡng cho tham số isActive nên bước này bắt buộc.
+    await prisma.resultParameter.updateMany({
+        where: {
+            isActive: true,
+            OR: [
+                { service: { serviceCode: 'BLOODFULL' }, parameterCode: { in: ['NEUT_ABS', 'LYMPH_ABS', 'MONO_ABS', 'EOS_ABS', 'BASO_ABS'] } },
+                { service: { serviceCode: 'CXRPA' }, parameterCode: { in: ['PULM_CONGESTION', 'PLEURAL_EFF'] } },
+            ],
+        },
         data: { isActive: false },
     });
 
