@@ -368,7 +368,7 @@ export class InvoiceService {
             status: 'success',
             paidAt: now,
             amount: remaining > Number(pendingBankTransfer.amount) ? remaining : pendingBankTransfer.amount,
-            ...(confirmedByUserId ? { confirmedByUserId } : {}),
+            ...(confirmedByUserId ? { receivedByUserId: confirmedByUserId } : {}),
           },
         });
       } else {
@@ -379,7 +379,7 @@ export class InvoiceService {
             amount: remaining,
             status: 'success',
             paidAt: now,
-            ...(confirmedByUserId ? { confirmedByUserId } : {}),
+            ...(confirmedByUserId ? { receivedByUserId: confirmedByUserId } : {}),
           },
         });
       }
