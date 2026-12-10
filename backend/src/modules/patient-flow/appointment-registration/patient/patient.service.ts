@@ -186,8 +186,19 @@ export class PatientService {
     });
   }
 
-  async update(patientId: string, dto: UpdatePatientDto, _currentUser?: RequestUser) {
+  async update(patientId: string, dto: UpdatePatientDto, currentUser: RequestUser) {
     const patient = await this.findById(patientId);
+
+    // Nhân viên (scope >= group) sửa được mọi hồ sơ; user chỉ có scope own chỉ sửa hồ sơ gắn với tài khoản của mình.
+    const isStaff = hasPermissionScope(
+      currentUser.permissions,
+      Resource.PATIENT,
+      Action.UPDATE,
+      Scope.GROUP,
+    );
+    if (!isStaff && patient.userId !== currentUser.userId) {
+      throw new ForbiddenException('Bạn chỉ được chỉnh sửa hồ sơ của chính mình');
+    }
 
     const duplicateConditions: Prisma.PatientWhereInput[] = [];
     if (dto.identityNumber && dto.identityNumber !== patient.identityNumber) {

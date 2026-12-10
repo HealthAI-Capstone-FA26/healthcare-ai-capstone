@@ -28,4 +28,21 @@ export class VitalItemController {
     async list() {
         return this.vitalItemService.listActive();
     }
+
+    /**
+     * GET /vital-items/thresholds
+     * Danh sách toàn bộ ngưỡng tham chiếu sinh hiệu đang active (theo độ tuổi, giới tính)
+     * để frontend lọc và hiển thị bảng tra cứu trực tiếp.
+     */
+    @Get('thresholds')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
+    @ApiOperation({
+        summary: 'Danh sách ngưỡng tham chiếu sinh hiệu',
+        description:
+            'Trả về toàn bộ các dải ngưỡng chuẩn đang active (kèm độ tuổi, giới tính, nguồn tham chiếu) để giao diện điều dưỡng lọc và tra cứu trực tiếp.',
+    })
+    @ApiOkResponse({ description: 'Danh sách ngưỡng tham chiếu sinh hiệu đang active.' })
+    async listThresholds() {
+        return this.vitalItemService.listActiveThresholds();
+    }
 }

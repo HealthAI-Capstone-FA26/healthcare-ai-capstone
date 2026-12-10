@@ -46,7 +46,7 @@ export interface EncounterPdfData {
             valueNumeric: { toString(): string } | null;
             valueBoolean: boolean | null;
             valueText: string | null;
-            parameter: { parameterName: string; parameterCode: string; unit: string | null };
+            parameter: { parameterName: string; parameterCode: string; unit: string | null; allowedValues?: unknown };
           }>;
         } | null;
       } | null;
@@ -530,10 +530,22 @@ export async function buildEncounterSummaryPdf(encounter: EncounterPdfData): Pro
       const midLines: TextSegment[][] = [];
       if (res && res.values.length > 0) {
         for (const v of res.values) {
+          const rawText = v.valueText;
+          const allowed = Array.isArray(v.parameter.allowedValues) ? v.parameter.allowedValues : null;
+          const matchedOpt = allowed?.find((opt: any) =>
+            typeof opt === 'string' ? opt === rawText : opt?.value === rawText,
+          );
+          const mappedText = matchedOpt
+            ? typeof matchedOpt === 'string'
+              ? matchedOpt
+              : String(matchedOpt.label ?? matchedOpt.value ?? rawText)
+            : rawText === 'none'
+              ? 'Không'
+              : rawText;
           const valStr =
             v.valueNumeric !== null && v.valueNumeric !== undefined
               ? v.valueNumeric.toString()
-              : v.valueText ?? (v.valueBoolean !== null ? (v.valueBoolean ? 'Có' : 'Không') : '-');
+              : mappedText ?? (v.valueBoolean !== null && v.valueBoolean !== undefined ? (v.valueBoolean ? 'Có' : 'Không') : '-');
           const segs: TextSegment[] = [
             { text: `${v.parameter.parameterName || v.parameter.parameterCode}: ` },
             { text: valStr, bold: true },

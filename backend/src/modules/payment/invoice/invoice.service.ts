@@ -1,4 +1,4 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { generateUniqueCode } from '../../../common/utils/code-generator.util';
@@ -14,6 +14,10 @@ import {
   INVOICE_PDF_GENERATOR_PORT,
   InvoicePdfGeneratorPort,
 } from '../payment/ports/invoice-pdf-generator.port';
+import {
+  PAYMENT_GATEWAY_PORT,
+  PaymentGatewayPort,
+} from '../payment/ports/payment-gateway.port';
 import { NotificationDispatcherService } from '../notification/notification-dispatcher.service';
 import { INVOICE_PAID_EVENT, InvoicePaidEvent } from './events/invoice-paid.event';
 
@@ -30,6 +34,9 @@ export class InvoiceService {
     private readonly invoicePdfGenerator: InvoicePdfGeneratorPort,
     private readonly notificationDispatcher: NotificationDispatcherService,
     private readonly eventEmitter: EventEmitter2,
+    @Optional()
+    @Inject(PAYMENT_GATEWAY_PORT)
+    private readonly paymentGateway?: PaymentGatewayPort,
   ) { }
 
   /**
@@ -225,7 +232,7 @@ export class InvoiceService {
       where: { invoiceId },
       include: {
         items: true,
-        payments: { orderBy: { createdAt: 'desc' } },
+        payments: { orderBy: { createdAt: 'desc' }, include: { gatewayTransaction: true } },
         patient: true,
         encounter: true,
       },
@@ -275,15 +282,110 @@ export class InvoiceService {
       throw new BadRequestException('Không thể huỷ hoá đơn đã có giao dịch thanh toán thành công.');
     }
 
-    // InvoiceItem.orderItemId là UNIQUE: giải phóng các dòng CLS của hoá đơn bị huỷ để có thể lập lại hoá đơn.
-    return this.prisma.$transaction(async (tx) => {
-      await tx.invoiceItem.deleteMany({ where: { invoiceId, orderItemId: { not: null } } });
-      return tx.invoice.update({
-        where: { invoiceId },
+    // Khoá atomic trong transaction: chỉ chuyển 'cancelled' nếu lúc commit hoá đơn vẫn 'pending'
+    // và chưa có giao dịch 'success' nào (chống race condition với webhook PayOS / đối soát).
+    // InvoiceItem.orderItemId là UNIQUE: giải phóng các dòng CLS sau khi khoá thành công để có thể lập lại hoá đơn.
+    const cancelledInvoice = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.invoice.updateMany({
+        where: {
+          invoiceId,
+          status: 'pending',
+          payments: { none: { status: 'success' } },
+        },
         data: { status: 'cancelled' },
       });
+
+      if (updated.count === 0) {
+        throw new BadRequestException(
+          'Hoá đơn đã thay đổi trạng thái hoặc vừa có giao dịch thanh toán thành công, không thể huỷ.',
+        );
+      }
+
+      await tx.invoiceItem.deleteMany({ where: { invoiceId, orderItemId: { not: null } } });
+
+      const refreshed = await tx.invoice.findUnique({ where: { invoiceId } });
+      return refreshed ?? { ...invoice, status: 'cancelled' };
     });
-    // dto.cancelReason: chưa có cột lưu lý do huỷ trong schema hiện tại -> chỉ nhận, chưa lưu (TODO).
+
+    // Best-effort huỷ link thanh toán PayOS đang mở để khoá mã QR cũ ngay lập tức,
+    // giảm tối đa khả năng bệnh nhân quét chuyển khoản sau khi hoá đơn đã huỷ.
+    if (this.paymentGateway?.cancelPaymentLink) {
+      const pendingOrderCodes = invoice.payments
+        .filter((p) => p.paymentMethod === 'bank_transfer' && p.status === 'pending')
+        .map((p) => (p.gatewayTransaction?.requestPayload as any)?.orderCode)
+        .filter((code): code is number | string => code !== undefined && code !== null);
+
+      if (pendingOrderCodes.length > 0) {
+        await Promise.all(
+          pendingOrderCodes.map((orderCode) =>
+            this.paymentGateway!
+              .cancelPaymentLink!(orderCode, dto.cancelReason || 'Hoá đơn đã bị huỷ')
+              .catch((err) => {
+                this.logger.warn(
+                  `Không thể huỷ link PayOS orderCode=${orderCode} khi huỷ hoá đơn ${invoiceId}: ${(err as Error)?.message}`,
+                );
+              }),
+          ),
+        );
+      }
+    }
+
+    return cancelledInvoice;
+    // dto.cancelReason: chưa có cột lưu lý do huỷ trong schema hiện tại -> truyền sang PayOS nếu có (TODO lưu DB).
+  }
+
+  /**
+   * POST /invoices/:id/confirm-paid — Xác nhận thủ công đã nhận tiền khi PayOS lỗi/chậm webhook
+   * nhưng khách hàng đã chuyển khoản thành công. Cập nhật payment sang 'success' (hoặc tạo mới
+   * nếu chưa có) rồi chạy markPaidIfSettled để mở khoá LabTask, tạo PDF và phát event đầy đủ.
+   */
+  async confirmManualPaid(invoiceId: string, confirmedByUserId?: string) {
+    const invoice = await this.findById(invoiceId);
+    if (invoice.status === 'paid') {
+      return invoice;
+    }
+    if (invoice.status !== 'pending') {
+      throw new BadRequestException(
+        `Chỉ có thể xác nhận thanh toán cho hoá đơn đang chờ thanh toán (trạng thái hiện tại: ${invoice.status}).`,
+      );
+    }
+
+    const totalPaid = invoice.payments
+      .filter((p) => p.status === 'success')
+      .reduce((sum, p) => sum + Number(p.amount), 0);
+    const remaining = Math.max(Number(invoice.totalAmount) - totalPaid, 0);
+
+    if (remaining > 0) {
+      const pendingBankTransfer = invoice.payments.find(
+        (p) => p.status === 'pending' && p.paymentMethod === 'bank_transfer',
+      );
+      const now = new Date();
+
+      if (pendingBankTransfer) {
+        await this.prisma.payment.update({
+          where: { paymentId: pendingBankTransfer.paymentId },
+          data: {
+            status: 'success',
+            paidAt: now,
+            amount: remaining > Number(pendingBankTransfer.amount) ? remaining : pendingBankTransfer.amount,
+            ...(confirmedByUserId ? { receivedByUserId: confirmedByUserId } : {}),
+          },
+        });
+      } else {
+        await this.prisma.payment.create({
+          data: {
+            invoiceId,
+            paymentMethod: 'bank_transfer',
+            amount: remaining,
+            status: 'success',
+            paidAt: now,
+            ...(confirmedByUserId ? { receivedByUserId: confirmedByUserId } : {}),
+          },
+        });
+      }
+    }
+
+    return this.markPaidIfSettled(invoiceId);
   }
 
   /**

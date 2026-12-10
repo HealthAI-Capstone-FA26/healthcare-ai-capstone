@@ -414,6 +414,18 @@ export class EncounterService {
           orderBy: { createdAt: 'desc' },
           include: { observations: { include: { item: true } } },
         },
+        diagnosticOrders: {
+          select: {
+            orderId: true,
+            items: {
+              where: {
+                status: { not: 'cancelled' },
+                invoiceItem: { is: null },
+              },
+              select: { orderItemId: true },
+            },
+          },
+        },
       },
     });
     if (!encounter) {
@@ -469,6 +481,18 @@ export class EncounterService {
         vitalSignSessions: {
           orderBy: { createdAt: 'desc' },
           include: { observations: { include: { item: true } } },
+        },
+        diagnosticOrders: {
+          select: {
+            orderId: true,
+            items: {
+              where: {
+                status: { not: 'cancelled' },
+                invoiceItem: { is: null },
+              },
+              select: { orderItemId: true },
+            },
+          },
         },
       },
     });

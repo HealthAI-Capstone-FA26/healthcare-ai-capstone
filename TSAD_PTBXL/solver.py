@@ -7,14 +7,30 @@ import json
 from utils.cost import EvaluationCost
 from utils.utils import *
 from utils.deploy import Detector, save_bundle
+from utils.experiment import auto_variant_name, data_fingerprint
 from model.TCN_VAE_Diff import Model
+from model.TCN_AE import build_model as build_model_from_config      # chọn Model / AEModel theo branches
 from data_factory.data_loader import get_loader_segment
 from sklearn.metrics import precision_score, recall_score
 from tsadmetrics.metrics.spm import PointwiseFScore, PointwiseAucRoc, PointwiseAucPr
-from tsadmetrics.metrics.tem.tpdm import PointadjustedFScore, RangebasedFScore
-from tsadmetrics.metrics.tem.tstm import VusRoc, VusPr, AffiliationbasedFScore
-from utils.metric_support import _RANGE_KW, _point_adjust, _pr_f1_from_fbeta
-from utils.eval_report import threshold_free, at_threshold, scaler_mismatch
+from tsadmetrics.metrics.tem.tpdm import PointadjustedFScore
+from tsadmetrics.metrics.tem.tstm import VusRoc, VusPr
+from utils.metric_support import _point_adjust
+from utils.eval_report import threshold_free, at_threshold, scaler_mismatch, best_pa_sweep, best_aff_sweep
+from utils.timing import (TrainTimer, Stopwatch, time_scoring, summarize_inference, training_summary,
+                          device_label, fmt_seconds)
+
+
+class _ScoreForward(nn.Module):
+    """Bọc anomaly_score thành forward để đo cost đúng đường suy luận thật (VAE + n_draws lần diffusion).
+    forward() ở eval chỉ chạy nhánh VAE nên đo trực tiếp model sẽ báo thiếu MACs/latency."""
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        return self.model.anomaly_score(x)
 
 
 class EarlyStopping:
@@ -27,8 +43,11 @@ class EarlyStopping:
         self.val_loss_min = np.inf
         self.delta = delta
         self.dataset = dataset_name
+        self.best_epoch = None
+        self.epoch = 0
 
     def __call__(self, win_size, val_loss, model, path):
+        self.epoch += 1
         score = -val_loss
         if self.best_score is None:
             self.best_score = score
@@ -50,6 +69,7 @@ class EarlyStopping:
         torch.save(model.state_dict(), target + ".tmp")
         os.replace(target + ".tmp", target)       # ghi nguyên tử, không để lại checkpoint dở dang
         self.val_loss_min = val_loss
+        self.best_epoch = self.epoch
 
 
 class Solver(object):
@@ -66,11 +86,20 @@ class Solver(object):
         "sampling_rate": 100,
         "train_step": None,
         "device": "cuda",
+        "branches": "both",
+        "variant": None,
+        "stage": None,
+        "seed": None,
+        "pretrained_model": None,
+        "scheduler": None,
+        "timing_repeats": 1,        # số lần đo lại suy luận để lấy trung vị thời gian (điểm số luôn lấy từ lượt đầu)
+        "timing_warmup": True,
     }
     MAX_BAD_BATCHES = 10      # số batch loss không hữu hạn liên tiếp cho phép trước khi dừng hẳn
 
     def __init__(self, config):
         self.__dict__.update(Solver.DEFAULTS, **config)
+        self._config = dict(config)        # bản gốc, ghi vào config.json
 
         requested = str(self.device)
         if requested.startswith("cuda") and not torch.cuda.is_available():
@@ -79,7 +108,9 @@ class Solver(object):
         self.device = torch.device("cuda:0" if requested == "cuda" else requested)
         self.criterion = nn.MSELoss()
 
+        t_data = time.perf_counter()
         self._build_data()
+        self.data_load_s = time.perf_counter() - t_data
         self.build_model()
 
     # ------------------------------------------------------------------ #
@@ -119,7 +150,7 @@ class Solver(object):
     def compute_flops_and_macs(self) -> dict:
         """Tinh cost 1 lan va LUU vao self.cost (ban cu bo mat ket qua tra ve)."""
         evaluator = EvaluationCost(
-            model=self.model,
+            model=_ScoreForward(self.model),
             input_shape=(1, self.win_size, self.input_c),
             device=self.device,
         )
@@ -139,8 +170,11 @@ class Solver(object):
             beta_kl=self.beta_kl,
             detach_gen=self.detach_gen,
             seq_len=self.win_size,
+            branches=self.branches,
         )
-        self.model = Model(**self.model_config).to(self.device)
+        if self.mode == 'test':
+            self._adopt_bundle_config()
+        self.model = build_model_from_config(**self.model_config).to(self.device)
         self.optimizer = torch.optim.Adam(self.model.parameters(), lr=self.lr)
 
         scheduler_type = self.scheduler
@@ -157,39 +191,80 @@ class Solver(object):
             self.scheduler = None
 
         if self.pretrained_model:
-            state = torch.load(self.pretrained_model, map_location=self.device, weights_only=True)
-            own = self.model.state_dict()
-            # Pretrain PTB-XL (12 kênh) -> finetune ECG (2 kênh): các lớp phụ thuộc số kênh (conv đầu của encoder,
-            # noisy_proj, proj_head) khác shape nên KHÔNG nạp được; chúng khởi tạo ngẫu nhiên, phần còn lại
-            # (TCN sâu, bottleneck, decoder, t_embed) được chuyển giao. Key lạ (vd. freq_weight của model cũ) -> lỗi rõ ràng.
-            unexpected = [k for k in state if k not in own]
-            if unexpected:
-                raise RuntimeError(
-                    f"Checkpoint '{self.pretrained_model}' có key không thuộc model hiện tại: {unexpected[:3]}... "
-                    "Thường do checkpoint sinh từ model CŨ (HighFreqWeight/freq_weight) -> phải pretrain lại bằng model mới.")
-            loaded = {k: v for k, v in state.items() if own[k].shape == v.shape}
-            skipped = [k for k in state if k not in loaded]
-            own.update(loaded)
-            self.model.load_state_dict(own)
-            print(f"Pretrained: nạp {len(loaded)}/{len(own)} tensor; bỏ qua {len(skipped)} tensor khác shape "
-                  f"(do số kênh đổi): {skipped}")
-            print(f'Loaded pretrained model: {self.pretrained_model}')
+            self._load_pretrained(self.pretrained_model)
+
+    def _adopt_bundle_config(self):
+        """
+        Test phải chấm đúng model đã train: kiến trúc (đặc biệt `branches`, vốn KHÔNG đổi shape tensor nên
+        load_state_dict không bắt được) lấy từ bundle, không từ dòng lệnh. Lệch dòng lệnh -> cảnh báo rõ ràng.
+        """
+        if not os.path.isfile(self.bundle_path()):
+            return
+        bc = dict(torch.load(self.bundle_path(), map_location="cpu", weights_only=True)["model_config"])
+        bc.setdefault("branches", "both")                     # bundle cũ (trước ablation) luôn là full model
+        if int(bc["input_dim"]) != int(self.model_config["input_dim"]):
+            raise RuntimeError(f"Bundle có input_dim={bc['input_dim']} nhưng dữ liệu có {self.model_config['input_dim']} kênh")
+        diffs = {k: (self.model_config.get(k), v) for k, v in bc.items()
+                 if k != "dataset" and list(np.atleast_1d(self.model_config.get(k))) != list(np.atleast_1d(v))}
+        if diffs:
+            print("[WARN] Tham số dòng lệnh khác bundle; DÙNG cấu hình của bundle: "
+                  + "; ".join(f"{k}: CLI={a} bundle={b}" for k, (a, b) in diffs.items()))
+        self.model_config = {**self.model_config, **bc}
+        self.branches, self.kernel_size = self.model_config["branches"], list(self.model_config["kernel_size"])
+        self.variant = auto_variant_name(self.branches, self.kernel_size)     # nhãn theo kiến trúc THẬT của bundle
+
+    def _load_pretrained(self, path):
+        """
+        Nạp checkpoint pretrain (vd. PTB-XL 12 kênh -> ECG 2 kênh) một cách NGHIÊM NGẶT:
+          1. tập khóa phải khớp hệt model hiện tại (khác branches/kernel_size -> lỗi, không nạp một phần âm thầm);
+          2. mọi tensor phải khớp shape của CÙNG kiến trúc dựng với số kênh của checkpoint -> chỉ số kênh vào/ra
+             được phép khác; khác bất kỳ chiều nào khác (kernel, channels, z_dim ...) -> lỗi;
+          3. module nào có tensor khác shape thì khởi tạo lại TOÀN BỘ module (không trộn weight_g cũ với weight_v mới).
+        """
+        state = torch.load(path, map_location=self.device, weights_only=True)
+        own = self.model.state_dict()
+        unexpected = sorted(k for k in state if k not in own)
+        missing = sorted(k for k in own if k not in state)
+        if unexpected or missing:
+            raise RuntimeError(
+                f"Checkpoint '{path}' không cùng kiến trúc với model hiện tại (branches={self.branches}, "
+                f"kernel_size={list(self.kernel_size)}). Thừa: {unexpected[:3]} | Thiếu: {missing[:3]}. "
+                "Mỗi variant ablation phải pretrain riêng (dùng --pretrained_model auto); checkpoint của model cũ "
+                "(HighFreqWeight/freq_weight) cũng bị từ chối.")
+        ckpt_in = int(state["proj_head.weight"].shape[0])              # số kênh tín hiệu của checkpoint
+        ref = build_model_from_config(**{**self.model_config, "input_dim": ckpt_in}).state_dict()
+        bad = [f"{k}: ckpt={tuple(v.shape)} vs kiến trúc={tuple(ref[k].shape)}" for k, v in state.items()
+               if tuple(v.shape) != tuple(ref[k].shape)]
+        if bad:
+            raise RuntimeError(f"Checkpoint '{path}' khác kiến trúc ở chiều không phải số kênh tín hiệu: {bad[:3]}")
+        reinit = {k.rsplit(".", 1)[0] for k, v in state.items() if tuple(v.shape) != tuple(own[k].shape)}
+        loaded = {k: v for k, v in state.items() if k.rsplit(".", 1)[0] not in reinit}
+        skipped = [k for k in state if k not in loaded]
+        own.update(loaded)
+        self.model.load_state_dict(own)
+        print(f"Pretrained: nạp {len(loaded)}/{len(own)} tensor; khởi tạo lại {len(skipped)} tensor của "
+              f"{len(reinit)} module phụ thuộc số kênh ({ckpt_in} -> {self.input_c}): {sorted(reinit)}")
+        print(f"Loaded pretrained model: {path}")
 
     def vali(self, vali_loader):
+        """
+        Điểm bất thường TRUNG BÌNH trên validation (dữ liệu bình thường giữ lại), tính bằng ĐÚNG hàm score dùng
+        lúc suy luận (nhánh nào bật thì nhánh đó góp mặt) -> early stopping / chọn checkpoint tối ưu đúng thứ
+        sẽ được deploy. (Bản cũ chỉ đo MSE nhánh VAE nên bỏ qua nhánh diffusion, và vô nghĩa khi ablation diff-only.)
+        Seed cố định + khôi phục RNG toàn cục: val loss tất định, không làm lệch dòng RNG của quá trình train.
+        """
         self.model.eval()
-
-        loss = []
-        with torch.no_grad():
-            for i, (input_data, _) in enumerate(vali_loader):
-                input = input_data.float().to(self.device)
-                output = self.model(input)
-
-                rec_loss = self.criterion(output, input)
-                loss.append(rec_loss.item())
-
-        if not loss:
+        cuda_devs = [self.device.index or 0] if self.device.type == "cuda" else []
+        total, n = 0.0, 0
+        with torch.no_grad(), torch.random.fork_rng(devices=cuda_devs):
+            torch.manual_seed(0)
+            for input_data, _ in vali_loader:
+                sc = self.model.anomaly_score(input_data.float().to(self.device))      # (B, L)
+                total += float(sc.double().sum().item())
+                n += sc.numel()
+        if n == 0:
             raise RuntimeError("Validation loader rỗng")
-        return np.average(loss)
+        return total / n
 
     def checkpoint_path(self):
         return os.path.join(self.model_save_path, f"{self.dataset}_wsize{self.win_size}_checkpoint.pth")
@@ -203,15 +278,19 @@ class Solver(object):
     def train(self):
         print("======================TRAIN MODE======================")
 
-        start_time = time.time()
         time_now = time.time()
         path = self.model_save_path
         if not os.path.exists(path):
             os.makedirs(path)
         early_stopping = EarlyStopping(patience=self.patience, verbose=True, dataset_name=self.dataset)
         train_steps = len(self.train_loader)
+        history = []
+        self.write_run_metadata()
 
+        timer = TrainTimer(self.device)       # bắt đầu SAU khi ghi config.json (hash dữ liệu không tính vào train time)
+        timer.start()
         for epoch in range(self.num_epochs):
+            timer.epoch_start()
             iter_count = 0
             loss1_list = []
             bad_batches = 0
@@ -250,6 +329,7 @@ class Solver(object):
                 if self.grad_clip and self.grad_clip > 0:
                     torch.nn.utils.clip_grad_norm_(self.model.parameters(), self.grad_clip)
                 self.optimizer.step()
+            timer.train_done()
             if self.scheduler is not None:
                 self.scheduler.step()
 
@@ -262,19 +342,56 @@ class Solver(object):
             vali_loss1 = self.vali(self.vali_loader)
 
             print(
-                "Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Loss: {3:.7f} ".format(
+                "Epoch: {0}, Steps: {1} | Train Loss: {2:.7f} Vali Score: {3:.7f} ".format(
                     epoch + 1, train_steps, train_loss, vali_loss1))
 
             early_stopping(self.win_size, vali_loss1, self.model, path)
+            ep_time = timer.epoch_end(is_best=(early_stopping.best_epoch == epoch + 1))
+            history.append({"epoch": epoch + 1, "train_loss": float(train_loss), "val_score": float(vali_loss1),
+                            **{k: float(v) for k, v in ep_time.items()}})
 
             if early_stopping.early_stop:
                 print("Early stopping")
                 break
 
-        training_time = time.time() - start_time
-        print(f"Total training time: {training_time:.2f}s")
+        training_time = timer.stop()
+        timing = timer.summary(best_epoch=early_stopping.best_epoch,
+                               data_load_s=float(getattr(self, "data_load_s", float("nan"))),
+                               n_train_windows=len(self.train_loader.dataset),
+                               n_val_windows=len(self.vali_loader.dataset),
+                               batch_size=int(self.batch_size), device=device_label(self.device),
+                               pretrained=bool(self.pretrained_model))
+        print(f"Total training time: {training_time:.2f}s | {timing['n_epochs']} epoch x "
+              f"{fmt_seconds(timing['sec_per_epoch'])}/epoch | train loop {fmt_seconds(timing['train_loop_s'])}, "
+              f"validation+checkpoint {fmt_seconds(timing['val_s'])} | best epoch {timing['best_epoch']} "
+              f"đạt sau {fmt_seconds(timing['time_to_best_s'])} | device {timing['device']}")
+        history_doc = {"epochs": history, "best_epoch": early_stopping.best_epoch,
+                       "best_val_score": float(early_stopping.val_loss_min),
+                       "stopped_early": bool(early_stopping.early_stop),
+                       "train_seconds": float(training_time),      # giữ khóa cũ; = timing["total_s"]
+                       "timing": timing}
+        self._write_history(history_doc)           # ghi trước: export_bundle lỗi cũng không mất lịch sử
 
-        self.export_bundle()
+        with Stopwatch(self.device) as sw:
+            self.export_bundle()
+        timing["calibration_s"] = float(sw.seconds)
+        print(f"Calibrate ngưỡng + ghi bundle: {sw.seconds:.2f}s (không tính vào training time)")
+        self._write_history(history_doc)
+
+    def _write_history(self, doc):
+        with open(os.path.join(self.model_save_path, "train_history.json"), "w", encoding="utf-8") as f:
+            json.dump(doc, f, indent=2)
+
+    def write_run_metadata(self):
+        """config.json: toàn bộ tham số + phiên bản + fingerprint dữ liệu -> mỗi checkpoint tự mô tả được nó là gì."""
+        import platform
+        meta = {"config": self._config, "model_config": self.model_config, "stage": self.stage,
+                "variant": self.variant, "created": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "versions": {"torch": torch.__version__, "numpy": np.__version__, "python": platform.python_version()}}
+        if self.dataset == "ECG":
+            meta["data_sha256"] = data_fingerprint(self.data_path, self.sets or None)
+        with open(os.path.join(self.model_save_path, "config.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2, default=str)
 
     def export_bundle(self):
         """Nạp checkpoint tốt nhất, calibrate ngưỡng trên validation giữ lại, ghi bundle để deploy."""
@@ -294,6 +411,10 @@ class Solver(object):
             "train_lengths": [int(n) for n in self.train_lengths],
             "val_ratio": float(self.val_ratio),
             "holdout_val": bool(self.holdout_val),
+            "threshold_percentile": float(self.threshold_percentile),
+            "variant": str(self.variant), "branches": str(self.branches), "stage": str(self.stage),
+            "seed": -1 if self.seed is None else int(self.seed),
+            "pretrained_from": str(self.pretrained_model) if self.pretrained_model else "",
         }
         out = save_bundle(self.bundle_path(), detector, self.model_config, data_info)
         print(f"Calibrated threshold = {cal['threshold']:.6f} "
@@ -301,8 +422,14 @@ class Solver(object):
         print(f"Deploy bundle: {out}")
 
     def test(self):
-        self.model.load_state_dict(
-            torch.load(self.checkpoint_path(), map_location=self.device, weights_only=True))
+        # Chấm đúng thứ sẽ deploy: trọng số lấy từ BUNDLE (nếu có); không có mới dùng file .pth
+        bundle = (torch.load(self.bundle_path(), map_location="cpu", weights_only=True)
+                  if os.path.isfile(self.bundle_path()) else None)
+        if bundle is not None:
+            self.model.load_state_dict(bundle["state_dict"])
+        else:
+            self.model.load_state_dict(
+                torch.load(self.checkpoint_path(), map_location=self.device, weights_only=True))
         self.model.eval()
 
         print("======================TEST MODE (OPTIMIZING RATIO)======================")
@@ -311,8 +438,7 @@ class Solver(object):
         # Scaler + ngưỡng deploy lấy từ BUNDLE (đúng thứ đã dùng lúc train). Scaler dựng lại từ dữ liệu theo cấu hình
         # dòng lệnh chỉ được chấp nhận khi khớp bundle; lệch (vd. quên --val_ratio) -> báo lỗi thay vì chấm điểm lệch.
         center, scale, cal, deploy_thr = ds.scaler.center_, ds.scaler.scale_, None, None
-        if os.path.isfile(self.bundle_path()):
-            bundle = torch.load(self.bundle_path(), map_location="cpu", weights_only=True)
+        if bundle is not None:
             msg = scaler_mismatch(bundle["scaler"]["center"].numpy(), bundle["scaler"]["scale"].numpy(),
                                   ds.scaler.center_, ds.scaler.scale_, bundle.get("data_info", {}),
                                   dict(val_ratio=self.val_ratio, holdout_val=self.holdout_val,
@@ -340,13 +466,20 @@ class Solver(object):
         train_energy = np.concatenate(train_energy, axis=0)
 
         # --- Bước 2: Inference trên TỪNG tập test (không nối, window không băng ranh giới) ---
-        energy_sets, label_sets = [], []
-        inference_start = time.time()
-        for name, x_raw, y in ds.test_sets:
-            energy_sets.append(detector.score(x_raw))
-            label_sets.append(y)
-        inference_end = time.time()
-        single_pass_inference_time = inference_end - inference_start
+        # time_scoring: warm-up + đồng bộ GPU + đếm window; điểm lấy từ lượt đo đầu (cùng seed -> không đổi so với score()).
+        label_sets = [y for _, _, y in ds.test_sets]
+        energy_sets, inf_records = time_scoring(
+            detector, [(name, x_raw) for name, x_raw, _ in ds.test_sets],
+            repeats=self.timing_repeats, warmup=bool(self.timing_warmup))
+        inf_total = summarize_inference(inf_records)
+        single_pass_inference_time = inf_total["seconds"]          # giữ khóa cũ 'single_pass_time'
+        self.inference = {
+            "definition": "seconds = end-to-end (RAW -> điểm từng bước: scale + chia window + model + gộp); "
+                          "model_seconds = chỉ model.anomaly_score; ms_per_point = seconds/n_points*1000. "
+                          "Điểm train (Bước 1) và metric không tính vào.",
+            "device": device_label(self.device), "repeats": int(self.timing_repeats),
+            "warmup": bool(self.timing_warmup), "per_set": inf_records, "total": inf_total}
+        self.training = training_summary(self.model_save_path, self.pretrained_model)
 
         test_energy = np.concatenate(energy_sets)
         test_labels = np.concatenate(label_sets).astype(int)
@@ -381,11 +514,10 @@ class Solver(object):
         best_pa["precision"] = precision_score(gt, pred_pa, zero_division=0)
         best_pa["recall"] = recall_score(gt, pred_pa, zero_division=0)
 
-        # --- Range-based & Affiliation (tại ratio tốt nhất của raw F1) ---
-        range_p, range_r, range_f1 = _pr_f1_from_fbeta(
-            RangebasedFScore, gt, pred_no_pa, **_RANGE_KW)
-        aff_p, aff_r, aff_f1 = _pr_f1_from_fbeta(
-            AffiliationbasedFScore, gt, pred_no_pa)
+        # --- Range-based & Affiliation (tại ratio tốt nhất của raw F1; at_threshold: lỗi -> NaN, không sập) ---
+        m_raw = at_threshold(gt, pred_no_pa, with_range=True)
+        range_p, range_r, range_f1 = m_raw["range_p"], m_raw["range_r"], m_raw["range_f1"]
+        aff_p, aff_r, aff_f1 = m_raw["aff_p"], m_raw["aff_r"], m_raw["aff_f1"]
 
         # --- Bước 4: AUC & VUS (score liên tục) ---
         auc_roc = PointwiseAucRoc().compute(gt, test_energy)
@@ -403,6 +535,8 @@ class Solver(object):
             'range_p': range_p, 'range_r': range_r, 'range_f1': range_f1,
             'aff_p': aff_p, 'aff_r': aff_r, 'aff_f1': aff_f1,
             'single_pass_time': single_pass_inference_time,
+            'inference_ms_per_point': inf_total['ms_per_point'],
+            'inference_ms_per_window': inf_total['ms_per_window'],
             'params': model_stats.get('params'),
             'macs': model_stats.get('macs'),
             'flops': model_stats.get('flops'),
@@ -427,10 +561,12 @@ class Solver(object):
         ratio_thresh = float(np.percentile(combined_energy, 100 - best_no_pa["ratio"]))
         global_free = {"auc_roc": auc_roc, "auc_pr": auc_pr, "vus_roc": vus_roc_val, "vus_pr": vus_pr_val}
         per_set = self.print_per_set(ds.test_sets, energy_sets, ratio_thresh,
-                                     deploy_thr=deploy_thr, global_free=global_free)
-        self.save_results(ds.set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed)
+                                     deploy_thr=deploy_thr, global_free=global_free, train_energy=train_energy)
+        self.save_results(ds.set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed,
+                          inference=self.inference, training=self.training)
 
-    def save_results(self, set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed=None):
+    def save_results(self, set_names, best_no_pa, best_pa, per_set, ratio_thresh, deployed=None,
+                     inference=None, training=None):
         """Ghi kết quả test ra JSON (cạnh checkpoint) để run_per_set.py tổng hợp, không phải parse log."""
         def py(v):
             if isinstance(v, dict):
@@ -441,14 +577,34 @@ class Solver(object):
                 return v.item()
             return v
 
-        out = {"sets": list(set_names), "ratio_threshold": float(ratio_thresh),
+        # Gắn thời gian suy luận vào từng dòng per_set (khóa inf_*) để run_per_set/summarize_results đọc cùng chỗ với metric.
+        if inference:
+            by_set = {r["set"]: r for r in inference["per_set"]}
+            by_set["ALL"] = inference["total"]
+            for rec in per_set:
+                r = by_set.get(rec["set"])
+                if r:
+                    rec.update({"inf_seconds": r["seconds"], "inf_model_seconds": r["model_seconds"],
+                                "inf_ms_per_point": r["ms_per_point"], "inf_ms_per_window": r["ms_per_window"],
+                                "inf_points_per_sec": r["points_per_sec"], "inf_n_windows": r["n_windows"]})
+
+        out = {"notes": {
+                   "best_raw/best_pa/per_set.*_ratio": "ORACLE: ngưỡng (ratio) chọn bằng NHÃN TEST -> cận trên, KHÔNG phải hiệu năng deploy",
+                   "deployed/per_set.*_deploy": f"ngưỡng = p{self.threshold_percentile:g} điểm validation giữ lại, không dùng nhãn",
+                   "auc_*/vus_*": "không phụ thuộc ngưỡng (chỉ số chính)",
+                   "inference/inf_*": "thời gian suy luận trên máy+thiết bị ghi trong inference.device; xem định nghĩa trong inference.definition",
+                   "training": "thời gian train của run này (+ pretrain PTB-XL nếu có); total_train_s = None khi thiếu train_history.json"},
+               "variant": self.variant, "branches": self.branches, "stage": self.stage,
+               "kernel_size": list(self.kernel_size), "seed": self.seed,
+               "sets": list(set_names), "ratio_threshold": float(ratio_thresh),
                "best_raw": py(best_no_pa), "best_pa": py(best_pa), "per_set": py(per_set),
-               "deployed": py(deployed)}
+               "deployed": py(deployed),
+               "inference": py(inference), "training": py(training)}
         with open(self.results_path(), "w", encoding="utf-8") as f:
             json.dump(out, f, ensure_ascii=False, indent=2)
         print(f"Đã ghi kết quả test: {self.results_path()}")
 
-    def print_per_set(self, test_sets, energy_sets, ratio_thresh, deploy_thr=None, global_free=None):
+    def print_per_set(self, test_sets, energy_sets, ratio_thresh, deploy_thr=None, global_free=None, train_energy=None):
         """
         Kết quả theo từng tập test (+ dòng ALL).
           - AUC-ROC / AUC-PR / VUS-ROC / VUS-PR : chỉ số chính, không phụ thuộc ngưỡng
@@ -470,7 +626,7 @@ class Solver(object):
         rows = list(zip([n for n, _, _ in test_sets], [y for _, _, y in test_sets], energy_sets))
         rows.append(("ALL", np.concatenate([y for _, y, _ in rows]), np.concatenate([e for _, _, e in rows])))
 
-        records, lines, lines2 = [], [], []
+        records, lines, lines2, lines3 = [], [], [], []
         for name, y, e in rows:
             if name == "ALL" and global_free is not None:      # đã tính ở test(): không chấm VUS lại lần nữa
                 free = {k: float(v) for k, v in global_free.items()}
@@ -480,6 +636,15 @@ class Solver(object):
 
             m1 = at_threshold(y, (e > ratio_thresh).astype(int))
             rec.update({f"{k}_ratio": v for k, v in m1.items()})
+            # P/R/F1-PA tại ngưỡng tối ưu RIÊNG của tập này (oracle). Ngưỡng tính trên train_energy + điểm tập đó
+            # (giống per_set); dòng ALL tái tạo best_pa toàn cục.
+            ref = e if train_energy is None else np.concatenate([train_energy, e])
+            bpa = best_pa_sweep(y, e, ref=ref)
+            rec.update(bpa)
+            baff = best_aff_sweep(y, e, ref=ref)       # ngưỡng tối ưu RIÊNG của Aff-F1 (oracle)
+            rec.update(baff)
+            lines3.append(f"{name:<6}{bpa['p_pa_best']:>10.4f}{bpa['r_pa_best']:>10.4f}{bpa['f1_pa_best']:>10.4f}"
+                          f"{bpa['best_ratio_pa']:>10.1f}{baff['aff_f1_best']:>12.4f}{baff['best_ratio_aff']:>12.1f}")
             line = (f"{name:<6}{len(y):>8}{y.mean() * 100:>8.2f}{free['auc_roc']:>9.4f}{free['auc_pr']:>8.4f}"
                     f"{free['vus_roc']:>9.4f}{free['vus_pr']:>8.4f}{fmt(m1['p'])}{fmt(m1['r'])}{fmt(m1['f1'])}")
             line2 = f"{name:<6}{m1['pa_f1']:>13.4f}{m1['aff_f1']:>13.4f}"
@@ -498,6 +663,9 @@ class Solver(object):
         print("\n--- PA / Affiliation theo từng tập (đọc cạnh F1 không-PA ở bảng trên) ---")
         print(header2)
         print("\n".join(lines2))
+        print("\n--- BEST F1-PA theo từng tập (oracle: ratio tối ưu riêng cho F1-PA của tập đó, cận trên) ---")
+        print(f"{'set':<6}{'P-PA':>10}{'R-PA':>10}{'F1-PA':>10}{'ratioPA%':>10}{'AffF1best':>12}{'ratioAff%':>12}")
+        print("\n".join(lines3))
         print("@ratio = ngưỡng chọn bằng nhãn test (oracle, cận trên).")
         if deploy_thr is not None:
             print(f"@deploy = ngưỡng calibrate trên validation, không dùng label (threshold = {deploy_thr:.6f}).")
@@ -630,6 +798,32 @@ class Solver(object):
         print(f"Throughput     : {format_num(tp, '.2f', 'sample/sec')}")
         print(f"Peak GPU Memory: {format_num(mem, '.2f', 'MiB')}")
 
+        inf = getattr(self, "inference", None) or {}
+        tot = inf.get("total") or {}
         print("---------------- INFERENCE TIME ----------------")
-        print(f"Inference Time : {single_pass:.4f} sec (Model Pass Only)")
+        print(f"Inference Time : {single_pass:.4f} sec (toàn bộ test, end-to-end: scale + chia window + model + gộp điểm)")
+        if tot:
+            print(f"  Model only   : {fmt_seconds(tot.get('model_seconds'), '.4f')} (anomaly_score + chuyển về CPU)")
+            print(f"  Per point    : {format_num(tot.get('ms_per_point'), '.4f', 'ms/step')} "
+                  f"| Per window: {format_num(tot.get('ms_per_window'), '.3f', 'ms/window')} ({tot.get('n_windows')} window)")
+            print(f"  Throughput   : {format_num(tot.get('points_per_sec'), ',.0f', 'step/sec')} "
+                  f"| device: {inf.get('device')} | warmup: {inf.get('warmup')} | repeats(median): {inf.get('repeats')}")
+            print(f"  {'set':<6}{'steps':>9}{'windows':>9}{'seconds':>10}{'ms/step':>10}{'ms/window':>11}")
+            for r in inf.get("per_set", []):
+                print(f"  {r['set']:<6}{r['n_points']:>9}{r['n_windows']:>9}{r['seconds']:>10.4f}"
+                      f"{format_num(r['ms_per_point'], '.4f'):>10}{format_num(r['ms_per_window'], '.3f'):>11}")
+        tr = getattr(self, "training", None) or {}
+        own, pre = tr.get("own"), tr.get("pretrain")
+        print("---------------- TRAINING TIME (đọc từ train_history.json) ----------------")
+        if not own:
+            print("(không thấy train_history.json cạnh checkpoint -> không có thời gian huấn luyện)")
+        else:
+            print(f"Train          : {fmt_seconds(own.get('total_s'))} | {own.get('n_epochs')} epoch x "
+                  f"{fmt_seconds(own.get('sec_per_epoch'))}/epoch | best epoch {own.get('best_epoch')} "
+                  f"sau {fmt_seconds(own.get('time_to_best_s'))} | device {own.get('device', 'n/a')}")
+            if tr.get("pretrained_from"):
+                print(f"Pretrain       : {fmt_seconds(pre.get('total_s')) if pre else 'n/a (không thấy train_history.json của pretrain)'}"
+                      f" <- {tr['pretrained_from']}")
+            print(f"Total train    : {fmt_seconds(tr.get('total_train_s'))}"
+                  + (" (finetune + pretrain)" if tr.get("pretrained_from") else ""))
         print("=========================================================\n")
