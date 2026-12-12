@@ -274,7 +274,30 @@ export class EncounterService {
         priority,
       );
 
-      return { encounter: updatedEncounter, triageQueueEntry };
+      const nurseUser = tx.user?.findUnique
+        ? await tx.user.findUnique({
+            where: { userId: triageQueueEntry.assignedNurseUserId },
+            select: {
+              userId: true,
+              email: true,
+              profile: { select: { fullName: true } },
+            },
+          })
+        : null;
+
+      const assignedNurse = {
+        userId: triageQueueEntry.assignedNurseUserId,
+        email: nurseUser?.email ?? null,
+        fullName: nurseUser?.profile?.fullName ?? null,
+      };
+      const nurseDisplayName = assignedNurse.fullName ?? assignedNurse.email ?? assignedNurse.userId;
+
+      return {
+        encounter: updatedEncounter,
+        triageQueueEntry,
+        assignedNurse,
+        message: `Đã phân công bệnh nhân cho y tá ${nurseDisplayName} (thứ tự triage #${triageQueueEntry.queueOrder})`,
+      };
     });
   }
 

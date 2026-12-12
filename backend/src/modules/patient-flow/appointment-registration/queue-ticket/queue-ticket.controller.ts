@@ -25,6 +25,28 @@ export class QueueTicketController {
     return this.queueTicketService.findMany(query);
   }
 
+  @Get(':id/assigned-nurse')
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.READ}:${Scope.GROUP}`)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiOperation({
+    summary: 'Xem thông tin y tá triage đã được phân công cho 1 số thứ tự (QueueTicket)',
+  })
+  getAssignedNurse(@Param('id') id: string) {
+    return this.queueTicketService.getAssignedNurse(id);
+  }
+
+  @Get(':id/assigned-doctor')
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.READ}:${Scope.GROUP}`)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiOperation({
+    summary: 'Xem thông tin bác sĩ đã được phân công cho 1 số thứ tự (QueueTicket)',
+  })
+  getAssignedDoctor(@Param('id') id: string) {
+    return this.queueTicketService.getAssignedDoctor(id);
+  }
+
   // [MỚI] Bước 1 luồng at-hospital: bốc số trước tại Kiosk public, chưa cần thông tin bệnh nhân / appointment.
   @Post('at-hospital')
   @ApiOperation({

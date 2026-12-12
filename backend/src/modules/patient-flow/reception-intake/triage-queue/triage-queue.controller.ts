@@ -22,9 +22,22 @@ export class TriageQueueController {
 
   @Get()
   @RequirePermissions(`${Resource.DOCTOR_QUEUE_ENTRY}:${Action.READ}:${Scope.GROUP}`)
-  @ApiOperation({ summary: 'Danh sách hàng đợi triage theo khoa/ngày/trạng thái, đã sắp theo thứ tự ưu tiên' })
+  @ApiOperation({ summary: 'Danh sách hàng đợi triage theo ngày/trạng thái/y tá được phân công, đã sắp theo thứ tự ưu tiên' })
   findMany(@Query() query: FindTriageQueueQueryDto) {
     return this.triageQueueService.findMany(query);
+  }
+
+  @Get('my')
+  @RequirePermissions(`${Resource.DOCTOR_QUEUE_ENTRY}:${Action.READ}:${Scope.GROUP}`)
+  @ApiOperation({
+    summary: 'Danh sách bệnh nhân trong hàng đợi triage được phân công cho chính y tá đang đăng nhập',
+  })
+  findMyQueue(@CurrentUser() user: RequestUser, @Query() query: FindTriageQueueQueryDto) {
+    return this.triageQueueService.findMany({
+      date: query.date,
+      status: query.status,
+      assignedNurseUserId: user.userId,
+    });
   }
 
   @Post('dequeue')

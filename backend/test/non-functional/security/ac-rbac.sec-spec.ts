@@ -10,8 +10,8 @@ import { buildMatrixApp, Cell, meetsThreshold, mustDenyViolations, runMatrix, sc
 import { ResultCollector } from './helpers/results';
 
 const rc = new ResultCollector('ac-rbac');
-const EXPECTED_ENDPOINTS = 205; // 53 controller, 205 endpoint (gồm 3 endpoint thêm/sửa/xoá item đơn thuốc)
-const EXPECTED_CELLS = 1435; // 7 principal x 205
+const EXPECTED_ENDPOINTS = 210; // 54 controller, 210 endpoint (gồm GET /doctor-queue & GET /doctor-queue/my)
+const EXPECTED_CELLS = 1470; // 7 principal x 210
 
 /** AC-03: hàm thuần — endpoint có metadata bảo mật nhưng thiếu guard tương ứng. */
 export function decoratorWithoutGuard(eps: EndpointInfo[]): string[] {

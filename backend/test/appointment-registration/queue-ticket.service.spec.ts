@@ -334,6 +334,90 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
       });
     });
   });
+
+  // ---------------------------------------------------------------- getAssignedNurse & getAssignedDoctor
+  describe('getAssignedNurse & getAssignedDoctor', () => {
+    const routedTicket = {
+      ticketId: 't-1',
+      ticketPrefix: 'B',
+      ticketNumber: 5,
+      ticketDate: new Date('2026-11-20'),
+      status: 'done',
+      appointmentId: 'apt-1',
+      appointment: {
+        priority: 'normal',
+        bookingChannel: 'walk_in',
+        patient: { patientId: 'pat-1', patientCode: 'BN001', fullName: 'Nguyễn Văn A' },
+        doctor: { doctorId: 'doc-1', doctorCode: 'BS01', fullName: 'BS Một', title: 'BS' },
+        encounter: {
+          encounterId: 'enc-1',
+          encounterCode: 'LK001',
+          status: 'waiting_for_doctor',
+          doctor: { doctorId: 'doc-2', doctorCode: 'BS02', fullName: 'BS Hai', title: 'BS' },
+          triageQueueEntry: {
+            queueEntryId: 'tq-1',
+            queueOrder: 2,
+            status: 'done',
+            priority: 'normal',
+            triageQueueDate: new Date('2026-11-20'),
+            assignedNurseUser: {
+              userId: 'nurse-1',
+              email: 'nurse1@hospital.vn',
+              profile: { fullName: 'Y tá A' },
+            },
+          },
+          doctorQueueEntry: {
+            queueEntryId: 'dq-1',
+            queueOrder: 1,
+            status: 'waiting',
+            priority: 'normal',
+            intakeChannel: 'walk_in',
+            doctorQueueDate: new Date('2026-11-20'),
+            doctor: { doctorId: 'doc-2', doctorCode: 'BS02', fullName: 'BS Hai', title: 'BS' },
+          },
+        },
+      },
+    };
+
+    it('UTCID01 [N]: getAssignedNurse returns assigned triage nurse for the ticket', async () => {
+      prisma.queueTicket.findUnique.mockResolvedValue(routedTicket);
+
+      const res = await service.getAssignedNurse('t-1');
+
+      expect(res).toMatchObject({
+        ticketId: 't-1',
+        ticketLabel: 'B005',
+        encounterId: 'enc-1',
+        triageAssignment: {
+          queueEntryId: 'tq-1',
+          nurse: { userId: 'nurse-1', email: 'nurse1@hospital.vn', fullName: 'Y tá A' },
+        },
+      });
+    });
+
+    it('UTCID02 [N]: getAssignedDoctor returns assigned doctor queue entry for the ticket', async () => {
+      prisma.queueTicket.findUnique.mockResolvedValue(routedTicket);
+
+      const res = await service.getAssignedDoctor('t-1');
+
+      expect(res).toMatchObject({
+        ticketId: 't-1',
+        ticketLabel: 'B005',
+        encounterId: 'enc-1',
+        doctorAssignment: {
+          queueEntryId: 'dq-1',
+          doctor: { doctorId: 'doc-2', doctorCode: 'BS02', fullName: 'BS Hai', title: 'BS' },
+        },
+      });
+    });
+
+    it('UTCID03 [A]: both endpoints throw NotFoundException when ticket does not exist', async () => {
+      prisma.queueTicket.findUnique.mockResolvedValue(null);
+
+      await expect(service.getAssignedNurse('missing')).rejects.toThrow(NotFoundException);
+      await expect(service.getAssignedDoctor('missing')).rejects.toThrow(NotFoundException);
+    });
+  });
 });
 
 describe('compareQueueTickets (F-04: FIFO by arrival time, online gets a 15-minute priority bonus)', () => {
