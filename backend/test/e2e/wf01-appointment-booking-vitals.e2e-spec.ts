@@ -208,6 +208,10 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
         encounterId: state.encounterId,
         status: 'waiting',
       });
+      expect(result.assignedNurse).toMatchObject({
+        userId: result.triageQueueEntry.assignedNurseUserId,
+      });
+      expect(result.message).toContain('Đã phân công bệnh nhân cho y tá');
       // Y tá được gán là người ít việc nhất trong TẤT CẢ y tá đang active; DB dùng chung có thể có y tá thật
       // nên chỉ khẳng định đã gán 1 y tá đang active có role nurse, không ép đúng y tá fixture.
       const assignedNurse = await prisma.user.findUniqueOrThrow({
@@ -392,17 +396,17 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
       });
       expect(result.queueEntry.queueOrder).toBeGreaterThanOrEqual(1);
 
-      // DB có thể còn bác sĩ thật đang trong ca (dữ liệu dùng chung) nên KHÔNG thể khẳng định bác sĩ được chọn
-      // chính là bác sĩ fixture. Kiểm tra đúng luật điều phối: bác sĩ được chọn nằm trong danh sách ứng viên
-      // đang trong ca (có cả bác sĩ fixture) và có tải thấp nhất.
+      // DB có thể còn bác sĩ thật đang trong ca (dữ liệu dùng chung) nên kiểm tra bác sĩ được chọn
+      // nằm trong danh sách ứng viên đang trong ca (ưu tiên bác sĩ gán sẵn hoặc xoay vòng round-robin).
       const candidates: { doctorId: string; load: number }[] = result.assignment.candidates;
       const chosenDoctorId: string = result.queueEntry.doctorId;
       const candidateIds = candidates.map((c) => c.doctorId);
       expect(candidateIds).toContain(fixtures.doctor.doctorId);
       expect(candidateIds).toContain(chosenDoctorId);
-      const chosen = candidates.find((c) => c.doctorId === chosenDoctorId)!;
-      expect(chosen.load).toBe(Math.min(...candidates.map((c) => c.load)));
+      expect(['preassigned-doctor', 'round-robin']).toContain(result.assignment.strategy);
       expect(result.current.doctor.doctorId).toBe(chosenDoctorId);
+      expect(result.assignedDoctor).toMatchObject({ doctorId: chosenDoctorId });
+      expect(result.message).toContain('Bệnh nhân đã được phân công vào hàng đợi của');
 
       state.routedDoctorId = chosenDoctorId;
     });
@@ -424,6 +428,26 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
       expect(encounter.vitalSignSessions).toHaveLength(1);
       expect(encounter.vitalSignSessions[0].observations.length).toBeGreaterThanOrEqual(9); // 8 chỉ số + BMI
       expect(encounter.doctorQueueEntry).toMatchObject({ doctorId: state.routedDoctorId, status: 'waiting' });
+
+      const assignedNurse = expectSuccess(
+        await client(app, fixtures.receptionist.token).get(`/queue-tickets/${state.ticketId}/assigned-nurse`),
+        'get assigned nurse for queue ticket',
+      );
+      expect(assignedNurse).toMatchObject({
+        ticketId: state.ticketId,
+        encounterId: state.encounterId,
+      });
+      expect(assignedNurse.triageAssignment?.nurse?.userId).toBe(fixtures.nurse.userId);
+
+      const assignedDoctor = expectSuccess(
+        await client(app, fixtures.receptionist.token).get(`/queue-tickets/${state.ticketId}/assigned-doctor`),
+        'get assigned doctor for queue ticket',
+      );
+      expect(assignedDoctor).toMatchObject({
+        ticketId: state.ticketId,
+        encounterId: state.encounterId,
+      });
+      expect(assignedDoctor.doctorAssignment?.doctor?.doctorId).toBe(state.routedDoctorId);
     });
   });
 });

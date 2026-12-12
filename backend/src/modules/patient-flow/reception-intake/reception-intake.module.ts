@@ -23,6 +23,8 @@ import { PatientMedicalHistoryService } from './patient-history/patient-medical-
 
 import { TriageQueueController } from './triage-queue/triage-queue.controller';
 import { TriageQueueService } from './triage-queue/triage-queue.service';
+import { DoctorQueueController } from './doctor-queue/doctor-queue.controller';
+import { DoctorQueueService } from './doctor-queue/doctor-queue.service';
 import { EncounterController } from './encounter/encounter.controller';
 
 /**
@@ -46,6 +48,7 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientAllergyController,
     PatientMedicalHistoryController,
     TriageQueueController,
+    DoctorQueueController,
   ],
   providers: [
     EncounterService,
@@ -58,6 +61,7 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientAllergyService,
     PatientMedicalHistoryService,
     TriageQueueService,
+    DoctorQueueService,
   ],
   exports: [EncounterService, TriageQueueService, ConsentService], // TriageQueueService: vitals; ConsentService: cổng kiểm tra consent AI ở lab-test
 })

@@ -264,6 +264,150 @@ export class QueueTicketService {
     return tickets.sort(compareQueueTickets);
   }
 
+  /**
+   * GET /queue-tickets/:id/assigned-nurse — tra cứu y tá triage đã được phân công cho số thứ tự.
+   */
+  async getAssignedNurse(ticketId: string) {
+    const ticket = await this.prisma.queueTicket.findUnique({
+      where: { ticketId },
+      include: {
+        appointment: {
+          include: {
+            patient: {
+              select: { patientId: true, patientCode: true, fullName: true },
+            },
+            encounter: {
+              include: {
+                triageQueueEntry: {
+                  include: {
+                    assignedNurseUser: {
+                      select: {
+                        userId: true,
+                        email: true,
+                        profile: { select: { fullName: true } },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!ticket) {
+      throw new NotFoundException('Không tìm thấy số thứ tự');
+    }
+
+    const encounter = ticket.appointment?.encounter ?? null;
+    const triageEntry = encounter?.triageQueueEntry ?? null;
+
+    return {
+      ticketId: ticket.ticketId,
+      ticketLabel: this.ticketLabel(ticket),
+      status: ticket.status,
+      appointmentId: ticket.appointmentId,
+      encounterId: encounter?.encounterId ?? null,
+      encounterCode: encounter?.encounterCode ?? null,
+      encounterStatus: encounter?.status ?? null,
+      patient: ticket.appointment?.patient ?? null,
+      triageAssignment: triageEntry
+        ? {
+            queueEntryId: triageEntry.queueEntryId,
+            queueOrder: triageEntry.queueOrder,
+            status: triageEntry.status,
+            priority: triageEntry.priority,
+            triageQueueDate: triageEntry.triageQueueDate,
+            nurse: triageEntry.assignedNurseUser
+              ? {
+                  userId: triageEntry.assignedNurseUser.userId,
+                  email: triageEntry.assignedNurseUser.email,
+                  fullName: triageEntry.assignedNurseUser.profile?.fullName ?? null,
+                }
+              : null,
+          }
+        : null,
+    };
+  }
+
+  /**
+   * GET /queue-tickets/:id/assigned-doctor — tra cứu bác sĩ đã được phân công cho số thứ tự
+   * (ưu tiên DoctorQueueEntry.doctor; fallback về bác sĩ đã gán trên Encounter/Appointment nếu chưa điều phối).
+   */
+  async getAssignedDoctor(ticketId: string) {
+    const ticket = await this.prisma.queueTicket.findUnique({
+      where: { ticketId },
+      include: {
+        appointment: {
+          include: {
+            patient: {
+              select: { patientId: true, patientCode: true, fullName: true },
+            },
+            doctor: {
+              select: { doctorId: true, doctorCode: true, fullName: true, title: true },
+            },
+            encounter: {
+              include: {
+                doctor: {
+                  select: { doctorId: true, doctorCode: true, fullName: true, title: true },
+                },
+                doctorQueueEntry: {
+                  include: {
+                    doctor: {
+                      select: { doctorId: true, doctorCode: true, fullName: true, title: true },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!ticket) {
+      throw new NotFoundException('Không tìm thấy số thứ tự');
+    }
+
+    const appointment = ticket.appointment;
+    const encounter = appointment?.encounter ?? null;
+    const doctorEntry = encounter?.doctorQueueEntry ?? null;
+    const fallbackDoctor = encounter?.doctor ?? appointment?.doctor ?? null;
+
+    return {
+      ticketId: ticket.ticketId,
+      ticketLabel: this.ticketLabel(ticket),
+      status: ticket.status,
+      appointmentId: ticket.appointmentId,
+      encounterId: encounter?.encounterId ?? null,
+      encounterCode: encounter?.encounterCode ?? null,
+      encounterStatus: encounter?.status ?? null,
+      patient: appointment?.patient ?? null,
+      doctorAssignment: doctorEntry
+        ? {
+            queueEntryId: doctorEntry.queueEntryId,
+            queueOrder: doctorEntry.queueOrder,
+            status: doctorEntry.status,
+            priority: doctorEntry.priority,
+            intakeChannel: doctorEntry.intakeChannel,
+            doctorQueueDate: doctorEntry.doctorQueueDate,
+            doctor: doctorEntry.doctor,
+          }
+        : fallbackDoctor
+          ? {
+              queueEntryId: null,
+              queueOrder: null,
+              status: null,
+              priority: appointment?.priority ?? null,
+              intakeChannel: appointment?.bookingChannel === 'walk_in' ? 'walk_in' : 'online',
+              doctorQueueDate: null,
+              doctor: fallbackDoctor,
+            }
+          : null,
+    };
+  }
+
   // PATCH /queue-tickets/:id/call — chỉ reception staff.
   // Chỉ được gọi số đang đứng ĐẦU hàng đợi WAITING trong ngày (theo compareQueueTickets),
   // không cho phép dequeue nhảy cóc số ở giữa hàng đợi.

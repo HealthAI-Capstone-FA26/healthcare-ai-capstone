@@ -14,14 +14,7 @@ import {
   compareTriageQueueEntries,
   TriageQueueStatus,
 } from '../../../../common/constants/triage-queue.constants';
-
-// Các trạng thái được tính là "đang bận việc" khi round-robin chọn y tá — done/skipped/cancelled
-// không tính vì y tá đã rảnh tay với ca đó.
-const ACTIVE_TRIAGE_STATUSES = [
-  TriageQueueStatus.WAITING,
-  TriageQueueStatus.CALLED,
-  TriageQueueStatus.IN_PROGRESS,
-];
+import { pickRoundRobin } from '../../../../common/utils/round-robin.util';
 
 @Injectable()
 export class TriageQueueService {
@@ -50,8 +43,7 @@ export class TriageQueueService {
     // pg_advisory_xact_lock tự release khi transaction kết thúc (commit/rollback).
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
 
-    // assignNurse chỉ cần chạy 1 lần: kết quả (userId của y tá ít việc nhất) không phụ thuộc vào
-    // queueOrder, nên không cần tính lại trong vòng lặp retry bên dưới.
+    // assignNurse chạy 1 lần trong lock ngày: chọn y tá kế tiếp theo round-robin dựa trên entry gần nhất.
     const assignedNurseUserId = await this.assignNurse(tx, triageQueueDate);
 
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -290,9 +282,9 @@ export class TriageQueueService {
   }
 
   /**
-   * Round-robin: chọn y tá (user active có Role map về ACTOR_ROLE.NURSE) đang có ÍT entry active
-   * (waiting/called/in_progress) nhất trong ngày, để chia đều tải. Schema v2 không còn StaffDepartment
-   * nên mọi y tá của phòng khám đều là ứng viên.
+   * Round-robin thuần (xoay vòng theo thứ tự userId tăng dần): đọc y tá được phân công ở
+   * TriageQueueEntry gần nhất trong ngày (queueOrder cao nhất) rồi chọn y tá active kế tiếp.
+   * Chạy trong pg_advisory_xact_lock theo ngày nên không bị race condition và bền vững qua restart.
    */
   private async assignNurse(
     tx: Prisma.TransactionClient,
@@ -307,36 +299,29 @@ export class TriageQueueService {
       orderBy: { userId: 'asc' },
     });
 
-    const nurseUserIds = nurses.map((n) => n.userId);
-
-    if (nurseUserIds.length === 0) {
+    if (nurses.length === 0) {
       throw new BadRequestException('Chưa có y tá nào đang hoạt động để nhận bệnh nhân triage');
     }
 
-    let chosenNurseUserId = nurseUserIds[0];
-    let lowestActiveCount = Infinity;
+    const lastEntry = await tx.triageQueueEntry.findFirst({
+      where: { triageQueueDate },
+      orderBy: { queueOrder: 'desc' },
+      select: { assignedNurseUserId: true },
+    });
 
-    for (const nurseUserId of nurseUserIds) {
-      const activeCount = await tx.triageQueueEntry.count({
-        where: {
-          assignedNurseUserId: nurseUserId,
-          status: { in: ACTIVE_TRIAGE_STATUSES },
-          triageQueueDate,
-        },
-      });
-      if (activeCount < lowestActiveCount) {
-        lowestActiveCount = activeCount;
-        chosenNurseUserId = nurseUserId;
-      }
+    const chosen = pickRoundRobin(nurses, lastEntry?.assignedNurseUserId ?? null, (n) => n.userId);
+    if (!chosen) {
+      throw new BadRequestException('Chưa có y tá nào đang hoạt động để nhận bệnh nhân triage');
     }
 
-    return chosenNurseUserId;
+    return chosen.userId;
   }
 
-  // GET /triage-queue?date=&status= — màn hình reception xem hàng đợi triage đã xếp.
-  async findMany(query: { date?: string; status?: string }) {
+  // GET /triage-queue?date=&status=&assignedNurseUserId= — xem hàng đợi triage (có thể lọc theo y tá).
+  async findMany(query: { date?: string; status?: string; assignedNurseUserId?: string }) {
     const where: Prisma.TriageQueueEntryWhereInput = {
-      status: query.status,
+      ...(query.status ? { status: query.status } : {}),
+      ...(query.assignedNurseUserId ? { assignedNurseUserId: query.assignedNurseUserId } : {}),
     };
     if (query.date) {
       where.triageQueueDate = toDateOnlyUTC(new Date(query.date));
