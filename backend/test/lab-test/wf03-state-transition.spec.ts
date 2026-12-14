@@ -272,23 +272,16 @@ describe('WF-03 state transitions', () => {
     });
 
     // ==============================================================================================================
-    describe('ST-03 DiagnosticResult.resultStatus: preliminary (nháp) -> final (chỉ bằng bước ký)', () => {
-        const makeHarness = (existing: { resultStatus: string; taskStatus?: string; signedAt?: Date | null; modality?: string; overallConclusion?: string | null }) => {
-            const tx = {
-                diagnosticResult: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
-                resultValue: { upsert: jest.fn() },
-                diagnosticResultAttachment: { findFirst: jest.fn(), create: jest.fn() },
-            };
+    describe('ST-03 DiagnosticResult.resultStatus: preliminary -> final / corrected', () => {
+        const makeHarness = (existing: { resultStatus: string; taskStatus?: string; modality?: string }) => {
+            const tx = { diagnosticResult: { update: jest.fn().mockResolvedValue({}) }, resultValue: { upsert: jest.fn() } };
             const service$ = { serviceId: 'svc-1', modality: existing.modality ?? 'ecg' };
             const prisma = {
                 diagnosticResult: {
                     findUnique: jest.fn().mockResolvedValue({
                         resultId: 'res-001',
-                        taskId: 'task-1',
                         resultStatus: existing.resultStatus,
-                        signedAt: existing.signedAt ?? null,
-                        overallConclusion: existing.overallConclusion ?? null,
-                        task: { status: existing.taskStatus ?? 'in_progress', orderItem: { serviceId: 'svc-1', service: service$ } },
+                        task: { status: existing.taskStatus ?? 'completed', orderItem: { serviceId: 'svc-1', service: service$ } },
                     }),
                     update: jest.fn().mockResolvedValue({}),
                 },
@@ -303,102 +296,68 @@ describe('WF-03 state transitions', () => {
             return { service, prisma, tx, eventEmitter };
         };
 
-        // ST-03.1: client KHÔNG được tự đặt 'final' — chỉ bước ký (POST /lab-results/:id/sign) mới chốt
-        it("ST-03.1: should refuse a client-set 'final' status (only the sign step can finalize)", async () => {
+        // ST-03.1: preliminary -> final (nhập tay), phát event để detection chạy lại
+        it("ST-03.1: should move a 'preliminary' result to 'final' and re-emit the submitted event (no new completion notice)", async () => {
             const h = makeHarness({ resultStatus: 'preliminary' });
 
-            await expect(h.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001')).rejects.toThrow(/ký/);
+            await h.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001');
 
-            expect(h.prisma.$transaction).not.toHaveBeenCalled();
-            expect(h.eventEmitter.emit).not.toHaveBeenCalled();
+            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith({ where: { resultId: 'res-001' }, data: expect.objectContaining({ resultStatus: 'final' }) });
+            expect(h.eventEmitter.emit).toHaveBeenCalledWith(LAB_RESULT_SUBMITTED_EVENT, expect.objectContaining({ labResultId: 'res-001', notifyCompletion: false }));
         });
 
-        // ST-03.2: kết quả ĐÃ KÝ bị khoá — sửa nội dung -> 409 (không còn 'corrected' tự động)
-        it('ST-03.2: should lock a signed result (409) instead of silently editing it', async () => {
-            const h = makeHarness({ resultStatus: 'final', signedAt: new Date(), taskStatus: 'completed' });
+        // ST-03.2: final + sửa nội dung -> corrected (lưu vết đính chính)
+        it("ST-03.2: should move a 'final' result to 'corrected' when its content is edited", async () => {
+            const h = makeHarness({ resultStatus: 'final' });
 
-            await expect(h.service.updateResult('res-001', { overallConclusion: 'Đính chính kết luận' } as any, 'doc-001')).rejects.toThrow(ConflictException);
+            await h.service.updateResult('res-001', { overallConclusion: 'Đính chính kết luận' } as any, 'doc-001');
 
-            expect(h.prisma.$transaction).not.toHaveBeenCalled();
+            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith(
+                expect.objectContaining({ data: expect.objectContaining({ resultStatus: 'corrected', overallConclusion: 'Đính chính kết luận' }) }),
+            );
         });
 
-        // ST-03.3: nháp + sửa nội dung -> vẫn preliminary, Complete bị huỷ, ghi qua khoá chống race (signedAt: null)
-        it("ST-03.3: should keep the draft 'preliminary', clear Complete and write through the unsigned-only guard", async () => {
+        // ST-03.3: preliminary + sửa nội dung -> vẫn preliminary
+        it("ST-03.3: should keep a 'preliminary' result 'preliminary' when only its content is edited", async () => {
             const h = makeHarness({ resultStatus: 'preliminary' });
 
             await h.service.updateResult('res-001', { findings: 'Bổ sung mô tả' } as any, 'staff-001');
 
-            expect(h.tx.diagnosticResult.updateMany).toHaveBeenCalledWith({
-                where: { resultId: 'res-001', signedAt: null },
-                data: expect.objectContaining({ findings: 'Bổ sung mô tả', completedAt: null, completedByUserId: null }),
-            });
+            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ resultStatus: 'preliminary' }) }));
         });
 
-        // ST-03.3b: race — kết quả vừa bị ký giữa lúc đọc và lúc ghi -> 409, không ghi đè
-        it('ST-03.3b: should throw 409 when the result is signed between the read and the write (race)', async () => {
-            const h = makeHarness({ resultStatus: 'preliminary' });
-            h.tx.diagnosticResult.updateMany.mockResolvedValue({ count: 0 });
-
-            await expect(h.service.updateResult('res-001', { findings: 'x' } as any, 'staff-001')).rejects.toThrow(ConflictException);
-        });
-
-        // ST-03.3c: 'cancelled' bị chặn (kết quả huỷ + task in_progress = task kẹt)
-        it("ST-03.3c: should refuse to set a draft to 'cancelled' (would strand the task)", async () => {
-            const h = makeHarness({ resultStatus: 'preliminary' });
-
-            await expect(h.service.updateResult('res-001', { resultStatus: 'cancelled' } as any, 'staff-001')).rejects.toThrow(/preliminary/);
-        });
-
-        // ST-03.4: panel máu thiếu chỉ số chỉ bị chặn ở bước Complete (nháp vẫn lưu được)
-        it('ST-03.4: should refuse to Complete a blood-test result while the Full panel is incomplete', async () => {
+        // ST-03.4: chặn final khi panel máu chưa đủ chỉ số
+        it("ST-03.4: should refuse to finalize a blood-test result while the Full panel is incomplete", async () => {
             const h = makeHarness({ resultStatus: 'preliminary', modality: 'blood_test' });
-            h.prisma.diagnosticResult.findUnique.mockResolvedValue({
-                resultId: 'res-001', taskId: 'task-1', resultStatus: 'preliminary', signedAt: null, completedAt: null, findings: null, overallConclusion: null,
-                values: [{ resultValueId: 'v1' }], attachments: [],
-                task: { status: 'in_progress', orderItem: { service: { serviceId: 'svc-1', modality: 'blood_test', resultKind: 'parametric', serviceName: 'Máu' } } },
-            });
             h.prisma.resultParameter.findMany.mockResolvedValue([
                 { parameterId: 'p-hgb', parameterCode: 'HGB' },
                 { parameterId: 'p-wbc', parameterCode: 'WBC' },
             ]);
             h.prisma.resultValue.findMany.mockResolvedValue([{ parameterId: 'p-hgb' }]);
 
-            await expect(h.service.completeResult('res-001', {} as any, 'staff-001')).rejects.toThrow(/WBC/);
+            await expect(h.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001')).rejects.toThrow(/WBC/);
 
-            expect(h.tx.diagnosticResult.updateMany).not.toHaveBeenCalled();
+            expect(h.prisma.$transaction).not.toHaveBeenCalled();
+            expect(h.eventEmitter.emit).not.toHaveBeenCalled();
         });
 
-        // ST-03.5: bác sĩ duyệt kết quả ĐÃ KÝ: ghi reviewedByUserId/reviewedAt, KHÔNG đổi nội dung đã ký / resultStatus
-        it('ST-03.5: should record reviewer and time on a SIGNED result without touching signed content', async () => {
-            const h = makeHarness({ resultStatus: 'final', signedAt: new Date(), taskStatus: 'completed' });
-
-            await h.service.reviewResult('res-001', {} as any, 'doc-001');
-
-            const data = h.prisma.diagnosticResult.update.mock.calls[0][0].data;
-            expect(data).toEqual({ reviewedByUserId: 'doc-001', reviewedAt: expect.any(Date) });
-        });
-
-        // ST-03.5b: bác sĩ không được ghi đè kết luận đã ký (sẽ làm hỏng chữ ký)
-        it("ST-03.5b: should refuse a doctor overwriting the signed conclusion (it would invalidate the signature hash)", async () => {
-            const h = makeHarness({ resultStatus: 'final', signedAt: new Date(), taskStatus: 'completed', overallConclusion: 'KTV' });
-
-            await expect(h.service.reviewResult('res-001', { overallConclusion: 'Khác' } as any, 'doc-001')).rejects.toThrow(/đã ký/);
-
-            expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
-        });
-
-        // ST-03.5c: chưa ký thì bác sĩ chưa duyệt được
-        it('ST-03.5c: should refuse to review an unsigned result', async () => {
+        // ST-03.5: bác sĩ duyệt + chốt final: ghi reviewedByUserId/reviewedAt (DS-05 expected)
+        it("ST-03.5: should record reviewer and time and move the result to 'final' when a doctor reviews with finalize", async () => {
             const h = makeHarness({ resultStatus: 'preliminary' });
 
-            await expect(h.service.reviewResult('res-001', {} as any, 'doc-001')).rejects.toThrow(/chưa được kỹ thuật viên ký/);
+            await h.service.reviewResult('res-001', { finalize: true } as any, 'doc-001');
+
+            expect(h.prisma.diagnosticResult.update).toHaveBeenCalledWith({
+                where: { resultId: 'res-001' },
+                data: expect.objectContaining({ reviewedByUserId: 'doc-001', reviewedAt: expect.any(Date), resultStatus: 'final' }),
+            });
         });
 
         // ST-03.6: kết quả đã 'cancelled' không thể duyệt
         it("ST-03.6: should reject reviewing a 'cancelled' result", async () => {
             const h = makeHarness({ resultStatus: 'cancelled' });
 
-            await expect(h.service.reviewResult('res-001', {} as any, 'doc-001')).rejects.toThrow(/đã bị huỷ/);
+            await expect(h.service.reviewResult('res-001', { finalize: true } as any, 'doc-001')).rejects.toThrow(/đã bị huỷ/);
 
             expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
         });

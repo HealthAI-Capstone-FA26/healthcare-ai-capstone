@@ -164,8 +164,8 @@ export function expectedFor(ep: EndpointInfo, principal: Principal, grants: Map<
 }
 
 export function isCriticalEndpoint(ep: EndpointInfo): boolean {
-  // PHI/PKI: mọi endpoint không nằm trong allow-list công khai là dữ liệu nghiệp vụ; PKI + audit + ghi dữ liệu = critical.
-  return /\/pki\/|\/audit-logs|\/patients|\/encounters|\/prescriptions|\/lab-|\/ecg|\/invoices|\/payments|\/consents|\/appointments|\/medical-history|\/allergies|\/doctor-examination|\/vital|\/post-test|\/triage|\/queue-tickets|\/users|\/admin\//.test(ep.path) || ep.method !== 'GET';
+  // PHI: mọi endpoint không nằm trong allow-list công khai là dữ liệu nghiệp vụ; audit + ghi dữ liệu = critical.
+  return /\/audit-logs|\/patients|\/encounters|\/prescriptions|\/lab-|\/ecg|\/invoices|\/payments|\/consents|\/appointments|\/medical-history|\/allergies|\/doctor-examination|\/vital|\/post-test|\/triage|\/queue-tickets|\/users|\/admin\//.test(ep.path) || ep.method !== 'GET';
 }
 
 export interface MatrixHooks {

@@ -129,7 +129,7 @@ function nameMatches(sheetNameNorm: string, patientName: string): boolean {
     return matched / Math.min(a.length, b.length) >= 0.75;
 }
 
-function checkPatient(sheet: ParsedSheet, ctx: ValidationContext, issues: ScanIssue[]): ValidationResult['patientCheck'] & { mismatch: boolean } {
+export function checkPatient(sheet: Pick<ParsedSheet, 'patient'>, ctx: Pick<ValidationContext, 'patient'>, issues: ScanIssue[]): ValidationResult['patientCheck'] & { mismatch: boolean } {
     const { patient } = ctx;
     let verifiedAny = false;
     let mismatch = false;

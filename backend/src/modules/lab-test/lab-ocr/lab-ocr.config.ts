@@ -31,3 +31,7 @@ export const labOcrUploadConfig = {
         else cb(new BadRequestException(`Chỉ nhận ảnh phiếu xét nghiệm: ${LAB_OCR_ALLOWED_MIME.join(', ')}`), false);
     },
 };
+
+/** Ảnh X-quang xuất từ máy/PACS lớn hơn ảnh chụp phiếu. */
+export const XRAY_MAX_BYTES = 20 * 1024 * 1024;
+export const xrayUploadConfig = { ...labOcrUploadConfig, limits: { fileSize: XRAY_MAX_BYTES, files: 1 } };

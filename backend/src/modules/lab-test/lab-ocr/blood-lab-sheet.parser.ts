@@ -130,7 +130,7 @@ function isHeaderRow(norm: string): boolean {
     return hasName && hasResult && hasMeta || (hasResult && hasMeta);
 }
 
-function parsePatientHeader(lines: OcrLine[]): ParsedSheetPatient & { sheetDate: string | null } {
+export function parsePatientHeader(lines: OcrLine[]): ParsedSheetPatient & { sheetDate: string | null } {
     const patient: ParsedSheetPatient = { name: null, dateOfBirthYear: null, dateOfBirthFull: null, gender: null };
     let sheetDate: string | null = null;
 
@@ -165,7 +165,7 @@ function parsePatientHeader(lines: OcrLine[]): ParsedSheetPatient & { sheetDate:
         }
 
         if (!sheetDate) {
-            const d = /(?:ngay lay mau|lay mau luc|ngay nhan mau|ngay thuc hien|ngay xet nghiem|ngay tra ket qua|collected|collection date|ngay gio lay mau|thoi gian lay mau)[^0-9]{0,20}(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{4})/.exec(norm);
+            const d = /(?:ngay lay mau|lay mau luc|ngay nhan mau|ngay thuc hien|ngay xet nghiem|ngay tra ket qua|collected|collection date|ngay gio lay mau|thoi gian lay mau|ngay chup|study date|exam date|acquisition date|date of exam|ngay kham)[^0-9]{0,20}(\d{1,2})\s*[\/\-.]\s*(\d{1,2})\s*[\/\-.]\s*(\d{4})/.exec(norm);
             if (d) {
                 const dd = d[1].padStart(2, '0');
                 const mm = d[2].padStart(2, '0');

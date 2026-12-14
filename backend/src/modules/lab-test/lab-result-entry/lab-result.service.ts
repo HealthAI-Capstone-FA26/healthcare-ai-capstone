@@ -18,6 +18,7 @@ import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
 import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import { BLOOD_PARAM_BY_CODE } from '../lab-ocr/blood-parameter.catalog';
 import { LabOcrService } from '../lab-ocr/lab-ocr.service';
+import { deleteFileFromS3 } from '../../../common/configs/upload.config';
 import {
     DIAGNOSTIC_URL_EXPIRY_SECONDS,
     assertFileSignature,
@@ -224,16 +225,6 @@ export class LabResultService {
         }
     }
 
-    /**
-     * Khoá ghi chống race với bước ký: chạy TRONG transaction, trước mọi thay đổi nội dung. updateMany có điều kiện `signedAt: null`
-     * (Postgres đánh giá lại điều kiện sau khi giao dịch ký commit) -> nếu vừa bị ký thì count = 0 và ném 409, không ghi đè nội dung đã ký.
-     * Đồng thời bump updatedAt để CAS của signResult phát hiện sửa chen ngang.
-     */
-    private async touchUnsigned(tx: Prisma.TransactionClient, resultId: string, data: Prisma.DiagnosticResultUncheckedUpdateManyInput = {}): Promise<void> {
-        const r = await tx.diagnosticResult.updateMany({ where: { resultId, signedAt: null }, data: { ...data, updatedAt: new Date() } });
-        if (r.count !== 1) throw new ConflictException('Kết quả vừa được ký số hoặc không còn tồn tại, không thể chỉnh sửa.');
-    }
-
     /** Sửa nội dung sau khi đã Complete (nhưng chưa ký) -> phải Complete lại. */
     private clearCompletionData() {
         return { completedAt: null, completedByUserId: null } as const;
@@ -257,6 +248,24 @@ export class LabResultService {
             attachments: r.attachments.map((a) => [a.attachmentId, a.fileUrl]).sort((a, b) => a[0].localeCompare(b[0])),
         };
         return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    }
+
+    /** Tạo bản ghi đính kèm từ lần quét đã đạt (phiếu máu: role 'report'; X-quang: ảnh chính 'primary'). */
+    private scanAttachmentData(scan: { scanId: string; scanKind: string; imageObjectName: string; extracted: unknown }, resultId: string, userId: string) {
+        const meta = (scan.extracted ?? {}) as { mimeType?: string; sizeBytes?: number };
+        const xray = scan.scanKind === 'chest_xray';
+        return {
+            resultId,
+            fileType: 'image',
+            attachmentRole: xray ? 'primary' : 'report',
+            fileUrl: scan.imageObjectName,
+            mimeType: xray ? meta.mimeType : undefined,
+            sizeBytes: xray && meta.sizeBytes ? BigInt(meta.sizeBytes) : undefined,
+            description: xray ? 'Ảnh X-quang ngực (đã xác thực khi upload)' : 'Ảnh phiếu xét nghiệm nguồn (OCR)',
+            metadata: { ocrScanId: scan.scanId, scanKind: scan.scanKind },
+            uploadedByUserId: userId,
+            uploadedAt: new Date(),
+        };
     }
 
     /** Nộp bản NHÁP kết quả lần đầu (task vẫn 'in_progress'). Người nhập (JWT) phải là LAB_STAFF. */
@@ -296,7 +305,11 @@ export class LabResultService {
             }
         }
 
-        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, taskId) : null;
+        const isXray = service.modality === 'xray';
+        if (isXray && !dto.ocrScanId) {
+            throw new BadRequestException('X-quang: phải upload và xác thực ảnh trước (POST /lab-tasks/:id/xray-scan) rồi gửi kèm ocrScanId.');
+        }
+        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, taskId, isXray ? 'chest_xray' : 'blood_sheet') : null;
         const resolvedValues = hasValues ? await this.resolveAndValidateValues(dto.values!, service.serviceId, service.modality) : [];
         const now = new Date();
 
@@ -313,14 +326,7 @@ export class LabResultService {
                     values: { create: resolvedValues },
                 },
             });
-            if (scan) {
-                await tx.diagnosticResultAttachment.create({
-                    data: {
-                        resultId: row.resultId, fileType: 'image', attachmentRole: 'report', fileUrl: scan.imageObjectName,
-                        description: 'Ảnh phiếu xét nghiệm nguồn (OCR)', metadata: { ocrScanId: scan.scanId }, uploadedByUserId: enteredByUserId, uploadedAt: now,
-                    },
-                });
-            }
+            if (scan) await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, row.resultId, enteredByUserId) });
             return row;
         });
 
@@ -361,23 +367,27 @@ export class LabResultService {
         if (!existing) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
         this.assertEditable(existing);
 
-        // 'cancelled' bị chặn: kết quả huỷ + task vẫn in_progress = task kẹt vĩnh viễn (không sửa, không nộp lại, không ký được).
-        if (dto.resultStatus && dto.resultStatus !== 'preliminary') {
-            throw new BadRequestException("resultStatus chỉ nhận 'preliminary'; 'final' do bước ký đặt, 'cancelled' không được hỗ trợ (dùng luồng báo sự cố nhiệm vụ).");
+        if (dto.resultStatus && !['preliminary', 'cancelled'].includes(dto.resultStatus)) {
+            throw new BadRequestException("resultStatus chỉ nhận 'preliminary' hoặc 'cancelled'; 'final' do bước ký đặt.");
         }
 
         const hasValueChanges = !!dto.values && dto.values.length > 0;
         const service = existing.task.orderItem.service;
         const resolvedValues = hasValueChanges ? await this.resolveAndValidateValues(dto.values!, existing.task.orderItem.serviceId, service.modality) : [];
-        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, existing.taskId) : null;
+        const isXray = service.modality === 'xray';
+        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, existing.taskId, isXray ? 'chest_xray' : 'blood_sheet') : null;
+        const replacedImages: string[] = [];
         const hasContentChanges = hasValueChanges || dto.findings !== undefined || dto.overallConclusion !== undefined || !!scan;
 
         await this.prisma.$transaction(async (tx) => {
-            await this.touchUnsigned(tx, resultId, {
-                ...(dto.findings !== undefined ? { findings: dto.findings } : {}),
-                ...(dto.overallConclusion !== undefined ? { overallConclusion: dto.overallConclusion } : {}),
-                ...(dto.resultStatus ? { resultStatus: dto.resultStatus } : {}),
-                ...(hasContentChanges ? this.clearCompletionData() : {}),
+            await tx.diagnosticResult.update({
+                where: { resultId },
+                data: {
+                    ...(dto.findings !== undefined ? { findings: dto.findings } : {}),
+                    ...(dto.overallConclusion !== undefined ? { overallConclusion: dto.overallConclusion } : {}),
+                    ...(dto.resultStatus ? { resultStatus: dto.resultStatus } : {}),
+                    ...(hasContentChanges ? this.clearCompletionData() : {}),
+                },
             });
             for (const value of resolvedValues) {
                 const { parameterId, ...data } = value;
@@ -388,15 +398,17 @@ export class LabResultService {
                 });
             }
             if (scan && !(await tx.diagnosticResultAttachment.findFirst({ where: { resultId, fileUrl: scan.imageObjectName } }))) {
-                await tx.diagnosticResultAttachment.create({
-                    data: {
-                        resultId, fileType: 'image', attachmentRole: 'report', fileUrl: scan.imageObjectName,
-                        description: 'Ảnh phiếu xét nghiệm nguồn (OCR)', metadata: { ocrScanId: scan.scanId }, uploadedByUserId: actingUserId, uploadedAt: new Date(),
-                    },
-                });
+                if (isXray) {
+                    // chụp lại: thay ảnh X-quang cũ (đã xác thực ở lần quét trước) bằng ảnh mới
+                    const old = await tx.diagnosticResultAttachment.findMany({ where: { resultId, attachmentRole: 'primary', metadata: { path: ['scanKind'], equals: 'chest_xray' } } });
+                    for (const o of old) replacedImages.push(o.fileUrl);
+                    if (old.length) await tx.diagnosticResultAttachment.deleteMany({ where: { attachmentId: { in: old.map((o) => o.attachmentId) } } });
+                }
+                await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, resultId, actingUserId) });
             }
         });
 
+        for (const key of replacedImages) await deleteFileFromS3(key);
         if (resolvedValues.length > 0) {
             this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, false));
         }
@@ -412,16 +424,15 @@ export class LabResultService {
         if (!existing) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
         if (existing.resultStatus === 'cancelled') throw new BadRequestException('Kết quả đã bị huỷ, không thể duyệt.');
         if (!existing.signedAt) throw new BadRequestException('Kết quả chưa được kỹ thuật viên ký số, bác sĩ chưa thể duyệt.');
-        if (dto.overallConclusion !== undefined && dto.overallConclusion.trim() !== (existing.overallConclusion ?? '').trim()) {
-            throw new BadRequestException('Kết quả đã ký số: không thể ghi đè kết luận của kỹ thuật viên. Kết luận của bác sĩ ghi ở hồ sơ khám (chẩn đoán/kết luận), không sửa kết quả cận lâm sàng.');
-        }
 
         await this.prisma.diagnosticResult.update({
             where: { resultId },
             data: {
                 reviewedByUserId: reviewerUserId,
                 reviewedAt: new Date(),
-                // KHÔNG ghi overallConclusion: trường này nằm trong signatureHash của KTV — ghi vào sẽ làm GET /signature báo valid=false.
+                // Kết luận của bác sĩ nằm ngoài phạm vi chữ ký KTV (signatureHash gồm cả overallConclusion của KTV) -> không ghi đè
+                // nội dung đã ký: bác sĩ chỉ được bổ sung khi KTV chưa có kết luận.
+                ...(dto.overallConclusion !== undefined && !existing.overallConclusion ? { overallConclusion: dto.overallConclusion } : {}),
             },
         });
         this.logger.log(`Bác sĩ ${reviewerUserId} đã duyệt kết quả ${resultId}`);
@@ -456,7 +467,6 @@ export class LabResultService {
         }
 
         const attachment = await this.prisma.$transaction(async (tx) => {
-            await this.touchUnsigned(tx, resultId, this.clearCompletionData());
             const row = await tx.diagnosticResultAttachment.create({
                 data: {
                     resultId,
@@ -472,6 +482,7 @@ export class LabResultService {
                     uploadedAt: new Date(),
                 },
             });
+            await tx.diagnosticResult.update({ where: { resultId }, data: this.clearCompletionData() });
             return row;
         });
 
@@ -500,7 +511,6 @@ export class LabResultService {
 
         const service = result.task.orderItem.service;
         const hasNarrative = this.hasText(result.findings) || this.hasText(result.overallConclusion);
-        let noImageNote: string | null = null;
 
         if (service.resultKind === 'parametric') {
             if (result.values.length === 0) throw new BadRequestException('Chưa có chỉ số nào để Complete.');
@@ -509,22 +519,27 @@ export class LabResultService {
             if (!hasNarrative) throw new BadRequestException('Báo cáo hình ảnh cần có mô tả hoặc kết luận trước khi Complete.');
             const hasImage = result.attachments.some((a) => IMAGE_FILE_TYPES.includes(a.fileType));
             const reason = dto.noImageReason?.trim();
+            if (service.modality === 'xray' && !hasImage) {
+                throw new BadRequestException('X-quang bắt buộc có ảnh đã xác thực (POST /lab-tasks/:id/xray-scan) — không thể Complete bằng lý do không có hình.');
+            }
             if (!hasImage && !reason) {
                 throw new BadRequestException(
                     `Chưa có hình ảnh (dicom/image/video) cho '${service.serviceName}'. Hãy tải hình lên (POST /lab-results/:id/attachments) hoặc nêu lý do trong noImageReason.`,
                 );
             }
-            if (!hasImage && reason) noImageNote = `[Không có hình ảnh đính kèm: ${reason}]`;
+            if (!hasImage && reason) {
+                const note = `[Không có hình ảnh đính kèm: ${reason}]`;
+                await this.prisma.diagnosticResult.update({
+                    where: { resultId },
+                    data: { findings: result.findings ? `${result.findings}\n${note}` : note },
+                });
+            }
         } else if (service.resultKind === 'waveform' && !hasNarrative) {
             const recordings = await this.prisma.ecgRecording.count({ where: { taskId: result.taskId, status: 'completed' } });
             if (recordings === 0) throw new BadRequestException('Kết quả ECG cần mô tả/kết luận hoặc bản ghi ECG đã hoàn tất trước khi Complete.');
         }
 
-        await this.prisma.$transaction(async (tx) => {
-            // Ghi chú "không có hình" + completedAt cùng 1 giao dịch (không để lại nửa chừng), và không nhân đôi ghi chú nếu Complete lại.
-            const findings = noImageNote && !(result.findings ?? '').includes(noImageNote) ? (result.findings ? `${result.findings}\n${noImageNote}` : noImageNote) : undefined;
-            await this.touchUnsigned(tx, resultId, { completedAt: new Date(), completedByUserId: userId, ...(findings !== undefined ? { findings } : {}) });
-        });
+        await this.prisma.diagnosticResult.update({ where: { resultId }, data: { completedAt: new Date(), completedByUserId: userId } });
         this.logger.log(`KTV ${userId} đã Complete kết quả ${resultId} — chờ ký số`);
         return this.getById(resultId);
     }
@@ -632,10 +647,10 @@ export class LabResultService {
 
         const parent = await this.prisma.diagnosticResult.findUnique({ where: { resultId: row.resultId }, include: { task: { select: { status: true } } } });
         if (parent) this.assertEditable(parent);
-        await this.prisma.$transaction(async (tx) => {
-            await this.touchUnsigned(tx, row.resultId, this.clearCompletionData());
-            await tx.diagnosticResultAttachment.delete({ where: { attachmentId } });
-        });
+        await this.prisma.$transaction([
+            this.prisma.diagnosticResultAttachment.delete({ where: { attachmentId } }),
+            this.prisma.diagnosticResult.update({ where: { resultId: row.resultId }, data: this.clearCompletionData() }),
+        ]);
         this.logger.log(`User ${actingUserId} đã xoá tệp đính kèm ${attachmentId} (kết quả ${row.resultId})`);
         return { deleted: true, attachmentId, resultId: row.resultId };
     }

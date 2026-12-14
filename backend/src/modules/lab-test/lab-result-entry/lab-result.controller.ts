@@ -51,8 +51,9 @@ export class LabResultController {
         description:
             "Nhiệm vụ phải 'in_progress' (đã thanh toán + đã tiếp nhận). Dữ liệu bắt buộc theo resultKind của dịch vụ: " +
             'parametric -> values; image_report -> findings/overallConclusion; waveform (ECG) -> findings hoặc đã có ' +
-            "bản ghi ECG hoàn tất. MỌI loại chỉ lưu BẢN NHÁP ('preliminary'), task vẫn 'in_progress', detection chạy nền. " +
-            'Chốt kết quả: POST /lab-results/:id/complete rồi POST /lab-results/:id/sign (task mới thành completed). Người gọi phải là LAB_STAFF.',
+            "bản ghi ECG hoàn tất. Lưu xong task 'completed', Order/Encounter được tính lại, detection chạy nền. " +
+            "NGOẠI LỆ image_report (siêu âm tim, X-quang ngực): chỉ lưu kết quả, task vẫn 'in_progress' — tải hình ảnh lên " +
+            'rồi gọi POST /lab-results/:id/complete để hoàn tất. Người gọi phải là LAB_STAFF.',
     })
     @ApiParam({ name: 'id', description: 'ID nhiệm vụ (taskId)', format: 'uuid' })
     @ApiCreatedResponse({ description: 'Kết quả đã lưu.' })
@@ -94,13 +95,13 @@ export class LabResultController {
     @ApiOperation({
         summary: 'Sửa / bổ sung kết quả',
         description:
-            "Chỉ field được gửi mới đổi. Chỉ sửa được khi CHƯA ký (sửa nội dung sau Complete sẽ huỷ Complete); đã ký -> 409. " +
-            "resultStatus chỉ nhận 'preliminary'. Người gọi phải là LAB_STAFF. Detection chạy lại ở nền.",
+            "Chỉ field được gửi mới đổi. Kết quả 'final' mà sửa chỉ số/mô tả/kết luận tự chuyển 'corrected'. " +
+            'Người gọi phải là LAB_STAFF hoặc DOCTOR. Detection chạy lại ở nền.',
     })
     @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
     @ApiOkResponse({ description: 'Kết quả sau khi cập nhật.' })
     @ApiNotFoundResponse({ description: 'Không tìm thấy kết quả.' })
-    @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF.' })
+    @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF hoặc DOCTOR.' })
     async update(
         @Param('id') resultId: string,
         @Body() dto: UpdateLabResultDto,
@@ -113,7 +114,7 @@ export class LabResultController {
     @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Bác sĩ đọc/duyệt kết quả (ECG, siêu âm, X-quang...)',
-        description: 'Chỉ DOCTOR, chỉ kết quả ĐÃ KÝ: ghi reviewedByUserId/reviewedAt. Không sửa nội dung đã ký (kể cả overallConclusion).',
+        description: 'Ghi reviewedByUserId/reviewedAt; tuỳ chọn cập nhật kết luận và chốt final. Chỉ DOCTOR.',
     })
     @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
     @ApiOkResponse({ description: 'Kết quả sau khi duyệt.' })

@@ -99,7 +99,7 @@ export class LabOcrService {
             if (!parsed.sheetDate && parsed2.sheetDate) parsed = { ...parsed, sheetDate: parsed2.sheetDate };
         }
         const duplicate = await this.prisma.labOcrScan.findFirst({
-            where: { imageSha256: img.sha256, status: 'accepted', taskId: { not: taskId } },
+            where: { imageSha256: img.sha256, status: 'accepted', scanKind: 'blood_sheet', taskId: { not: taskId } },
             select: { scanId: true },
         });
         const validation = validateBloodLabSheet(parsed, {
@@ -185,7 +185,7 @@ export class LabOcrService {
         const issues = validation.issues;
         const scan = await this.prisma.labOcrScan.create({
             data: {
-                taskId, uploadedByUserId: userId, imageObjectName: stored.objectName, imageSha256: img.sha256, status: 'accepted',
+                taskId, uploadedByUserId: userId, imageObjectName: stored.objectName, imageSha256: img.sha256, scanKind: 'blood_sheet', status: 'accepted',
                 avgConfidence: Number(doc.avgConfidence.toFixed(2)),
                 rawText: doc.text.slice(0, 20000),
                 extracted: fields.map((f) => ({ parameterCode: f.parameterCode, status: f.status, valueNumeric: f.valueNumeric, source: f.source })) as unknown as object,
@@ -214,11 +214,12 @@ export class LabOcrService {
         };
     }
 
-    /** Dùng khi lưu kết quả có ocrScanId: scan phải của đúng task, đã đạt. */
-    async getAcceptedScan(scanId: string, taskId: string) {
+    /** Dùng khi lưu kết quả có ocrScanId: scan phải của đúng task, đúng loại (phiếu máu / X-quang), đã đạt và chưa bị thay thế. */
+    async getAcceptedScan(scanId: string, taskId: string, kind: 'blood_sheet' | 'chest_xray' = 'blood_sheet') {
         const scan = await this.prisma.labOcrScan.findUnique({ where: { scanId } });
         if (!scan || scan.taskId !== taskId) throw new NotFoundException('Không tìm thấy lần quét OCR của nhiệm vụ này.');
-        if (scan.status !== 'accepted') throw new BadRequestException('Lần quét OCR này không đạt, không thể đính kèm.');
+        if (scan.scanKind !== kind) throw new BadRequestException(`Lần quét này thuộc loại '${scan.scanKind}', không phải '${kind}'.`);
+        if (scan.status !== 'accepted') throw new BadRequestException('Lần quét này không đạt hoặc đã bị thay bằng lần quét mới, không thể đính kèm.');
         return scan;
     }
 }

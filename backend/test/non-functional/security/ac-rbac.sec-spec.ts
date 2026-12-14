@@ -143,9 +143,9 @@ describe('NFR-3 / M1 Access control (RBAC)', () => {
     expect(h).toEqual([]);
   });
 
-  it('TC-NFR3-AC-04e Kiểm tra chéo duyệt tay: endpoint PKI/audit/role-admin không lọt cho role bị cấm', () => {
+  it('TC-NFR3-AC-04e Kiểm tra chéo duyệt tay: endpoint audit/role-admin không lọt cho role bị cấm', () => {
     const md = mustDenyViolations(cells).map((c) => `${c.principal} ${c.endpoint} -> ${c.status}`);
-    rc.detail(`must-deny violations (PKI / audit-log / role-admin endpoints reached by forbidden roles): ${md.length}${md.length ? ' → ' + md.slice(0, 20).join(' ; ') : ''}`);
+    rc.detail(`must-deny violations (audit-log / role-admin endpoints reached by forbidden roles): ${md.length}${md.length ? ' → ' + md.slice(0, 20).join(' ; ') : ''}`);
     expect(md).toEqual([]);
   });
 

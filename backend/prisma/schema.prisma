@@ -227,7 +227,6 @@ model Doctor {
   diagnoses              Diagnosis[]
   treatmentConsultations TreatmentConsultation[]
   prescriptions          Prescription[]
-  certificates           DoctorCertificate[]
 
   @@map("doctors")
 }
@@ -676,6 +675,16 @@ model ClinicalExamination {
   structuredFindings   Json?    @map("structured_findings") @db.JsonB // dữ liệu có cấu trúc của phiếu: { inspection, palpation, percussion, auscultation, assessment }
   examinedAt           DateTime @map("examined_at")
   createdAt            DateTime @default(now()) @map("created_at")
+
+  // draft -> completed -> signed ; completed -> draft (khám lại, chỉ khi CHƯA ký)
+  status           String    @default("draft") @db.VarChar(20)
+  revision         Int       @default(0) // số lần khám lại; > 0 thì đổi ICD phải nhập lý do
+  completedAt      DateTime? @map("completed_at")
+  reopenedAt       DateTime? @map("reopened_at")
+  reopenReason     String?   @map("reopen_reason") @db.VarChar(500)
+  signedAt         DateTime? @map("signed_at")
+  signedByDoctorId String?   @map("signed_by_doctor_id") @db.Char(36)
+  signatureHash    String?   @map("signature_hash") @db.Char(64) // SHA-256 nội dung tại thời điểm ký
 
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
@@ -1253,6 +1262,8 @@ model Diagnosis {
   doctorId          String   @map("doctor_id") @db.Char(36)
   isPrimary         Boolean  @default(false) @map("is_primary")
   notes             String?  @db.VarChar(255)
+  confirmedAt         DateTime? @map("confirmed_at")
+  confirmedByDoctorId String?   @map("confirmed_by_doctor_id") @db.Char(36)
   diagnosedAt       DateTime @map("diagnosed_at")
   createdAt         DateTime @default(now()) @map("created_at")
 
@@ -1323,7 +1334,6 @@ model Prescription {
   doctorId           String    @map("doctor_id") @db.Char(36)
   status             String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
   certificateSerial  String?   @map("certificate_serial") @db.VarChar(100) // serial X.509 (hex) của chứng thư số bác sĩ dùng để ký
-  signatureCertificateId String? @map("signature_certificate_id") @db.Char(36) // FK DoctorCertificate — truy vết chứng thư/CA đã ký
   signedDocumentHash String?   @map("signed_document_hash") @db.VarChar(64) // sha256 của PDF đã ký (PAdES) — chống sửa sau ký
   signedAt           DateTime? @map("signed_at")
   pdfFileUrl         String?   @map("pdf_file_url") @db.VarChar(255)
@@ -1334,67 +1344,12 @@ model Prescription {
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
-  signatureCertificate DoctorCertificate? @relation(fields: [signatureCertificateId], references: [certificateId])
 
   items PrescriptionItem[]
 
   @@index([encounterId, status])
-  @@index([signatureCertificateId])
   @@index([doctorId, createdAt(sort: Desc)])
   @@map("prescriptions")
-}
-
-// ---------- PKI / CA — chữ ký số đơn thuốc (SE06 "Validation & Issuance") ----------
-// PkiAuthority: CA gốc nội bộ (internal_root, giữ private key đã mã hoá AES-256-GCM) hoặc CA/Root tin cậy bên ngoài
-// (trusted_external — vd. CA công cộng được cấp phép theo NĐ 130/2018/NĐ-CP; chỉ lưu chứng thư công khai).
-model PkiAuthority {
-  authorityId         String   @id @default(uuid()) @map("authority_id") @db.Char(36)
-  kind                String   @db.VarChar(20) // internal_root | trusted_external
-  subjectDn           String   @map("subject_dn") @db.VarChar(500)
-  serialNumber        String   @map("serial_number") @db.VarChar(64)
-  fingerprintSha256   String   @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String   @map("cert_pem") @db.Text
-  encryptedPrivateKey String?  @map("encrypted_private_key") @db.Text // chỉ internal_root: "v1.<iv>.<tag>.<ciphertext>"
-  notBefore           DateTime @map("not_before")
-  notAfter            DateTime @map("not_after")
-  status              String   @default("active") @db.VarChar(20) // active | retired
-  createdAt           DateTime @default(now()) @map("created_at")
-
-  certificates DoctorCertificate[]
-
-  @@index([kind, status])
-  @@map("pki_authorities")
-}
-
-// DoctorCertificate: chứng thư X.509 của bác sĩ + private key (mã hoá). source: internal_ca (CA nội bộ cấp) | imported (.p12 từ CA ngoài).
-model DoctorCertificate {
-  certificateId       String    @id @default(uuid()) @map("certificate_id") @db.Char(36)
-  doctorId            String    @map("doctor_id") @db.Char(36)
-  authorityId         String?   @map("authority_id") @db.Char(36) // null nếu import từ CA ngoài
-  source              String    @db.VarChar(20) // internal_ca | imported
-  serialNumber        String    @map("serial_number") @db.VarChar(64) // hex
-  subjectDn           String    @map("subject_dn") @db.VarChar(500)
-  issuerDn            String    @map("issuer_dn") @db.VarChar(500)
-  fingerprintSha256   String    @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String    @map("cert_pem") @db.Text
-  chainPem            String?   @map("chain_pem") @db.Text // các chứng thư trung gian (nếu có)
-  encryptedPrivateKey String    @map("encrypted_private_key") @db.Text
-  notBefore           DateTime  @map("not_before")
-  notAfter            DateTime  @map("not_after")
-  status              String    @default("active") @db.VarChar(20) // active | revoked (hết hạn suy ra từ notAfter)
-  revokedAt           DateTime? @map("revoked_at")
-  revokeReason        String?   @map("revoke_reason") @db.VarChar(255)
-  revokedByUserId     String?   @map("revoked_by_user_id") @db.Char(36)
-  issuedByUserId      String?   @map("issued_by_user_id") @db.Char(36)
-  createdAt           DateTime  @default(now()) @map("created_at")
-
-  doctor        Doctor         @relation(fields: [doctorId], references: [doctorId])
-  authority     PkiAuthority?  @relation(fields: [authorityId], references: [authorityId])
-  prescriptions Prescription[]
-
-  @@index([doctorId, status])
-  @@index([serialNumber])
-  @@map("doctor_certificates")
 }
 
 model PrescriptionItem {
@@ -1562,7 +1517,8 @@ model LabOcrScan {
   uploadedByUserId String   @map("uploaded_by_user_id") @db.Char(36)
   imageObjectName  String   @map("image_object_name") @db.VarChar(255)
   imageSha256      String   @map("image_sha256") @db.VarChar(64)
-  status           String   @db.VarChar(20) // accepted | rejected
+  scanKind         String   @default("blood_sheet") @map("scan_kind") @db.VarChar(20) // blood_sheet | chest_xray
+  status           String   @db.VarChar(20) // accepted | rejected | superseded (ảnh bị thay bằng lần quét mới, đã xoá khỏi kho)
   rejectReason     String?  @map("reject_reason") @db.VarChar(255)
   avgConfidence    Decimal? @map("avg_confidence") @db.Decimal(5, 2)
   rawText          String?  @map("raw_text") @db.Text
@@ -1574,5 +1530,23 @@ model LabOcrScan {
   uploadedByUser User           @relation("LabOcrScanUploadedByUser", fields: [uploadedByUserId], references: [userId])
 
   @@index([taskId, createdAt])
+  @@index([imageSha256])
   @@map("lab_ocr_scans")
+}
+
+// SE02 — Lịch sử thay đổi ICD khi khám lại. Không FK tới diagnoses vì dòng chẩn đoán có thể đã bị xoá.
+model DiagnosisChangeLog {
+  changeId          String   @id @default(uuid()) @map("change_id") @db.Char(36)
+  encounterId       String   @map("encounter_id") @db.Char(36)
+  diagnosisId       String   @map("diagnosis_id") @db.Char(36)
+  action            String   @db.VarChar(20) // create | change_code | set_primary | delete
+  oldIcd10Code      String?  @map("old_icd10_code") @db.VarChar(10)
+  newIcd10Code      String?  @map("new_icd10_code") @db.VarChar(10)
+  reason            String   @db.VarChar(500)
+  revision          Int
+  changedByDoctorId String   @map("changed_by_doctor_id") @db.Char(36)
+  changedAt         DateTime @default(now()) @map("changed_at")
+
+  @@index([encounterId, changedAt])
+  @@map("diagnosis_change_logs")
 }

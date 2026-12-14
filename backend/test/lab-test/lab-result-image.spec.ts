@@ -75,7 +75,7 @@ describe('bucket policy — ảnh y khoa không còn công khai', () => {
 function makeService(opts: {
     resultKind?: string; modality?: string; taskStatus?: string; attachments?: { fileType: string }[];
     role?: 'LAB_STAFF' | 'DOCTOR' | 'PATIENT'; completedAt?: Date | null; completedBy?: string | null; signedAt?: Date | null;
-    savedValues?: number; passwordHash?: string;
+    savedValues?: number; passwordHash?: string; labOcr?: any;
 } = {}) {
     const state = { events: [] as any[] };
     const service = { serviceId: 's1', resultKind: opts.resultKind ?? 'image_report', modality: opts.modality ?? 'echo', serviceName: 'Siêu âm tim' };
@@ -107,7 +107,7 @@ function makeService(opts: {
             if (!allowed.includes(opts.role ?? 'LAB_STAFF')) throw new ForbiddenException('role');
         }),
     };
-    const svc = new LabResultService(prisma, labTaskService, progress, emitter, roles, {} as any);
+    const svc = new LabResultService(prisma, labTaskService, progress, emitter, roles, (opts.labOcr ?? {}) as any);
     jest.spyOn(svc, 'getById').mockResolvedValue({ resultId: 'r1' } as any);
     return { svc, state, labTaskService, progress, tx, prisma };
 }
@@ -139,7 +139,7 @@ describe('LabResultService — nhập nháp -> Complete -> ký số', () => {
         await expect(noImg.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/Chưa có hình ảnh/);
         const ok = makeService({ attachments: [{ fileType: 'image' }] });
         await ok.svc.completeResult('r1', {}, 'u1');
-        expect(ok.tx.diagnosticResult.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { resultId: 'r1', signedAt: null }, data: expect.objectContaining({ completedByUserId: 'u1' }) }));
+        expect(ok.prisma.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedByUserId: 'u1' }) }));
         expect(ok.labTaskService.markCompleted).not.toHaveBeenCalled();
     });
 
@@ -197,53 +197,34 @@ describe('LabResultService — nhập nháp -> Complete -> ký số', () => {
         await expect(signed.svc.addAttachment('r1', { fileType: 'image', fileUrl: 'k' } as any, 'u1')).rejects.toThrow(ConflictException);
         const draft = makeService({ completedAt: new Date(), completedBy: 'u1' });
         await draft.svc.updateResult('r1', { findings: 'sửa' }, 'u1');
-        expect(draft.tx.diagnosticResult.updateMany).toHaveBeenCalledWith(expect.objectContaining({ where: { resultId: 'r1', signedAt: null }, data: expect.objectContaining({ completedAt: null, completedByUserId: null }) }));
-    });
-
-    it('race với bước ký: kết quả vừa bị ký giữa lúc đọc và lúc ghi -> 409 (updateResult / đính kèm / xoá tệp / Complete)', async () => {
-        const mk = () => { const h = makeService(); h.tx.diagnosticResult.updateMany.mockResolvedValue({ count: 0 }); return h; };
-        await expect(mk().svc.updateResult('r1', { findings: 'x' }, 'u1')).rejects.toThrow(ConflictException);
-        await expect(mk().svc.addAttachment('r1', { fileType: 'image', fileUrl: 'k' } as any, 'u1')).rejects.toThrow(ConflictException);
-        await expect(mk().svc.completeResult('r1', { noImageReason: 'Máy hỏng không chụp được' }, 'u1')).rejects.toThrow(ConflictException);
-        const del = mk();
-        del.prisma.diagnosticResultAttachment = { findUnique: jest.fn(async () => ({ attachmentId: 'a1', resultId: 'r1' })) };
-        del.tx.diagnosticResultAttachment.delete = jest.fn();
-        await expect(del.svc.deleteAttachment('a1', 'u1')).rejects.toThrow(ConflictException);
-        expect(del.tx.diagnosticResultAttachment.delete).not.toHaveBeenCalled();
-    });
-
-    it('Complete báo cáo hình ảnh không có hình: ghi chú lý do nằm CÙNG giao dịch với completedAt, và không nhân đôi khi Complete lại', async () => {
-        const h = makeService({ attachments: [] });
-        await h.svc.completeResult('r1', { noImageReason: 'Máy hỏng không chụp được' }, 'u1');
-        const data = h.tx.diagnosticResult.updateMany.mock.calls[0][0].data;
-        expect(data.findings).toContain('[Không có hình ảnh đính kèm: Máy hỏng không chụp được]');
-        expect(data.completedAt).toBeInstanceOf(Date);
-        expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
-        // findings đã chứa sẵn ghi chú -> không thêm lần nữa
-        const again = makeService({ attachments: [] });
-        again.prisma.diagnosticResult.findUnique.mockImplementation(async () => ({
-            resultId: 'r1', taskId: 't1', findings: 'Mô tả TTE\n[Không có hình ảnh đính kèm: Máy hỏng không chụp được]', overallConclusion: null, resultStatus: 'preliminary',
-            completedAt: null, completedByUserId: null, signedAt: null, updatedAt: new Date(), attachments: [], values: [],
-            task: { taskId: 't1', status: 'in_progress', orderItem: { serviceId: 's1', service: { serviceId: 's1', resultKind: 'image_report', modality: 'echo', serviceName: 'Siêu âm tim' } } },
-        }));
-        await again.svc.completeResult('r1', { noImageReason: 'Máy hỏng không chụp được' }, 'u1');
-        expect(again.tx.diagnosticResult.updateMany.mock.calls[0][0].data.findings).toBeUndefined();
-    });
-
-    it('chữ ký không bị phá bởi bác sĩ duyệt: reviewResult không ghi overallConclusion, và từ chối ghi đè kết luận đã ký', async () => {
-        const h = makeService({ role: 'DOCTOR', signedAt: new Date(), taskStatus: 'completed' });
-        await h.svc.reviewResult('r1', {}, 'd1');
-        expect(h.prisma.diagnosticResult.update.mock.calls[0][0].data).toEqual({ reviewedByUserId: 'd1', reviewedAt: expect.any(Date) });
-        await expect(h.svc.reviewResult('r1', { overallConclusion: 'Kết luận khác' }, 'd1')).rejects.toThrow(/đã ký/);
-    });
-
-    it("không cho đặt 'cancelled' qua PATCH (task sẽ kẹt in_progress)", async () => {
-        const { svc } = makeService();
-        await expect(svc.updateResult('r1', { resultStatus: 'cancelled' } as any, 'u1')).rejects.toThrow(/preliminary/);
+        expect(draft.tx.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedAt: null, completedByUserId: null }) }));
     });
 
     it('bác sĩ chỉ duyệt được kết quả đã ký', async () => {
         const { svc } = makeService({ role: 'DOCTOR' });
         await expect(svc.reviewResult('r1', {}, 'd1')).rejects.toThrow(/chưa được kỹ thuật viên ký/);
+    });
+
+    describe('X-quang: upload + xác thực ảnh trước, lưu kèm ảnh', () => {
+        const scan = { scanId: 'sc1', scanKind: 'chest_xray', imageObjectName: 'xray/t1/a.png', extracted: { mimeType: 'image/png', sizeBytes: 1234 } };
+
+        it('submit không có ocrScanId bị chặn; có ocrScanId thì đính kèm ảnh chính (role primary)', async () => {
+            const labOcr = { getAcceptedScan: jest.fn(async () => scan) };
+            const x = makeService({ resultKind: 'image_report', modality: 'xray', labOcr });
+            await expect(x.svc.submitResult('t1', { findings: 'Bóng tim to' } as any, 'u1')).rejects.toThrow(/xray-scan/);
+            await x.svc.submitResult('t1', { findings: 'Bóng tim to', ocrScanId: 'sc1' } as any, 'u1');
+            expect(labOcr.getAcceptedScan).toHaveBeenCalledWith('sc1', 't1', 'chest_xray');
+            expect(x.tx.diagnosticResultAttachment.create).toHaveBeenCalledWith(
+                expect.objectContaining({ data: expect.objectContaining({ attachmentRole: 'primary', fileUrl: 'xray/t1/a.png', mimeType: 'image/png' }) }),
+            );
+        });
+
+        it('Complete X-quang bắt buộc có ảnh, không chấp nhận lý do "không có hình"', async () => {
+            const noImg = makeService({ resultKind: 'image_report', modality: 'xray' });
+            await expect(noImg.svc.completeResult('r1', { noImageReason: 'máy hỏng' }, 'u1')).rejects.toThrow(/bắt buộc có ảnh/);
+            const withImg = makeService({ resultKind: 'image_report', modality: 'xray', attachments: [{ fileType: 'image' }] });
+            await withImg.svc.completeResult('r1', {}, 'u1');
+            expect(withImg.prisma.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedByUserId: 'u1' }) }));
+        });
     });
 });

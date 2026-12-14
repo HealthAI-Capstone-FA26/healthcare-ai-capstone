@@ -21,6 +21,8 @@ import { LabResultService } from './lab-result-entry/lab-result.service';
 import { LabOcrController } from './lab-ocr/lab-ocr.controller';
 import { LabOcrService } from './lab-ocr/lab-ocr.service';
 import { LabOcrEngine } from './lab-ocr/ocr-engine.port';
+import { LabXrayScanService } from './lab-ocr/lab-xray-scan.service';
+import { ChestXrayClassifier, NoopChestXrayClassifier } from './lab-ocr/chest-xray-classifier.port';
 import { TesseractOcrEngine } from './lab-ocr/tesseract-ocr.engine';
 
 import { LabResultAlertController } from './lab-anomaly/lab-result-alert.controller';
@@ -125,6 +127,8 @@ installBigIntJsonSerializer();
         { provide: PAYMENT_VERIFICATION_PORT, useClass: DefaultPaymentVerificationAdapter },
         LabResultService,
         LabOcrService,
+        LabXrayScanService,
+        { provide: ChestXrayClassifier, useClass: NoopChestXrayClassifier },
         { provide: LabOcrEngine, useClass: TesseractOcrEngine },
         ResultThresholdResolver,
         RuleBasedLabDetector,
