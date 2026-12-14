@@ -47,7 +47,7 @@ export async function assertEncounterAwaitingReview(prisma: PrismaService, encou
     return encounter;
 }
 
-/** Mọi hạng mục cận lâm sàng ĐÃ CÓ kết quả (preliminary|final|corrected) của 1 encounter, theo thứ tự chỉ định. */
+/** Mọi hạng mục cận lâm sàng ĐÃ CÓ kết quả và ĐÃ ĐƯỢC KTV KÝ (bản nháp chưa ký không hiển thị cho bác sĩ) của 1 encounter, theo thứ tự chỉ định. */
 export async function getEncounterDiagnosticResults(prisma: PrismaService, encounterId: string) {
     const orders = await prisma.diagnosticOrder.findMany({
         where: { encounterId },
@@ -91,7 +91,7 @@ export async function getEncounterDiagnosticResults(prisma: PrismaService, encou
 
     for (const order of orders) {
         for (const item of order.items) {
-            if (item.status === 'ordered' && item.task?.result && item.task.result.resultStatus !== 'cancelled') {
+            if (item.status === 'ordered' && item.task?.result && item.task.result.resultStatus !== 'cancelled' && item.task.result.signedAt !== null) {
                 rows.push({
                     orderItemId: item.orderItemId,
                     orderId: order.orderId,

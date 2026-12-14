@@ -65,6 +65,9 @@ model User {
   diagnosticTasksAssigned       DiagnosticTask[]                @relation("DiagnosticTaskAssignedStaff")
   diagnosticResultsEntered      DiagnosticResult[]              @relation("DiagnosticResultEnteredByUser")
   diagnosticResultsReviewed     DiagnosticResult[]              @relation("DiagnosticResultReviewedByUser")
+  diagnosticResultsCompleted    DiagnosticResult[]              @relation("DiagnosticResultCompletedByUser")
+  diagnosticResultsSigned       DiagnosticResult[]              @relation("DiagnosticResultSignedByUser")
+  labOcrScans                   LabOcrScan[]                    @relation("LabOcrScanUploadedByUser")
   diagnosticAttachmentsUploaded DiagnosticResultAttachment[]    @relation("DiagnosticAttachmentUploadedByUser")
   resultValueAlertsConfirmed    ResultValueAlert[]              @relation("ResultAlertConfirmedByUser")
   ecgEventsAcknowledged         EcgAnomalyEvent[]               @relation("EcgEventAcknowledgedByUser")
@@ -937,6 +940,7 @@ model DiagnosticTask {
 
   result        DiagnosticResult?
   ecgRecordings EcgRecording[]
+  ocrScans      LabOcrScan[]
 
   @@index([diagnosticRoomId, status, priority, readyAt]) // hàng đợi của phòng
   @@index([assignedStaffUserId, status])
@@ -954,17 +958,27 @@ model DiagnosticResult {
   performedAt       DateTime? @map("performed_at")
   resultedAt        DateTime? @map("resulted_at")
   reviewedAt        DateTime? @map("reviewed_at")
+  // Vòng đời chốt kết quả: nhập (draft) -> KTV bấm Complete (completedAt) -> KTV ký bằng mật khẩu (signedAt). Chỉ khi ĐÃ KÝ
+  // task mới 'completed'. Chưa ký thì vẫn nhập lại được (sửa nội dung sẽ xoá completedAt, phải Complete lại).
+  completedAt       DateTime? @map("completed_at")
+  completedByUserId String?   @map("completed_by_user_id") @db.Char(36)
+  signedAt          DateTime? @map("signed_at")
+  signedByUserId    String?   @map("signed_by_user_id") @db.Char(36)
+  signatureHash     String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung kết quả tại thời điểm ký — chống sửa sau ký
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
-  enteredByUser  User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
-  reviewedByUser User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  task            DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  enteredByUser   User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
+  reviewedByUser  User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  completedByUser User?          @relation("DiagnosticResultCompletedByUser", fields: [completedByUserId], references: [userId])
+  signedByUser    User?          @relation("DiagnosticResultSignedByUser", fields: [signedByUserId], references: [userId])
 
   values      ResultValue[]
   attachments DiagnosticResultAttachment[]
 
   @@index([resultStatus, resultedAt])
+  @@index([signedAt])
   @@map("diagnostic_results")
 }
 
@@ -1537,4 +1551,28 @@ model PatientZaloLink {
 
   @@index([chatId])
   @@map("patient_zalo_links")
+}
+
+
+// Lần quét OCR phiếu xét nghiệm máu (audit + truy vết): ảnh gốc trong MinIO, text OCR, kết quả backend đã validate.
+// Không phải kết quả chính thức — chỉ là bản nháp gợi ý cho KTV; dữ liệu chính thức nằm ở DiagnosticResult/ResultValue.
+model LabOcrScan {
+  scanId           String   @id @default(uuid()) @map("scan_id") @db.Char(36)
+  taskId           String   @map("task_id") @db.Char(36)
+  uploadedByUserId String   @map("uploaded_by_user_id") @db.Char(36)
+  imageObjectName  String   @map("image_object_name") @db.VarChar(255)
+  imageSha256      String   @map("image_sha256") @db.VarChar(64)
+  status           String   @db.VarChar(20) // accepted | rejected
+  rejectReason     String?  @map("reject_reason") @db.VarChar(255)
+  avgConfidence    Decimal? @map("avg_confidence") @db.Decimal(5, 2)
+  rawText          String?  @map("raw_text") @db.Text
+  extracted        Json?    @db.JsonB // các field đã qua validate backend (parameterCode, value, unit gốc, cờ cảnh báo...)
+  issues           Json?    @db.JsonB // lỗi/cảnh báo validate
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  uploadedByUser User           @relation("LabOcrScanUploadedByUser", fields: [uploadedByUserId], references: [userId])
+
+  @@index([taskId, createdAt])
+  @@map("lab_ocr_scans")
 }

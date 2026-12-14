@@ -1,0 +1,45 @@
+import { Controller, Param, ParseUUIDPipe, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import {
+    ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConsumes, ApiCreatedResponse, ApiForbiddenResponse, ApiOperation, ApiParam, ApiServiceUnavailableResponse,
+    ApiTags, ApiUnprocessableEntityResponse,
+} from '@nestjs/swagger';
+import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
+import { LabOcrService } from './lab-ocr.service';
+import { labOcrUploadConfig } from './lab-ocr.config';
+
+@ApiTags('Lab OCR (phiếu xét nghiệm máu)')
+@ApiBearerAuth()
+@UseGuards(JwtAuthGuard, PermissionsGuard)
+@Controller()
+export class LabOcrController {
+    constructor(private readonly labOcrService: LabOcrService) {}
+
+    @Post('lab-tasks/:id/ocr-scan')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.CREATE}:${Scope.GROUP}`)
+    @UseInterceptors(FileInterceptor('file', labOcrUploadConfig))
+    @ApiConsumes('multipart/form-data')
+    @ApiOperation({
+        summary: 'Quét ảnh phiếu xét nghiệm máu -> gợi ý giá trị các chỉ số',
+        description:
+            'Ảnh -> kiểm tra chất lượng -> OCR (vie+eng) -> khoanh vùng bảng kết quả -> BACKEND VALIDATE (đúng là phiếu xét nghiệm, đúng bệnh nhân, ' +
+            'không phải phiếu cũ/ảnh trùng, quy đổi đơn vị, khoảng sinh lý, mất dấu thập phân, nhất quán chéo chỉ số) -> trả `fields` để FE điền form. ' +
+            'Mỗi field có `status` (ok | needs_review | rejected), `bbox` trên ảnh gốc và `alert` (cảnh báo realtime theo ngưỡng). ' +
+            "Field 'rejected' KHÔNG có giá trị — KTV nhập tay. Kết quả CHƯA được lưu: FE gọi POST /lab-tasks/:id/results (kèm ocrScanId), " +
+            'rồi POST /lab-results/:id/complete và POST /lab-results/:id/sign. Chỉ LAB_STAFF; nhiệm vụ phải in_progress và blood_test.',
+    })
+    @ApiParam({ name: 'id', description: 'ID nhiệm vụ (taskId)', format: 'uuid' })
+    @ApiBody({ schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary', description: 'Ảnh JPEG/PNG/WebP ≤ 10MB' } } } })
+    @ApiCreatedResponse({ description: 'Quét đạt — danh sách field đã validate.' })
+    @ApiBadRequestResponse({ description: 'Ảnh hỏng/quá nhỏ/quá mờ, hoặc nhiệm vụ không phải xét nghiệm máu.' })
+    @ApiUnprocessableEntityResponse({ description: 'Ảnh không phải phiếu xét nghiệm / sai bệnh nhân / phiếu cũ / ảnh trùng — body có `code` + `issues`.' })
+    @ApiForbiddenResponse({ description: 'Không phải LAB_STAFF hoặc chưa thanh toán.' })
+    @ApiServiceUnavailableResponse({ description: 'OCR bận hoặc quá thời gian.' })
+    async scan(@Param('id', new ParseUUIDPipe()) taskId: string, @UploadedFile() file: Express.Multer.File, @CurrentUser('userId') userId: string) {
+        return this.labOcrService.scan(taskId, file, userId);
+    }
+}

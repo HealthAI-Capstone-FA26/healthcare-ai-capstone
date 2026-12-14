@@ -18,6 +18,11 @@ import { LabTaskOrderCancellationListener } from './lab-task-intake/listeners/la
 import { LabResultController } from './lab-result-entry/lab-result.controller';
 import { LabResultService } from './lab-result-entry/lab-result.service';
 
+import { LabOcrController } from './lab-ocr/lab-ocr.controller';
+import { LabOcrService } from './lab-ocr/lab-ocr.service';
+import { LabOcrEngine } from './lab-ocr/ocr-engine.port';
+import { TesseractOcrEngine } from './lab-ocr/tesseract-ocr.engine';
+
 import { LabResultAlertController } from './lab-anomaly/lab-result-alert.controller';
 import { LabResultAlertService } from './lab-anomaly/lab-result-alert.service';
 import { LabResultDetectionOrchestrator } from './lab-anomaly/orchestrators/lab-result-detection.orchestrator';
@@ -69,7 +74,8 @@ installBigIntJsonSerializer();
  *     task 'ready', ghi readyAt.
  *  3. KTV (phân quyền theo DiagnosticStaffRoomAssignment) tiếp nhận (POST /lab-tasks/:id/receive) -> 'in_progress';
  *     Order 'in_progress', Encounter 'diagnostics_in_progress'.
- *  4. KTV nhập kết quả (POST /lab-tasks/:id/results) -> task 'completed'. Cùng transaction,
+ *  4. KTV (blood: có thể quét ảnh phiếu POST /lab-tasks/:id/ocr-scan) nhập NHÁP kết quả (POST /lab-tasks/:id/results) -> Complete
+ *     (POST /lab-results/:id/complete) -> KÝ bằng mật khẩu (POST /lab-results/:id/sign) -> task 'completed'. Cùng transaction,
  *     DiagnosticProgressService tính lại Order ('completed' + completedAt) và Encounter ('awaiting_review' khi mọi
  *     task không-cancelled đã xong).
  *  5. Chạy nền (event 'lab-result.submitted'): phát hiện bất thường theo ngưỡng -> ResultValueAlert (+ thông báo
@@ -103,6 +109,7 @@ installBigIntJsonSerializer();
         LabRoomController,
         LabTaskController,
         LabResultController,
+        LabOcrController,
         LabResultAlertController,
         LabReferenceRangeController,
         EcgRecordingController,
@@ -117,6 +124,8 @@ installBigIntJsonSerializer();
         LabTaskOrderCancellationListener,
         { provide: PAYMENT_VERIFICATION_PORT, useClass: DefaultPaymentVerificationAdapter },
         LabResultService,
+        LabOcrService,
+        { provide: LabOcrEngine, useClass: TesseractOcrEngine },
         ResultThresholdResolver,
         RuleBasedLabDetector,
         LabPatientContextResolver,

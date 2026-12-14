@@ -1,9 +1,9 @@
 import { IsBoolean, IsOptional, IsString, MaxLength } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 
-/** Bác sĩ đọc/duyệt kết quả (vd: ECG, siêu âm). Ghi reviewedByUserId/reviewedAt; có thể chốt 'final' luôn. */
+/** Bác sĩ đọc/duyệt kết quả ĐÃ KÝ (vd: ECG, siêu âm). Ghi reviewedByUserId/reviewedAt; `finalize` không còn tác dụng (final do bước ký). */
 export class ReviewLabResultDto {
-    @ApiPropertyOptional({ description: 'Kết luận của bác sĩ đọc kết quả (ghi đè overallConclusion)', maxLength: 255 })
+    @ApiPropertyOptional({ description: 'Chỉ chấp nhận khi trùng kết luận KTV đã ký (không ghi đè được kết quả đã ký)', maxLength: 255 })
     @IsOptional()
     @IsString()
     @MaxLength(255)
