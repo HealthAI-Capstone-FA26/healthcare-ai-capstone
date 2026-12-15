@@ -299,7 +299,19 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
       initialDiagnosisId = diagnosis.diagnosisId;
     });
 
-    it('5. [F-07] bác sĩ chỉ định 2 cận lâm sàng (ECG monitoring & Blood testing) -> snapshot giá, 2 task payment_pending, Encounter awaiting_diagnostics', async () => {
+    it('5. [F-06] bác sĩ hoàn tất khám lâm sàng sau khi có phiếu khám và chẩn đoán chính', async () => {
+      const completedExam = expectSuccess(
+        await assignedDoctorHttp().post(
+          `/doctor-examination/encounters/${routed.encounterId}/clinical-examination/complete`,
+        ),
+        'complete clinical examination',
+      );
+
+      expect(completedExam.status).toBe('completed');
+      expect(completedExam.completedAt).toBeTruthy();
+    });
+
+    it('6. [F-07] bác sĩ chỉ định 2 cận lâm sàng (ECG monitoring & Blood testing) -> snapshot giá, 2 task payment_pending, Encounter awaiting_diagnostics', async () => {
       const { ecgService, bloodService } = await pickEcgAndBloodServices(routed.assignedDoctor.token);
       const expectedSum = Number(ecgService.price) + Number(bloodService.price);
 
@@ -334,7 +346,7 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
       }
     });
 
-    it('6. [F-08] lễ tân lập hoá đơn cận lâm sàng (invoiceType=diagnostics, status=pending, total = tổng 2 dịch vụ)', async () => {
+    it('7. [F-08] lễ tân lập hoá đơn cận lâm sàng (invoiceType=diagnostics, status=pending, total = tổng 2 dịch vụ)', async () => {
       const invoice = expectSuccess(
         await receptionistHttp().post('/invoices/generate', { encounterId: routed.encounterId }),
         'generate diagnostics invoice',
@@ -350,7 +362,7 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
       invoiceId = invoice.invoiceId;
     });
 
-    it('7. [F-08, F-15] lễ tân tạo thanh toán QR PayOS -> webhook PayOS code=00 tới -> Payment success, Invoice paid, PDF lưu MinIO, 2 task ready (paymentVerified=true), gửi thông báo payment_success', async () => {
+    it('8. [F-08, F-15] lễ tân tạo thanh toán QR PayOS -> webhook PayOS code=00 tới -> Payment success, Invoice paid, PDF lưu MinIO, 2 task ready (paymentVerified=true), gửi thông báo payment_success', async () => {
       const link = expectSuccess(
         await receptionistHttp().post('/payments/bank-transfer', { invoiceId }),
         'create PayOS QR payment',
@@ -440,6 +452,25 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
     beforeAll(async () => {
       routed = await reachWaitingForDoctor();
 
+      expectSuccess(
+        await assignedDoctorHttp().post(`/doctor-examination/encounters/${routed.encounterId}/start`),
+        'DS-04 precondition: start clinical examination',
+      );
+      expectSuccess(
+        await assignedDoctorHttp().post(
+          `/doctor-examination/encounters/${routed.encounterId}/clinical-examination`,
+          {
+            patientPosition: 'Nằm ngửa, đầu cao 30 độ',
+            inspectionFindings: 'Lồng ngực cân đối, không tuần hoàn bàng hệ, tĩnh mạch cổ không nổi.',
+            palpationFindings: 'Mỏm tim ở khoang liên sườn V đường trung đòn trái, không rung miu.',
+            percussionFindings: 'Diện đục của tim trong giới hạn bình thường.',
+            auscultationFindings: 'T1, T2 đều rõ, tần số 82 chu kỳ/phút, không tiếng thổi bệnh lý.',
+            clinicalNotes: 'Đau thắt ngực khi gắng sức (DS-04).',
+          },
+        ),
+        'DS-04 precondition: save clinical examination',
+      );
+
       const diagnosis = expectSuccess(
         await assignedDoctorHttp().post(`/doctor-examination/encounters/${routed.encounterId}/diagnoses`, {
           icd10Code: 'I20.9',
@@ -448,6 +479,14 @@ describe('Workflow 2: patient initial examination, paraclinical test ordering & 
         }),
         'DS-04 precondition: initial diagnosis',
       );
+
+      const completedExam = expectSuccess(
+        await assignedDoctorHttp().post(
+          `/doctor-examination/encounters/${routed.encounterId}/clinical-examination/complete`,
+        ),
+        'DS-04 precondition: complete clinical examination',
+      );
+      expect(completedExam.status).toBe('completed');
 
       const { ecgService, bloodService } = await pickEcgAndBloodServices(routed.assignedDoctor.token);
       invoiceTotal = Number(ecgService.price) + Number(bloodService.price);

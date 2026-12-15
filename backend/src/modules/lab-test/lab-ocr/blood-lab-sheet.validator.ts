@@ -6,8 +6,7 @@ import { levenshtein, normalizeText, normalizeUnit, roundTo } from './text-norma
  * Validator PHÍA BACKEND cho kết quả OCR — chạy SAU parser, TRƯỚC khi trả field về FE. Không tin OCR:
  *   1. Tài liệu: phải đúng là phiếu xét nghiệm (từ khoá + số chỉ số nhận diện được) và OCR đủ tin cậy.
  *   2. Đúng bệnh nhân: họ tên / năm sinh trên phiếu phải khớp hồ sơ (nhầm bệnh nhân là lỗi nghiêm trọng nhất).
- *   3. Đúng thời điểm: ngày phiếu cũ hơn chỉ định được chấp nhận nhưng cảnh báo và yêu cầu xem lại; ngày ở tương lai và ảnh
- *      đã dùng cho task khác bị từ chối.
+ *   3. Ảnh đã dùng cho task khác bị từ chối.
  *   4. Từng chỉ số: đơn vị nhận diện được -> quy đổi về đơn vị chuẩn; nằm trong khoảng sinh lý khả dĩ; phát hiện MẤT DẤU THẬP PHÂN
  *      (OCR hay đọc "7,2" thành "72" — sai 10 lần); độ tin cậy ký tự; cờ H/L trên phiếu không mâu thuẫn với khoảng tham chiếu in
  *      trên phiếu; khoảng tham chiếu trên phiếu phải tương thích ngưỡng hệ thống sau quy đổi (bắt nhầm đơn vị).
@@ -52,9 +51,6 @@ export interface NormalBand {
 
 export interface ValidationContext {
     patient: PatientRecord;
-    /** Thời điểm chỉ định (DiagnosticOrder.orderedAt). */
-    orderedAt: Date;
-    now: Date;
     /** Dải "normal" của hệ thống theo tuổi/giới bệnh nhân, ĐƠN VỊ CHUẨN. Thiếu = không đối chiếu được. */
     normalBands: Map<string, NormalBand>;
     ocrAvgConfidence: number;
@@ -65,8 +61,6 @@ export type RejectCode =
     | 'NOT_LAB_SHEET'
     | 'LOW_OCR_QUALITY'
     | 'PATIENT_MISMATCH'
-    | 'STALE_SHEET'
-    | 'FUTURE_SHEET'
     | 'DUPLICATE_IMAGE'
     | 'NO_USABLE_FIELDS';
 
@@ -88,24 +82,11 @@ const MIN_AVG_CONFIDENCE_REJECT = 40;
 const WARN_AVG_CONFIDENCE = 60;
 const FIELD_CONF_REVIEW = 70;
 const FIELD_CONF_REJECT = 35;
-const VN_OFFSET_MS = 7 * 60 * 60 * 1000;
-
 const SLIP_SENSITIVE = new Set(['HGB', 'WBC', 'GLU', 'CREA', 'NA', 'K', 'TC', 'HDLC']);
 
 const issue = (severity: ScanIssue['severity'], code: string, message: string, parameterCode?: string): ScanIssue => ({
     severity, code, message, ...(parameterCode ? { parameterCode } : {}),
 });
-
-/** yyyy-mm-dd theo giờ Việt Nam. */
-export function vnDateString(d: Date): string {
-    return new Date(d.getTime() + VN_OFFSET_MS).toISOString().slice(0, 10);
-}
-
-function addDays(dateStr: string, days: number): string {
-    const d = new Date(`${dateStr}T00:00:00Z`);
-    d.setUTCDate(d.getUTCDate() + days);
-    return d.toISOString().slice(0, 10);
-}
 
 // ─────────────────────────── Bệnh nhân ───────────────────────────
 
@@ -363,23 +344,9 @@ export function validateBloodLabSheet(sheet: ParsedSheet, ctx: ValidationContext
         return rejectAll('PATIENT_MISMATCH', 'Thông tin bệnh nhân trên phiếu KHÔNG khớp hồ sơ của chỉ định này. Không điền kết quả để tránh nhầm bệnh nhân.', patientCheck);
     }
 
-    // (3) thời điểm + ảnh trùng
+    // (3) ảnh trùng
     if (ctx.imageUsedByOtherTask) {
         return rejectAll('DUPLICATE_IMAGE', 'Ảnh phiếu này đã được dùng cho một nhiệm vụ xét nghiệm khác. Mỗi phiếu chỉ dùng cho 1 chỉ định.', patientCheck);
-    }
-    let staleSheetMessage: string | null = null;
-    if (sheet.sheetDate) {
-        const today = vnDateString(ctx.now);
-        const ordered = vnDateString(ctx.orderedAt);
-        if (sheet.sheetDate < ordered) {
-            staleSheetMessage = `Ngày trên phiếu (${sheet.sheetDate}) trước thời điểm chỉ định (${ordered}) — hãy xác nhận kết quả còn phù hợp với lượt khám này.`;
-            issues.push(issue('warning', 'STALE_SHEET', staleSheetMessage));
-        }
-        if (sheet.sheetDate > addDays(today, 1)) {
-            return rejectAll('FUTURE_SHEET', `Ngày trên phiếu (${sheet.sheetDate}) ở tương lai — kiểm tra lại phiếu.`, patientCheck);
-        }
-    } else {
-        issues.push(issue('warning', 'SHEET_DATE_MISSING', 'Không đọc được ngày lấy mẫu trên phiếu — không kiểm tra được phiếu cũ.'));
     }
 
     // (4) từng chỉ số
@@ -387,14 +354,6 @@ export function validateBloodLabSheet(sheet: ParsedSheet, ctx: ValidationContext
         issues.push(issue('warning', 'DUPLICATE_PARAMETER', `Chỉ số ${d.parameterCode} xuất hiện nhiều dòng với giá trị khác nhau (${d.values.join(' / ')}) — lấy dòng đầu, hãy kiểm tra.`, d.parameterCode));
     }
     const fields = sheet.fields.map((f) => validateField(f, ctx));
-    if (staleSheetMessage) {
-        for (const field of fields) {
-            if (field.status === 'ok') {
-                field.status = 'needs_review';
-                field.issues.push(issue('warning', 'STALE_SHEET', staleSheetMessage, field.parameterCode));
-            }
-        }
-    }
 
     // (5) chéo chỉ số
     crossChecks(fields, issues);

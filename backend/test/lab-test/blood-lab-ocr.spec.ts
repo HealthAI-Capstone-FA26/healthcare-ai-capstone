@@ -18,14 +18,13 @@ const HEADER = [
 ];
 const ctx = (over: Partial<ValidationContext> = {}): ValidationContext => ({
     patient: { fullName: 'Nguyễn Văn An', dateOfBirth: new Date('1968-03-15T00:00:00Z'), gender: 'male' },
-    orderedAt: new Date('2026-12-12T01:00:00Z'),
-    now: new Date('2026-12-12T03:00:00Z'),
     normalBands: new Map([['GLU', { min: 70, max: 99 }], ['HGB', { min: 13.2, max: 16.6 }]]),
     ocrAvgConfidence: 92,
     imageUsedByOtherTask: false,
     ...over,
 });
-const run = (rows: string[], c = ctx(), conf = 92) => validateBloodLabSheet(parseBloodLabSheet(doc([...HEADER, ...rows], conf), { patientGender: 'male' }), c);
+const run = (rows: string[], c = ctx(), conf = 92, header = HEADER) =>
+    validateBloodLabSheet(parseBloodLabSheet(doc([...header, ...rows], conf), { patientGender: 'male' }), c);
 
 describe('parseReferenceRange', () => {
     it('đọc khoảng, giới hạn trên/dưới và chọn theo giới', () => {
@@ -79,13 +78,18 @@ describe('blood lab OCR — parser + validator', () => {
         expect(run(rows, wrongDob).rejectCode).toBe('PATIENT_MISMATCH');
     });
 
-    it('chấp nhận phiếu cũ kèm cảnh báo xem lại, nhưng vẫn từ chối ảnh trùng task khác', () => {
-        const stale = run(rows, ctx({ orderedAt: new Date('2026-12-14T01:00:00Z'), now: new Date('2026-12-14T03:00:00Z') }));
+    it('không giới hạn ngày trên phiếu, nhưng vẫn từ chối ảnh trùng task khác', () => {
+        const stale = run(rows);
         expect(stale.accepted).toBe(true);
         expect(stale.rejectCode).toBeNull();
-        expect(stale.issues.some((i) => i.code === 'STALE_SHEET' && i.severity === 'warning')).toBe(true);
-        expect(stale.fields.filter((f) => f.status === 'ok')).toHaveLength(0);
-        expect(stale.fields.some((f) => f.status === 'needs_review')).toBe(true);
+        expect(stale.issues.some((i) => i.code.includes('SHEET'))).toBe(false);
+        expect(stale.fields.every((f) => f.status !== 'needs_review' || !f.issues.some((i) => i.code.includes('SHEET')))).toBe(true);
+
+        const futureHeader = [...HEADER.slice(0, 2), 'Ngày lấy mẫu: 01/01/2030 08:15', ...HEADER.slice(3)];
+        const future = run(rows, ctx(), 92, futureHeader);
+        expect(future.accepted).toBe(true);
+        expect(future.rejectCode).toBeNull();
+
         expect(run(rows, ctx({ imageUsedByOtherTask: true })).rejectCode).toBe('DUPLICATE_IMAGE');
     });
 

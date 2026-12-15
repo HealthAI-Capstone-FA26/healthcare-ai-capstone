@@ -63,8 +63,6 @@ export class LabXrayScanService {
         });
         const verdict = validateChestXray(features, doc, {
             patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
-            orderedAt: task.orderItem.order.orderedAt,
-            now: new Date(),
             imageUsedByOtherTask: !!duplicate,
         });
 
