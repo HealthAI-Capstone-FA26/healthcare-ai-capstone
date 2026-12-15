@@ -6,8 +6,8 @@ import { levenshtein, normalizeText, normalizeUnit, roundTo } from './text-norma
  * Validator PHÍA BACKEND cho kết quả OCR — chạy SAU parser, TRƯỚC khi trả field về FE. Không tin OCR:
  *   1. Tài liệu: phải đúng là phiếu xét nghiệm (từ khoá + số chỉ số nhận diện được) và OCR đủ tin cậy.
  *   2. Đúng bệnh nhân: họ tên / năm sinh trên phiếu phải khớp hồ sơ (nhầm bệnh nhân là lỗi nghiêm trọng nhất).
- *   3. Đúng thời điểm: phiếu không được có ngày TRƯỚC lúc chỉ định hoặc ở tương lai (chống dùng lại phiếu cũ); ảnh đã dùng cho
- *      task khác bị từ chối.
+ *   3. Đúng thời điểm: ngày phiếu cũ hơn chỉ định được chấp nhận nhưng cảnh báo và yêu cầu xem lại; ngày ở tương lai và ảnh
+ *      đã dùng cho task khác bị từ chối.
  *   4. Từng chỉ số: đơn vị nhận diện được -> quy đổi về đơn vị chuẩn; nằm trong khoảng sinh lý khả dĩ; phát hiện MẤT DẤU THẬP PHÂN
  *      (OCR hay đọc "7,2" thành "72" — sai 10 lần); độ tin cậy ký tự; cờ H/L trên phiếu không mâu thuẫn với khoảng tham chiếu in
  *      trên phiếu; khoảng tham chiếu trên phiếu phải tương thích ngưỡng hệ thống sau quy đổi (bắt nhầm đơn vị).
@@ -367,11 +367,13 @@ export function validateBloodLabSheet(sheet: ParsedSheet, ctx: ValidationContext
     if (ctx.imageUsedByOtherTask) {
         return rejectAll('DUPLICATE_IMAGE', 'Ảnh phiếu này đã được dùng cho một nhiệm vụ xét nghiệm khác. Mỗi phiếu chỉ dùng cho 1 chỉ định.', patientCheck);
     }
+    let staleSheetMessage: string | null = null;
     if (sheet.sheetDate) {
         const today = vnDateString(ctx.now);
         const ordered = vnDateString(ctx.orderedAt);
         if (sheet.sheetDate < ordered) {
-            return rejectAll('STALE_SHEET', `Ngày trên phiếu (${sheet.sheetDate}) trước thời điểm chỉ định (${ordered}) — có thể là phiếu cũ/của lượt khám khác.`, patientCheck);
+            staleSheetMessage = `Ngày trên phiếu (${sheet.sheetDate}) trước thời điểm chỉ định (${ordered}) — hãy xác nhận kết quả còn phù hợp với lượt khám này.`;
+            issues.push(issue('warning', 'STALE_SHEET', staleSheetMessage));
         }
         if (sheet.sheetDate > addDays(today, 1)) {
             return rejectAll('FUTURE_SHEET', `Ngày trên phiếu (${sheet.sheetDate}) ở tương lai — kiểm tra lại phiếu.`, patientCheck);
@@ -385,6 +387,14 @@ export function validateBloodLabSheet(sheet: ParsedSheet, ctx: ValidationContext
         issues.push(issue('warning', 'DUPLICATE_PARAMETER', `Chỉ số ${d.parameterCode} xuất hiện nhiều dòng với giá trị khác nhau (${d.values.join(' / ')}) — lấy dòng đầu, hãy kiểm tra.`, d.parameterCode));
     }
     const fields = sheet.fields.map((f) => validateField(f, ctx));
+    if (staleSheetMessage) {
+        for (const field of fields) {
+            if (field.status === 'ok') {
+                field.status = 'needs_review';
+                field.issues.push(issue('warning', 'STALE_SHEET', staleSheetMessage, field.parameterCode));
+            }
+        }
+    }
 
     // (5) chéo chỉ số
     crossChecks(fields, issues);

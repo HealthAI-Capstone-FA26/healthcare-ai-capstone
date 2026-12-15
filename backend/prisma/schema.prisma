@@ -676,16 +676,6 @@ model ClinicalExamination {
   examinedAt           DateTime @map("examined_at")
   createdAt            DateTime @default(now()) @map("created_at")
 
-  // draft -> completed -> signed ; completed -> draft (khám lại, chỉ khi CHƯA ký)
-  status           String    @default("draft") @db.VarChar(20)
-  revision         Int       @default(0) // số lần khám lại; > 0 thì đổi ICD phải nhập lý do
-  completedAt      DateTime? @map("completed_at")
-  reopenedAt       DateTime? @map("reopened_at")
-  reopenReason     String?   @map("reopen_reason") @db.VarChar(500)
-  signedAt         DateTime? @map("signed_at")
-  signedByDoctorId String?   @map("signed_by_doctor_id") @db.Char(36)
-  signatureHash    String?   @map("signature_hash") @db.Char(64) // SHA-256 nội dung tại thời điểm ký
-
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
 
@@ -1262,8 +1252,6 @@ model Diagnosis {
   doctorId          String   @map("doctor_id") @db.Char(36)
   isPrimary         Boolean  @default(false) @map("is_primary")
   notes             String?  @db.VarChar(255)
-  confirmedAt         DateTime? @map("confirmed_at")
-  confirmedByDoctorId String?   @map("confirmed_by_doctor_id") @db.Char(36)
   diagnosedAt       DateTime @map("diagnosed_at")
   createdAt         DateTime @default(now()) @map("created_at")
 
@@ -1333,9 +1321,8 @@ model Prescription {
   diagnosisId        String    @map("diagnosis_id") @db.Char(36) // diagnosis final => ICD-10
   doctorId           String    @map("doctor_id") @db.Char(36)
   status             String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
-  certificateSerial  String?   @map("certificate_serial") @db.VarChar(100) // serial X.509 (hex) của chứng thư số bác sĩ dùng để ký
-  signedDocumentHash String?   @map("signed_document_hash") @db.VarChar(64) // sha256 của PDF đã ký (PAdES) — chống sửa sau ký
   signedAt           DateTime? @map("signed_at")
+  signatureHash      String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung đơn thuốc tại thời điểm ký (xác thực bằng mật khẩu) — chống sửa sau ký
   pdfFileUrl         String?   @map("pdf_file_url") @db.VarChar(255)
   printedAt          DateTime? @map("printed_at")
   createdAt          DateTime  @default(now()) @map("created_at")
@@ -1532,21 +1519,4 @@ model LabOcrScan {
   @@index([taskId, createdAt])
   @@index([imageSha256])
   @@map("lab_ocr_scans")
-}
-
-// SE02 — Lịch sử thay đổi ICD khi khám lại. Không FK tới diagnoses vì dòng chẩn đoán có thể đã bị xoá.
-model DiagnosisChangeLog {
-  changeId          String   @id @default(uuid()) @map("change_id") @db.Char(36)
-  encounterId       String   @map("encounter_id") @db.Char(36)
-  diagnosisId       String   @map("diagnosis_id") @db.Char(36)
-  action            String   @db.VarChar(20) // create | change_code | set_primary | delete
-  oldIcd10Code      String?  @map("old_icd10_code") @db.VarChar(10)
-  newIcd10Code      String?  @map("new_icd10_code") @db.VarChar(10)
-  reason            String   @db.VarChar(500)
-  revision          Int
-  changedByDoctorId String   @map("changed_by_doctor_id") @db.Char(36)
-  changedAt         DateTime @default(now()) @map("changed_at")
-
-  @@index([encounterId, changedAt])
-  @@map("diagnosis_change_logs")
 }

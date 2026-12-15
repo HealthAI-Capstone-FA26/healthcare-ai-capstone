@@ -79,8 +79,13 @@ describe('blood lab OCR — parser + validator', () => {
         expect(run(rows, wrongDob).rejectCode).toBe('PATIENT_MISMATCH');
     });
 
-    it('từ chối phiếu cũ trước thời điểm chỉ định và ảnh trùng task khác', () => {
-        expect(run(rows, ctx({ orderedAt: new Date('2026-12-14T01:00:00Z'), now: new Date('2026-12-14T03:00:00Z') })).rejectCode).toBe('STALE_SHEET');
+    it('chấp nhận phiếu cũ kèm cảnh báo xem lại, nhưng vẫn từ chối ảnh trùng task khác', () => {
+        const stale = run(rows, ctx({ orderedAt: new Date('2026-12-14T01:00:00Z'), now: new Date('2026-12-14T03:00:00Z') }));
+        expect(stale.accepted).toBe(true);
+        expect(stale.rejectCode).toBeNull();
+        expect(stale.issues.some((i) => i.code === 'STALE_SHEET' && i.severity === 'warning')).toBe(true);
+        expect(stale.fields.filter((f) => f.status === 'ok')).toHaveLength(0);
+        expect(stale.fields.some((f) => f.status === 'needs_review')).toBe(true);
         expect(run(rows, ctx({ imageUsedByOtherTask: true })).rejectCode).toBe('DUPLICATE_IMAGE');
     });
 
