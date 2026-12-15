@@ -676,6 +676,10 @@ model ClinicalExamination {
   examinedAt           DateTime @map("examined_at")
   createdAt            DateTime @default(now()) @map("created_at")
 
+  // draft -> completed. Completed thì khoá phiếu khám và chẩn đoán ban đầu (không sửa được nữa).
+  status      String    @default("draft") @db.VarChar(20)
+  completedAt DateTime? @map("completed_at")
+
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
 
@@ -1252,6 +1256,8 @@ model Diagnosis {
   doctorId          String   @map("doctor_id") @db.Char(36)
   isPrimary         Boolean  @default(false) @map("is_primary")
   notes             String?  @db.VarChar(255)
+  confirmedAt         DateTime? @map("confirmed_at") // set khi bác sĩ hoàn tất khám lâm sàng
+  confirmedByDoctorId String?   @map("confirmed_by_doctor_id") @db.Char(36)
   diagnosedAt       DateTime @map("diagnosed_at")
   createdAt         DateTime @default(now()) @map("created_at")
 

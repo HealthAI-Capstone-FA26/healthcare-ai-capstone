@@ -87,6 +87,8 @@ export const ACTOR_ROLE_ORACLE: Record<string, RoleName[] | '*'> = {
   'PATCH /api/v1/doctor-examination/encounters/:encounterId/diagnoses/:diagnosisId': DOCTOR_ONLY,
   'PATCH /api/v1/doctor-examination/test-order-items/:orderItemId/cancel': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/clinical-examination': DOCTOR_ONLY,
+  'POST /api/v1/doctor-examination/encounters/:encounterId/clinical-examination/complete': DOCTOR_ONLY,
+  'PUT /api/v1/doctor-examination/encounters/:encounterId/diagnoses': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/diagnoses': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/start': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/test-orders': DOCTOR_ONLY,

@@ -204,6 +204,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
             let slotBooked = 0;
 
             const sharedTx: any = {
+                $executeRaw: jest.fn().mockResolvedValue(1),
                 diagnosis: {
                     findFirst: jest.fn().mockResolvedValue(null),
                     count: jest.fn().mockResolvedValue(0),

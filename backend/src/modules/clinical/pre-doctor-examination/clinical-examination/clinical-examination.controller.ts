@@ -56,6 +56,18 @@ export class ClinicalExaminationController {
         return this.clinicalExaminationService.upsert(encounterId, dto, currentUserId);
     }
 
+    @Post('clinical-examination/complete')
+    @RequirePermissions(`${Resource.ENCOUNTER}:${Action.UPDATE}:${Scope.GROUP}`)
+    @AllowActorRoles(ACTOR_ROLE.DOCTOR)
+    @ApiOperation({
+        summary: 'Hoàn tất khám lâm sàng (draft → completed), sau đó không sửa được phiếu và chẩn đoán ban đầu',
+        description: '400 nếu chưa lưu phiếu hoặc chưa có chẩn đoán chính; 409 nếu đã hoàn tất.',
+    })
+    @ApiParam({ name: 'encounterId', format: 'uuid' })
+    complete(@Param('encounterId', ParseUUIDPipe) encounterId: string, @CurrentUser('userId') currentUserId: string) {
+        return this.clinicalExaminationService.complete(encounterId, currentUserId);
+    }
+
     @Get('clinical-examination')
     @RequirePermissions(`${Resource.ENCOUNTER}:${Action.READ}:${Scope.GROUP}`)
     @ApiOperation({
