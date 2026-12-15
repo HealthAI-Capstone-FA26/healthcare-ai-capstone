@@ -103,6 +103,9 @@ describe('WF-04 state transitions & E2E scenarios', () => {
         it('ST-02 [Normal]: ordering an additional test when awaiting_review transitions Encounter back to awaiting_diagnostics', async () => {
             const tx = {
                 $executeRaw: jest.fn().mockResolvedValue(1),
+                clinicalExamination: {
+                    findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+                },
                 diagnosticOrderItem: {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -205,6 +208,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
             const slotBooked = 0;
 
             const sharedTx: any = {
+                $executeRaw: jest.fn().mockResolvedValue(1),
                 diagnosis: {
                     findFirst: jest.fn().mockResolvedValue(null),
                     count: jest.fn().mockResolvedValue(0),
@@ -340,6 +344,9 @@ describe('WF-04 state transitions & E2E scenarios', () => {
 
             const tx = {
                 $executeRaw: jest.fn().mockResolvedValue(1),
+                clinicalExamination: {
+                    findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+                },
                 diagnosticOrderItem: {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),

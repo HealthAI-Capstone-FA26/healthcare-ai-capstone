@@ -20,6 +20,7 @@ import { SubmitLabResultDto } from './dtos/submit-lab-result.dto';
 import { UpdateLabResultDto } from './dtos/update-lab-result.dto';
 import { ReviewLabResultDto } from './dtos/review-lab-result.dto';
 import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
+import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import {
     AddLabAttachmentDto,
     LAB_ATTACHMENT_FILE_TYPES,
@@ -129,14 +130,14 @@ export class LabResultController {
     @Post('lab-results/:id/complete')
     @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
-        summary: 'Hoàn tất kết quả hình ảnh (siêu âm tim, X-quang ngực)',
+        summary: 'Complete kết quả (KTV bấm lưu) — chờ ký số',
         description:
-            "Chỉ dùng cho dịch vụ image_report. Yêu cầu đã có ít nhất 1 tệp hình (dicom/image/video), hoặc nêu lý do trong " +
-            "noImageReason. Sau đó task 'completed', Order/Encounter được tính lại, bác sĩ được báo có kết quả. Chỉ LAB_STAFF.",
+            'Áp dụng mọi loại kết quả. Máu: phải ĐỦ mọi chỉ số của panel. Hình ảnh (siêu âm, X-quang): có hình hoặc noImageReason. ' +
+            "Chưa chốt task — phải POST /lab-results/:id/sign. Sửa nội dung sau Complete sẽ huỷ Complete. Chỉ LAB_STAFF.",
     })
     @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
-    @ApiOkResponse({ description: 'Kết quả sau khi hoàn tất.' })
-    @ApiBadRequestResponse({ description: 'Chưa có hình ảnh và không có noImageReason, hoặc dịch vụ không phải image_report.' })
+    @ApiOkResponse({ description: 'Kết quả với completedAt.' })
+    @ApiBadRequestResponse({ description: 'Thiếu chỉ số/hình/mô tả, hoặc kết quả bị huỷ.' })
     @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF.' })
     async complete(
         @Param('id') resultId: string,
@@ -144,6 +145,31 @@ export class LabResultController {
         @CurrentUser('userId') userId: string,
     ) {
         return this.labResultService.completeResult(resultId, dto, userId);
+    }
+
+    @Post('lab-results/:id/sign')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
+    @ApiOperation({
+        summary: 'Ký số kết quả bằng mật khẩu (chốt)',
+        description:
+            "KTV đã Complete nhập lại mật khẩu (so khớp bcrypt hash như ký đơn thuốc). Thành công: resultStatus 'final', signedAt, signatureHash, " +
+            "task 'completed'; khi MỌI kết quả của lượt khám đã ký, Encounter chuyển 'awaiting_review'. Đã ký thì khoá. Sai mật khẩu 5 lần/10 phút bị tạm khoá.",
+    })
+    @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
+    @ApiOkResponse({ description: 'Kết quả đã ký.' })
+    @ApiBadRequestResponse({ description: 'Chưa Complete.' })
+    @ApiForbiddenResponse({ description: 'Không phải KTV đã Complete.' })
+    async sign(@Param('id') resultId: string, @Body() dto: SignLabResultDto, @CurrentUser('userId') userId: string) {
+        return this.labResultService.signResult(resultId, dto, userId);
+    }
+
+    @Get('lab-results/:id/signature')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
+    @ApiOperation({ summary: 'Kiểm tra toàn vẹn chữ ký (băm lại nội dung so với lúc ký)' })
+    @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
+    @ApiOkResponse({ description: '{ signed, valid, signedAt, signedByUserId }' })
+    async signature(@Param('id') resultId: string, @CurrentUser('userId') userId: string) {
+        return this.labResultService.verifySignature(resultId, userId);
     }
 
     @Post('lab-results/:id/attachments')

@@ -43,6 +43,9 @@ export class DiagnosisConclusionService {
         }
 
         return this.prisma.$transaction(async (tx) => {
+            // Chặn 2 request đồng thời cùng đặt primary.
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`diagnosis:${encounterId}`}))`;
+
             const duplicate = await tx.diagnosis.findFirst({
                 where: { encounterId, diagnosisType: DIAGNOSIS_TYPE_FINAL, icd10Code: dto.icd10Code },
                 select: { diagnosisId: true },
@@ -54,7 +57,8 @@ export class DiagnosisConclusionService {
             const existingPrimary = await tx.diagnosis.count({
                 where: { encounterId, diagnosisType: DIAGNOSIS_TYPE_FINAL, isPrimary: true },
             });
-            const isPrimary = dto.isPrimary ?? existingPrimary === 0;
+            // Luôn có 1 ICD chính: chưa có primary thì chẩn đoán này là chính dù client gửi false.
+            const isPrimary = existingPrimary === 0 ? true : (dto.isPrimary ?? false);
 
             if (isPrimary && existingPrimary > 0) {
                 await tx.diagnosis.updateMany({
@@ -82,7 +86,7 @@ export class DiagnosisConclusionService {
     async findByEncounterId(encounterId: string, query: FindFinalDiagnosesQueryDto) {
         return this.prisma.diagnosis.findMany({
             where: { encounterId, diagnosisType: query.diagnosisType ?? DIAGNOSIS_TYPE_FINAL },
-            orderBy: { diagnosedAt: 'desc' },
+            orderBy: [{ isPrimary: 'desc' }, { diagnosedAt: 'desc' }],
             include: { icd10: true },
         });
     }

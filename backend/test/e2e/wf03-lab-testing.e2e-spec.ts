@@ -8,14 +8,15 @@ import {
   ControllableEcgProvider,
   ECG_ANOMALY_PROVIDER,
   OrderedEncounter,
-  TINY_PNG,
   Wf03Actors,
   ageAt,
   buildBloodValues,
   buildEcgCsv,
+  completeAndSignResult,
   ensureActiveEcgModel,
   orderDiagnostics,
   payDiagnosticsInvoice,
+  scanXrayImage,
   seedLabActors,
   waitFor,
 } from './helpers/wf03';
@@ -26,8 +27,10 @@ import {
  *
  * Tiền điều kiện (output của WF-01/WF-02) được dựng bằng CHÍNH các API thật: đăng ký -> sinh hiệu -> điều phối bác sĩ
  * -> chẩn đoán I20.9 -> chỉ định CLS -> hoá đơn diagnostics. Sau đó WF-03 chạy end-to-end qua HTTP:
- *   KTV nhận task -> nhập kết quả máu (HGB nguy kịch) -> tải ECG lên MinIO -> AI batch chạy nền -> cảnh báo
- *   -> mọi task xong => order completed + encounter awaiting_review + thông báo -> bác sĩ xác nhận cảnh báo & chốt kết quả.
+ *   KTV nhận task -> nhập NHÁP kết quả máu (HGB nguy kịch) -> Complete -> KÝ bằng mật khẩu -> tải ECG lên MinIO -> AI batch chạy nền
+ *   -> cảnh báo -> mọi task đã ký => order completed + encounter awaiting_review + thông báo -> bác sĩ xác nhận cảnh báo & duyệt kết quả.
+ * Vòng đời chốt kết quả (mọi loại): nháp 'preliminary' -> POST /lab-results/:id/complete -> POST /lab-results/:id/sign (mật khẩu KTV)
+ * -> 'final' + task 'completed'. Không thể tạo 'final' trực tiếp khi nộp kết quả.
  * Chỉ dịch vụ AI Python được thay bằng test double (ControllableEcgProvider); DB/Redis/MinIO/event listener là thật.
  */
 describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
@@ -122,7 +125,7 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
       expect(encounter.status).toBe('diagnostics_in_progress');
     });
 
-    it('6. KTV nhập kết quả máu (HGB ngoài ngưỡng an toàn) -> task completed, encounter CHƯA xong vì ECG còn chờ', async () => {
+    it('6. KTV nhập NHÁP kết quả máu (HGB nguy kịch) -> Complete -> ký bằng mật khẩu -> final, task completed, encounter CHƯA xong vì ECG còn chờ', async () => {
       const detail = expectSuccess(await labStaff().get(`/lab-tasks/${ordered.tasks.blood_test.taskId}`), 'blood task detail');
       const { values, criticalParameterId } = buildBloodValues(
         detail,
@@ -130,19 +133,26 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
         { parameterCode: /^(HGB|HB)$/i },
       );
 
-      const result = expectSuccess(
+      const draft = expectSuccess(
         await labStaff().post(`/lab-tasks/${ordered.tasks.blood_test.taskId}/results`, {
           values,
           overallConclusion: 'Thiếu máu nặng (E2E)',
-          resultStatus: 'preliminary',
         }),
         'submit blood result',
       );
 
-      expect(result.resultStatus).toBe('preliminary');
-      expect(result.values.length).toBe(values.length);
-      expect(result.values.map((v: any) => v.parameterId)).toContain(criticalParameterId);
-      bloodResultId = result.resultId;
+      expect(draft.resultStatus).toBe('preliminary');
+      expect(draft.values.length).toBe(values.length);
+      expect(draft.values.map((v: any) => v.parameterId)).toContain(criticalParameterId);
+      bloodResultId = draft.resultId;
+
+      // bản nháp: task vẫn in_progress, encounter chưa đổi
+      expect((await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.blood_test.taskId } })).status).toBe('in_progress');
+
+      const signed = await completeAndSignResult(app, labActors.labStaff, bloodResultId);
+      expect(signed).toMatchObject({ resultStatus: 'final', signedByUserId: labActors.labStaff.userId });
+      expect(signed.signedAt).toBeTruthy();
+      expect(signed.signatureHash).toBeTruthy();
 
       const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.blood_test.taskId } });
       const encounter = await prisma.encounter.findUniqueOrThrow({ where: { encounterId: ordered.encounterId } });
@@ -224,16 +234,24 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
       expect(notification).not.toBeNull();
     });
 
-    it('10. KTV nhập kết quả ECG -> mọi task completed => order completed, encounter awaiting_review', async () => {
-      const result = expectSuccess(
+    it('10. KTV nhập kết quả ECG -> Complete -> ký => mọi task completed, order completed, encounter awaiting_review', async () => {
+      const draft = expectSuccess(
         await labStaff().post(`/lab-tasks/${ordered.tasks.ecg.taskId}/results`, {
           findings: 'Nhịp nhanh, nghi rung nhĩ cơn (theo AI, E2E).',
           overallConclusion: 'ECG bất thường',
-          resultStatus: 'final',
         }),
         'submit ecg result',
       );
-      expect(result.resultStatus).toBe('final');
+      expect(draft.resultStatus).toBe('preliminary');
+
+      // [exception] ký sai mật khẩu bị chặn (401), kết quả vẫn chưa final, task chưa completed
+      expectSuccess(await labStaff().post(`/lab-results/${draft.resultId}/complete`, {}), 'complete ecg result');
+      const wrong = await labStaff().post(`/lab-results/${draft.resultId}/sign`, { password: 'sai-mat-khau' });
+      expect(wrong.status).toBe(401);
+      expect((await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.ecg.taskId } })).status).toBe('in_progress');
+
+      const signed = await completeAndSignResult(app, labActors.labStaff, draft.resultId);
+      expect(signed.resultStatus).toBe('final');
 
       const order = await prisma.diagnosticOrder.findUniqueOrThrow({ where: { orderId: ordered.orderId } });
       const encounter = await prisma.encounter.findUniqueOrThrow({ where: { encounterId: ordered.encounterId } });
@@ -275,8 +293,8 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
       expect((await prisma.resultValueAlert.findUniqueOrThrow({ where: { alertId: hgbAlertId } })).status).toBe('confirmed');
       expect((await prisma.ecgAnomalyEvent.findUniqueOrThrow({ where: { eventId: event.eventId } })).alertStatus).toBe('acknowledged');
 
-      // preliminary -> final: chốt kết quả máu (đủ Full panel nên được phép)
-      const reviewed = expectSuccess(await doctor.post(`/lab-results/${bloodResultId}/review`, { finalize: true }), 'review blood result');
+      // bác sĩ duyệt kết quả máu ĐÃ được KTV ký (resultStatus đã 'final' từ bước ký) -> ghi reviewedBy/reviewedAt
+      const reviewed = expectSuccess(await doctor.post(`/lab-results/${bloodResultId}/review`, {}), 'review blood result');
       expect(reviewed.resultStatus).toBe('final');
       expect(reviewed.reviewedByUserId).toBe(ordered.doctor.userId);
       expect(reviewed.reviewedAt).toBeTruthy();
@@ -347,63 +365,71 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
       expect(task.status).toBe('in_progress');
     });
 
-    it('3. KTV nhập kết quả ECG thủ công -> task completed dù AI lỗi', async () => {
-      const result = expectSuccess(
+    it('3. KTV nhập kết quả ECG thủ công -> Complete + ký -> task completed dù AI lỗi', async () => {
+      const draft = expectSuccess(
         await labStaff().post(`/lab-tasks/${ordered.tasks.ecg.taskId}/results`, {
           findings: 'Nhịp xoang, không thấy bất thường rõ (đọc thủ công, E2E).',
           overallConclusion: 'ECG trong giới hạn bình thường',
-          resultStatus: 'final',
         }),
         'submit manual ecg result',
       );
+      expect(draft.resultStatus).toBe('preliminary');
 
-      expect(result.resultStatus).toBe('final');
+      const signed = await completeAndSignResult(app, labActors.labStaff, draft.resultId);
+
+      expect(signed.resultStatus).toBe('final');
       const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.ecg.taskId } });
       expect(task.status).toBe('completed');
     });
 
-    it('4. X-quang: KTV tiếp nhận, nhập báo cáo -> kết quả được lưu nhưng task CHƯA completed (chờ hình ảnh)', async () => {
+    it('4. [exception] X-quang: KTV tiếp nhận, nộp báo cáo khi CHƯA upload/xác thực ảnh -> 400, chưa có kết quả, task vẫn in_progress', async () => {
       expectSuccess(await labStaff().post(`/lab-tasks/${ordered.tasks.xray.taskId}/receive`, {}), 'receive xray task');
+
+      const res = await labStaff().post(`/lab-tasks/${ordered.tasks.xray.taskId}/results`, {
+        findings: 'Bóng tim không to, phổi sáng đều hai bên (E2E).',
+        overallConclusion: 'X-quang ngực bình thường',
+      });
+
+      expect(res.status).toBe(400);
+      expect(JSON.stringify(res.body)).toContain('xray-scan');
+      expect(await prisma.diagnosticResult.count({ where: { taskId: ordered.tasks.xray.taskId } })).toBe(0);
+      const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.xray.taskId } });
+      expect(task.status).toBe('in_progress');
+    });
+
+    it('5. KTV upload + xác thực ảnh X-quang (lưu object storage) rồi nộp NHÁP báo cáo -> ảnh được đính kèm, task CHƯA completed', async () => {
+      const scan = await scanXrayImage(app, labActors.labStaff, ordered.tasks.xray.taskId);
+      expect(scan.status).toBe('accepted');
+      expect(scan.scanId).toBeTruthy();
 
       const result = expectSuccess(
         await labStaff().post(`/lab-tasks/${ordered.tasks.xray.taskId}/results`, {
           findings: 'Bóng tim không to, phổi sáng đều hai bên (E2E).',
           overallConclusion: 'X-quang ngực bình thường',
-          resultStatus: 'final',
+          ocrScanId: scan.scanId,
         }),
         'submit xray result',
       );
       xrayResultId = result.resultId;
 
-      const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.xray.taskId } });
-      expect(task.status).toBe('in_progress');
-    });
+      expect(result.resultStatus).toBe('preliminary');
+      expect(result.attachments).toHaveLength(1);
+      expect(result.attachments[0]).toMatchObject({ fileType: 'image', attachmentRole: 'primary' });
+      expect(result.attachments[0].fileUrl).toMatch(new RegExp(`^xray/${ordered.tasks.xray.taskId}/.+\\.png$`));
 
-    it('5. [exception] hoàn tất X-quang khi chưa có ảnh và không nêu lý do -> 400, task vẫn in_progress', async () => {
-      const res = await labStaff().post(`/lab-results/${xrayResultId}/complete`, {});
-
-      expect(res.status).toBe(400);
-      expect(JSON.stringify(res.body)).toContain('Chưa có hình ảnh');
-      const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.xray.taskId } });
-      expect(task.status).toBe('in_progress');
-    });
-
-    it('6. tải ảnh X-quang lên object storage rồi hoàn tất -> task completed, order completed, encounter awaiting_review', async () => {
-      const attachment = expectSuccess(
-        await labStaff()
-          .multipart(`/lab-results/${xrayResultId}/attachments`)
-          .field('fileType', 'image')
-          .field('attachmentRole', 'primary')
-          .field('metadata', JSON.stringify({ view: 'PA' }))
-          .attach('file', TINY_PNG, { filename: 'xray_e2e.png', contentType: 'image/png' }),
-        'upload xray image',
+      const access = expectSuccess(
+        await labStaff().get(`/lab-attachments/${result.attachments[0].attachmentId}/access-url`),
+        'attachment access url',
       );
-      expect(attachment.fileUrl).toMatch(new RegExp(`^diagnostic-attachments/${xrayResultId}/.+\\.png$`));
+      expect(JSON.stringify(access)).toContain(ordered.tasks.xray.taskId);
 
-      const access = expectSuccess(await labStaff().get(`/lab-attachments/${attachment.attachmentId}/access-url`), 'attachment access url');
-      expect(JSON.stringify(access)).toContain(xrayResultId);
+      const task = await prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId: ordered.tasks.xray.taskId } });
+      expect(task.status).toBe('in_progress');
+    });
 
-      expectSuccess(await labStaff().post(`/lab-results/${xrayResultId}/complete`, {}), 'complete xray result');
+    it('6. KTV Complete + ký báo cáo X-quang -> task completed, order completed, encounter awaiting_review; kết quả đã ký bị khoá', async () => {
+      const signed = await completeAndSignResult(app, labActors.labStaff, xrayResultId);
+      expect(signed.resultStatus).toBe('final');
 
       const order = await prisma.diagnosticOrder.findUniqueOrThrow({ where: { orderId: ordered.orderId } });
       const encounter = await prisma.encounter.findUniqueOrThrow({ where: { encounterId: ordered.encounterId } });
@@ -411,6 +437,10 @@ describe('Workflow 3: lab testing + ECG AI anomaly detection', () => {
       expect(tasks.every((t) => t.status === 'completed')).toBe(true);
       expect(order.status).toBe('completed');
       expect(encounter.status).toBe('awaiting_review');
+
+      // [exception] đã ký = KHOÁ: sửa kết quả bị từ chối (409)
+      const edit = await labStaff().patch(`/lab-results/${xrayResultId}`, { findings: 'Sửa sau khi ký' });
+      expect(edit.status).toBe(409);
     });
 
     it('7. bác sĩ mở ca: ECG thể hiện AI không khả dụng (analysis failed) và ảnh X-quang hiển thị, sẵn sàng review', async () => {

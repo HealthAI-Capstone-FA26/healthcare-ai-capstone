@@ -1,4 +1,6 @@
-import { BadRequestException, ConflictException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
+import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma, ResultParameter } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
@@ -13,6 +15,10 @@ import { LabResultSubmittedEvent, LAB_RESULT_SUBMITTED_EVENT } from '../lab-anom
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
+import { SignLabResultDto } from './dtos/sign-lab-result.dto';
+import { BLOOD_PARAM_BY_CODE } from '../lab-ocr/blood-parameter.catalog';
+import { LabOcrService } from '../lab-ocr/lab-ocr.service';
+import { deleteFileFromS3 } from '../../../common/configs/upload.config';
 import {
     DIAGNOSTIC_URL_EXPIRY_SECONDS,
     assertFileSignature,
@@ -33,30 +39,40 @@ type ResolvedValue = {
 
 const SAFE_USER_SELECT = { userId: true, email: true, profile: { select: { fullName: true } } } as const;
 
+/** Ký sai mật khẩu quá nhiều lần -> tạm khoá ký (chống dò mật khẩu bằng JWT bị lộ). */
+const SIGN_MAX_FAILURES = 5;
+const SIGN_FAILURE_WINDOW_MS = 10 * 60 * 1000;
+
+/** Sai lệch thời gian cho phép giữa đồng hồ client và server khi KTV nhập resultedAt/performedAt. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+
 const RESULT_INCLUDE = {
     values: { include: { parameter: true, alerts: true } },
     attachments: true,
     enteredByUser: { select: SAFE_USER_SELECT },
     reviewedByUser: { select: SAFE_USER_SELECT },
+    completedByUser: { select: SAFE_USER_SELECT },
+    signedByUser: { select: SAFE_USER_SELECT },
     task: { include: { orderItem: { include: { service: true } }, diagnosticRoom: true } },
 } satisfies Prisma.DiagnosticResultInclude;
 
 /**
  * SE04 — Nhập/tra cứu kết quả cận lâm sàng (DiagnosticResult + ResultValue) và tệp đính kèm.
  *
- * Kết quả chỉ được lưu cho DiagnosticTask 'in_progress' đã qua ràng buộc thanh toán. Yêu cầu dữ liệu theo
- * ServiceCatalog.resultKind: parametric (values) · image_report (findings/kết luận) · waveform (ECG: findings hoặc
- * đã có EcgRecording hoàn tất).
+ * VÒNG ĐỜI CHỐT KẾT QUẢ (áp dụng cho MỌI loại kết quả — máu, ECG, siêu âm, X-quang):
+ *   1. NHẬP    POST /lab-tasks/:id/results (hoặc PATCH /lab-results/:id) -> bản nháp 'preliminary'. Task vẫn 'in_progress'.
+ *              Detection + cảnh báo realtime chạy ngay sau mỗi lần lưu (event 'lab-result.submitted').
+ *   2. COMPLETE POST /lab-results/:id/complete (KTV) -> kiểm đủ dữ liệu theo resultKind (máu: ĐỦ mọi chỉ số của panel) -> completedAt.
+ *              Sửa nội dung sau Complete -> completedAt bị xoá, phải Complete lại.
+ *   3. KÝ      POST /lab-results/:id/sign (đúng KTV đã Complete) -> xác thực mật khẩu (bcrypt, như ký đơn thuốc) -> signedAt +
+ *              signatureHash (sha256 nội dung) -> resultStatus 'final' -> task 'completed' -> Order/Encounter tính lại.
+ *              Đã ký = KHOÁ: không sửa/đính kèm/xoá tệp. Chưa ký thì vẫn nhập lại được.
+ * Lab completion (Encounter 'awaiting_review') chỉ xảy ra khi MỌI task không-huỷ đã completed, tức MỌI kết quả đã Complete + ký
+ * (DiagnosticProgressService tính từ trạng thái task — không đổi).
  *
- * XÉT NGHIỆM MÁU = 1 dịch vụ Full panel (BLOODFULL): kết quả muốn chốt 'final' (submit / update / bác sĩ finalize) phải đủ
- * mọi chỉ số đang hoạt động của panel (assertBloodPanelComplete); 'preliminary' vẫn cho nhập thiếu.
- *
- * Nộp kết quả = 1 transaction: lưu kết quả -> task 'completed' -> DiagnosticProgressService tính lại Order/Encounter.
- * Event chỉ phát SAU commit.
- *
- * NGOẠI LỆ — dịch vụ 'image_report' (siêu âm tim, X-quang ngực): nộp kết quả chỉ LƯU kết quả, task vẫn 'in_progress'
- * để KTV tải hình ảnh lên. Task chỉ 'completed' (và bác sĩ mới được báo "có kết quả") khi gọi completeResult(), nơi
- * kiểm tra đã có hình ảnh. Nhờ vậy bác sĩ không bao giờ nhận kết quả chỉ có chữ mà thiếu hình.
+ * Yêu cầu dữ liệu theo ServiceCatalog.resultKind: parametric (values) · image_report (findings/kết luận + hình hoặc lý do không có hình)
+ * · waveform (ECG: findings hoặc đã có EcgRecording hoàn tất). XÉT NGHIỆM MÁU = 1 dịch vụ Full panel (BLOODFULL): bước Complete
+ * yêu cầu đủ mọi chỉ số đang hoạt động của panel (assertBloodPanelComplete); bản nháp vẫn cho nhập thiếu.
  */
 @Injectable()
 export class LabResultService {
@@ -68,10 +84,13 @@ export class LabResultService {
         private readonly progress: DiagnosticProgressService,
         private readonly eventEmitter: EventEmitter2,
         private readonly actorRoleService: ActorRoleService,
+        private readonly labOcrService: LabOcrService,
     ) { }
 
+    private readonly signFailures = new Map<string, { count: number; first: number }>();
+
     /** Validate + chuẩn hoá values theo ResultParameter.dataType; tham số phải thuộc đúng dịch vụ của task. */
-    private async resolveAndValidateValues(values: LabResultValueDto[], serviceId: string): Promise<ResolvedValue[]> {
+    private async resolveAndValidateValues(values: LabResultValueDto[], serviceId: string, modality?: string): Promise<ResolvedValue[]> {
         const parameterIds = values.map((v) => v.parameterId);
         if (new Set(parameterIds).size !== parameterIds.length) {
             throw new BadRequestException('Danh sách chỉ số có tham số bị trùng.');
@@ -96,6 +115,19 @@ export class LabResultService {
                 case 'numeric':
                     if (v.valueNumeric === undefined || v.valueNumeric === null) {
                         throw new BadRequestException(`Tham số '${parameter.parameterCode}' yêu cầu giá trị số (valueNumeric).`);
+                    }
+                    if (!Number.isFinite(v.valueNumeric) || v.valueNumeric < 0) {
+                        throw new BadRequestException(`Tham số '${parameter.parameterCode}' phải là số không âm.`);
+                    }
+                    if (modality === 'blood_test') {
+                        // Khoảng sinh lý khả dĩ (đơn vị chuẩn của hệ thống): chặn sai đơn vị/mất dấu thập phân khi nhập tay.
+                        const spec = BLOOD_PARAM_BY_CODE.get(parameter.parameterCode);
+                        if (spec && (v.valueNumeric < spec.plausible[0] || v.valueNumeric > spec.plausible[1])) {
+                            throw new BadRequestException(
+                                `${parameter.parameterCode} = ${v.valueNumeric} ${spec.canonicalUnit} nằm ngoài khoảng sinh lý khả dĩ ` +
+                                `[${spec.plausible[0]}–${spec.plausible[1]}]. Kiểm tra đơn vị (${spec.canonicalUnit}) và dấu thập phân.`,
+                            );
+                        }
                     }
                     resolved.valueNumeric = v.valueNumeric;
                     break;
@@ -169,13 +201,74 @@ export class LabResultService {
         const missing = activeParams.filter((p) => !have.has(p.parameterId)).map((p) => p.parameterCode);
         if (missing.length > 0) {
             throw new BadRequestException(
-                `Kết quả xét nghiệm máu (Full panel) chỉ được chốt 'final' khi đủ ${activeParams.length} chỉ số. Còn thiếu ${missing.length}: ${missing.join(', ')}. ` +
-                `Có thể lưu tạm với resultStatus = 'preliminary'.`,
+                `Kết quả xét nghiệm máu (Full panel) chỉ được Complete khi đủ ${activeParams.length} chỉ số. Còn thiếu ${missing.length}: ${missing.join(', ')}. ` +
+                `Có thể lưu nháp và bổ sung sau.`,
             );
         }
     }
 
-    /** Nộp kết quả lần đầu. Người nhập (JWT) phải là LAB_STAFF. */
+    private assertTimes(dto: { performedAt?: string; resultedAt?: string }) {
+        const now = Date.now();
+        const performed = dto.performedAt ? new Date(dto.performedAt).getTime() : null;
+        const resulted = dto.resultedAt ? new Date(dto.resultedAt).getTime() : null;
+        if (performed !== null && performed > now + CLOCK_SKEW_MS) throw new BadRequestException('performedAt không được ở tương lai.');
+        if (resulted !== null && resulted > now + CLOCK_SKEW_MS) throw new BadRequestException('resultedAt không được ở tương lai.');
+        if (performed !== null && resulted !== null && resulted < performed) throw new BadRequestException('resultedAt không được trước performedAt.');
+    }
+
+    /** Kết quả đã ký = khoá. Mọi thao tác sửa đều phải qua đây. */
+    private assertEditable(result: { signedAt: Date | null; resultStatus: string; task: { status: string } }) {
+        if (result.signedAt) throw new ConflictException('Kết quả đã được ký số và bị khoá, không thể chỉnh sửa.');
+        if (result.resultStatus === 'cancelled') throw new BadRequestException('Kết quả đã bị huỷ.');
+        if (result.task.status !== 'in_progress') {
+            throw new BadRequestException(`Nhiệm vụ đang ở trạng thái '${result.task.status}', không thể chỉnh sửa kết quả.`);
+        }
+    }
+
+    /** Sửa nội dung sau khi đã Complete (nhưng chưa ký) -> phải Complete lại. */
+    private clearCompletionData() {
+        return { completedAt: null, completedByUserId: null } as const;
+    }
+
+    /** sha256 nội dung kết quả (giá trị, mô tả, kết luận, tệp) — lưu lúc ký để phát hiện sửa sau ký. */
+    private computeContentHash(r: {
+        resultId: string; taskId: string; findings: string | null; overallConclusion: string | null;
+        values: { valueNumeric: Prisma.Decimal | null; valueBoolean: boolean | null; valueText: string | null; parameter: { parameterCode: string } }[];
+        attachments: { attachmentId: string; fileUrl: string }[];
+    }): string {
+        const payload = {
+            v: 1,
+            resultId: r.resultId,
+            taskId: r.taskId,
+            findings: r.findings ?? '',
+            overallConclusion: r.overallConclusion ?? '',
+            values: r.values
+                .map((x) => ({ c: x.parameter.parameterCode, n: x.valueNumeric === null ? null : new Prisma.Decimal(x.valueNumeric).toFixed(4), b: x.valueBoolean, t: x.valueText }))
+                .sort((a, b) => a.c.localeCompare(b.c)),
+            attachments: r.attachments.map((a) => [a.attachmentId, a.fileUrl]).sort((a, b) => a[0].localeCompare(b[0])),
+        };
+        return createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+    }
+
+    /** Tạo bản ghi đính kèm từ lần quét đã đạt (phiếu máu: role 'report'; X-quang: ảnh chính 'primary'). */
+    private scanAttachmentData(scan: { scanId: string; scanKind: string; imageObjectName: string; extracted: unknown }, resultId: string, userId: string) {
+        const meta = (scan.extracted ?? {}) as { mimeType?: string; sizeBytes?: number };
+        const xray = scan.scanKind === 'chest_xray';
+        return {
+            resultId,
+            fileType: 'image',
+            attachmentRole: xray ? 'primary' : 'report',
+            fileUrl: scan.imageObjectName,
+            mimeType: xray ? meta.mimeType : undefined,
+            sizeBytes: xray && meta.sizeBytes ? BigInt(meta.sizeBytes) : undefined,
+            description: xray ? 'Ảnh X-quang ngực (đã xác thực khi upload)' : 'Ảnh phiếu xét nghiệm nguồn (OCR)',
+            metadata: { ocrScanId: scan.scanId, scanKind: scan.scanKind },
+            uploadedByUserId: userId,
+            uploadedAt: new Date(),
+        };
+    }
+
+    /** Nộp bản NHÁP kết quả lần đầu (task vẫn 'in_progress'). Người nhập (JWT) phải là LAB_STAFF. */
     async submitResult(taskId: string, dto: SubmitLabResultDto, enteredByUserId: string) {
         await this.actorRoleService.assertActorRole(enteredByUserId, [ACTOR_ROLE.LAB_STAFF]);
 
@@ -188,6 +281,10 @@ export class LabResultService {
         if (task.result) {
             throw new BadRequestException('Nhiệm vụ này đã có kết quả. Dùng PATCH /lab-results/:id để sửa/bổ sung.');
         }
+        if (dto.resultStatus && dto.resultStatus !== 'preliminary') {
+            throw new BadRequestException("Chỉ lưu bản nháp ('preliminary'). Kết quả 'final' chỉ được tạo bằng bước ký (POST /lab-results/:id/sign).");
+        }
+        this.assertTimes(dto);
 
         const service = task.orderItem.service;
         const hasValues = !!dto.values && dto.values.length > 0;
@@ -208,47 +305,36 @@ export class LabResultService {
             }
         }
 
-        const resolvedValues = hasValues ? await this.resolveAndValidateValues(dto.values!, service.serviceId) : [];
-        if (dto.resultStatus === 'final') {
-            await this.assertBloodPanelComplete(service, null, resolvedValues.map((v) => v.parameterId));
+        const isXray = service.modality === 'xray';
+        if (isXray && !dto.ocrScanId) {
+            throw new BadRequestException('X-quang: phải upload và xác thực ảnh trước (POST /lab-tasks/:id/xray-scan) rồi gửi kèm ocrScanId.');
         }
+        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, taskId, isXray ? 'chest_xray' : 'blood_sheet') : null;
+        const resolvedValues = hasValues ? await this.resolveAndValidateValues(dto.values!, service.serviceId, service.modality) : [];
         const now = new Date();
 
-        const deferCompletion = service.resultKind === 'image_report';
-
-        const { resultId, becameAwaitingReview } = await this.prisma.$transaction(async (tx) => {
-            const created = await tx.diagnosticResult.create({
+        const created = await this.prisma.$transaction(async (tx) => {
+            const row = await tx.diagnosticResult.create({
                 data: {
                     taskId,
                     enteredByUserId,
                     findings: dto.findings,
                     overallConclusion: dto.overallConclusion,
-                    resultStatus: dto.resultStatus ?? 'preliminary',
+                    resultStatus: 'preliminary',
                     performedAt: dto.performedAt ? new Date(dto.performedAt) : (task.startedAt ?? now),
                     resultedAt: dto.resultedAt ? new Date(dto.resultedAt) : now,
                     values: { create: resolvedValues },
                 },
             });
-
-            if (deferCompletion) {
-                return { resultId: created.resultId, becameAwaitingReview: false };
-            }
-
-            await this.labTaskService.markCompleted(taskId, tx);
-            const snapshot = await this.progress.recomputeForTask(taskId, tx);
-
-            return { resultId: created.resultId, becameAwaitingReview: snapshot?.encounterBecameAwaitingReview ?? false };
+            if (scan) await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, row.resultId, enteredByUserId) });
+            return row;
         });
 
-        if (!deferCompletion) {
-            this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, becameAwaitingReview));
+        if (resolvedValues.length > 0) {
+            this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(created.resultId, false));
         }
-
-        this.logger.log(
-            `Đã lưu kết quả ${resultId} cho nhiệm vụ ${taskId} (${service.resultKind}, ${resolvedValues.length} chỉ số)` +
-            (deferCompletion ? ' — chờ tải hình ảnh rồi hoàn tất (POST /lab-results/:id/complete)' : ''),
-        );
-        return this.getById(resultId);
+        this.logger.log(`Đã lưu NHÁP kết quả ${created.resultId} cho nhiệm vụ ${taskId} (${service.resultKind}, ${resolvedValues.length} chỉ số${scan ? ', nguồn OCR ' + scan.scanId : ''}) — chờ Complete + ký`);
+        return this.getById(created.resultId);
     }
 
     async getByLabTaskId(taskId: string) {
@@ -268,36 +354,30 @@ export class LabResultService {
     }
 
     /**
-     * Sửa/bổ sung kết quả. Người sửa phải là LAB_STAFF hoặc DOCTOR. Kết quả đang 'final' mà sửa values/findings/
-     * overallConclusion thì tự chuyển 'corrected' (lưu vết đính chính). Sau khi sửa, detection chạy lại ở nền.
+     * Sửa/bổ sung bản nháp. Chỉ LAB_STAFF. Kết quả đã ký bị khoá. Sửa nội dung sau Complete -> huỷ Complete (phải Complete lại).
+     * Detection + cảnh báo realtime chạy lại sau khi lưu.
      */
     async updateResult(resultId: string, dto: UpdateLabResultDto, actingUserId: string) {
-        await this.actorRoleService.assertActorRole(actingUserId, [ACTOR_ROLE.LAB_STAFF, ACTOR_ROLE.DOCTOR]);
+        await this.actorRoleService.assertActorRole(actingUserId, [ACTOR_ROLE.LAB_STAFF]);
 
         const existing = await this.prisma.diagnosticResult.findUnique({
             where: { resultId },
             include: { task: { include: { orderItem: { select: { serviceId: true, service: { select: { serviceId: true, modality: true } } } } } } },
         });
-        if (!existing) {
-            throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        if (!existing) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        this.assertEditable(existing);
+
+        if (dto.resultStatus && !['preliminary', 'cancelled'].includes(dto.resultStatus)) {
+            throw new BadRequestException("resultStatus chỉ nhận 'preliminary' hoặc 'cancelled'; 'final' do bước ký đặt.");
         }
 
         const hasValueChanges = !!dto.values && dto.values.length > 0;
-        const resolvedValues = hasValueChanges
-            ? await this.resolveAndValidateValues(dto.values!, existing.task.orderItem.serviceId)
-            : [];
-
-        const hasContentChanges = hasValueChanges || dto.findings !== undefined || dto.overallConclusion !== undefined;
-        const nextStatus = dto.resultStatus ?? (hasContentChanges && existing.resultStatus === 'final' ? 'corrected' : existing.resultStatus);
-
-        // Chốt 'final' (đổi từ trạng thái khác sang final) phải đủ mọi chỉ số của panel máu: gộp chỉ số đã lưu + chỉ số đang sửa.
-        if (nextStatus === 'final') {
-            await this.assertBloodPanelComplete(
-                existing.task.orderItem.service,
-                resultId,
-                resolvedValues.map((v) => v.parameterId),
-            );
-        }
+        const service = existing.task.orderItem.service;
+        const resolvedValues = hasValueChanges ? await this.resolveAndValidateValues(dto.values!, existing.task.orderItem.serviceId, service.modality) : [];
+        const isXray = service.modality === 'xray';
+        const scan = dto.ocrScanId ? await this.labOcrService.getAcceptedScan(dto.ocrScanId, existing.taskId, isXray ? 'chest_xray' : 'blood_sheet') : null;
+        const replacedImages: string[] = [];
+        const hasContentChanges = hasValueChanges || dto.findings !== undefined || dto.overallConclusion !== undefined || !!scan;
 
         await this.prisma.$transaction(async (tx) => {
             await tx.diagnosticResult.update({
@@ -305,10 +385,10 @@ export class LabResultService {
                 data: {
                     ...(dto.findings !== undefined ? { findings: dto.findings } : {}),
                     ...(dto.overallConclusion !== undefined ? { overallConclusion: dto.overallConclusion } : {}),
-                    resultStatus: nextStatus,
+                    ...(dto.resultStatus ? { resultStatus: dto.resultStatus } : {}),
+                    ...(hasContentChanges ? this.clearCompletionData() : {}),
                 },
             });
-
             for (const value of resolvedValues) {
                 const { parameterId, ...data } = value;
                 await tx.resultValue.upsert({
@@ -317,63 +397,55 @@ export class LabResultService {
                     update: data,
                 });
             }
+            if (scan && !(await tx.diagnosticResultAttachment.findFirst({ where: { resultId, fileUrl: scan.imageObjectName } }))) {
+                if (isXray) {
+                    // chụp lại: thay ảnh X-quang cũ (đã xác thực ở lần quét trước) bằng ảnh mới
+                    const old = await tx.diagnosticResultAttachment.findMany({ where: { resultId, attachmentRole: 'primary', metadata: { path: ['scanKind'], equals: 'chest_xray' } } });
+                    for (const o of old) replacedImages.push(o.fileUrl);
+                    if (old.length) await tx.diagnosticResultAttachment.deleteMany({ where: { attachmentId: { in: old.map((o) => o.attachmentId) } } });
+                }
+                await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, resultId, actingUserId) });
+            }
         });
 
-        // Báo cáo hình ảnh chưa hoàn tất: detection/thông báo chạy ở completeResult(), không chạy sớm ở đây.
-        if (existing.task.status === 'completed') {
+        for (const key of replacedImages) await deleteFileFromS3(key);
+        if (resolvedValues.length > 0) {
             this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, false));
         }
-
-        this.logger.log(`Đã cập nhật kết quả ${resultId} (resultStatus: ${nextStatus})`);
+        this.logger.log(`Đã cập nhật bản nháp ${resultId}${hasContentChanges ? ' (Complete bị huỷ nếu có)' : ''}`);
         return this.getById(resultId);
     }
 
-    /**
-     * Bác sĩ đọc/duyệt kết quả (vd: ECG, siêu âm): ghi reviewedByUserId/reviewedAt, tuỳ chọn cập nhật kết luận và chốt
-     * 'final'. Chỉ DOCTOR. Không chạy lại detection (không đổi chỉ số).
-     */
+    /** Bác sĩ đọc/duyệt kết quả ĐÃ KÝ (ECG, siêu âm...): ghi reviewedByUserId/reviewedAt, tuỳ chọn cập nhật kết luận của bác sĩ. Chỉ DOCTOR. */
     async reviewResult(resultId: string, dto: ReviewLabResultDto, reviewerUserId: string) {
         await this.actorRoleService.assertActorRole(reviewerUserId, [ACTOR_ROLE.DOCTOR]);
 
-        const existing = await this.prisma.diagnosticResult.findUnique({
-            where: { resultId },
-            include: { task: { include: { orderItem: { select: { service: { select: { serviceId: true, modality: true } } } } } } },
-        });
-        if (!existing) {
-            throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
-        }
-        if (existing.resultStatus === 'cancelled') {
-            throw new BadRequestException('Kết quả đã bị huỷ, không thể duyệt.');
-        }
-        if (dto.finalize && existing.resultStatus !== 'final') {
-            await this.assertBloodPanelComplete(existing.task.orderItem.service, resultId, []);
-        }
+        const existing = await this.prisma.diagnosticResult.findUnique({ where: { resultId } });
+        if (!existing) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        if (existing.resultStatus === 'cancelled') throw new BadRequestException('Kết quả đã bị huỷ, không thể duyệt.');
+        if (!existing.signedAt) throw new BadRequestException('Kết quả chưa được kỹ thuật viên ký số, bác sĩ chưa thể duyệt.');
 
         await this.prisma.diagnosticResult.update({
             where: { resultId },
             data: {
                 reviewedByUserId: reviewerUserId,
                 reviewedAt: new Date(),
-                ...(dto.overallConclusion !== undefined ? { overallConclusion: dto.overallConclusion } : {}),
-                ...(dto.finalize && existing.resultStatus !== 'final' ? { resultStatus: 'final' } : {}),
+                // Kết luận của bác sĩ nằm ngoài phạm vi chữ ký KTV (signatureHash gồm cả overallConclusion của KTV) -> không ghi đè
+                // nội dung đã ký: bác sĩ chỉ được bổ sung khi KTV chưa có kết luận.
+                ...(dto.overallConclusion !== undefined && !existing.overallConclusion ? { overallConclusion: dto.overallConclusion } : {}),
             },
         });
-
-        this.logger.log(`Bác sĩ ${reviewerUserId} đã duyệt kết quả ${resultId}${dto.finalize ? ' và chốt final' : ''}`);
+        this.logger.log(`Bác sĩ ${reviewerUserId} đã duyệt kết quả ${resultId}`);
         return this.getById(resultId);
     }
 
-    /**
-     * Đính kèm tệp cho kết quả (ảnh X-quang, DICOM, cine-loop, PDF, bản in ECG...). Người tải lên phải là LAB_STAFF.
-     * Có `file` (multipart) -> upload MinIO/S3, lưu objectName; không có `file` thì bắt buộc `dto.fileUrl`.
-     */
+    /** Đính kèm tệp (ảnh X-quang, DICOM, cine-loop, PDF, bản in ECG...). LAB_STAFF; kết quả đã ký bị khoá; thêm tệp huỷ Complete. */
     async addAttachment(resultId: string, dto: AddLabAttachmentDto, uploadedByUserId: string, file?: Express.Multer.File) {
         await this.actorRoleService.assertActorRole(uploadedByUserId, [ACTOR_ROLE.LAB_STAFF]);
 
-        const result = await this.prisma.diagnosticResult.findUnique({ where: { resultId } });
-        if (!result) {
-            throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
-        }
+        const result = await this.prisma.diagnosticResult.findUnique({ where: { resultId }, include: { task: { select: { status: true } } } });
+        if (!result) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        this.assertEditable(result);
 
         let metadata: Prisma.InputJsonValue | undefined;
         if (dto.metadata) {
@@ -394,20 +466,24 @@ export class LabResultService {
             throw new BadRequestException('Phải cung cấp tệp đính kèm (file) hoặc fileUrl có sẵn.');
         }
 
-        const attachment = await this.prisma.diagnosticResultAttachment.create({
-            data: {
-                resultId,
-                fileType: dto.fileType,
-                attachmentRole: dto.attachmentRole ?? 'primary',
-                fileUrl,
-                mimeType: file?.mimetype ?? dto.mimeType,
-                sizeBytes: file ? BigInt(file.size) : undefined,
-                description: dto.description,
-                metadata,
-                capturedAt: dto.capturedAt ? new Date(dto.capturedAt) : undefined,
-                uploadedByUserId,
-                uploadedAt: new Date(),
-            },
+        const attachment = await this.prisma.$transaction(async (tx) => {
+            const row = await tx.diagnosticResultAttachment.create({
+                data: {
+                    resultId,
+                    fileType: dto.fileType,
+                    attachmentRole: dto.attachmentRole ?? 'primary',
+                    fileUrl,
+                    mimeType: file?.mimetype ?? dto.mimeType,
+                    sizeBytes: file ? BigInt(file.size) : undefined,
+                    description: dto.description,
+                    metadata,
+                    capturedAt: dto.capturedAt ? new Date(dto.capturedAt) : undefined,
+                    uploadedByUserId,
+                    uploadedAt: new Date(),
+                },
+            });
+            await tx.diagnosticResult.update({ where: { resultId }, data: this.clearCompletionData() });
+            return row;
         });
 
         this.logger.log(`Đã đính kèm tệp ${attachment.attachmentId} vào kết quả ${resultId}`);
@@ -415,8 +491,8 @@ export class LabResultService {
     }
 
     /**
-     * Hoàn tất kết quả dạng báo cáo hình ảnh (siêu âm tim, X-quang ngực): kiểm tra đã có hình -> task 'completed' ->
-     * tính lại Order/Encounter -> phát event (detection + thông báo bác sĩ). Người gọi phải là LAB_STAFF.
+     * COMPLETE (KTV bấm "Hoàn tất/Lưu"): kiểm đủ dữ liệu theo resultKind rồi đóng dấu completedAt. CHƯA hoàn tất task — phải ký
+     * (POST /lab-results/:id/sign) mới chốt. Máu: đủ mọi chỉ số của panel. Hình ảnh: có hình hoặc noImageReason. Chỉ LAB_STAFF.
      */
     async completeResult(resultId: string, dto: CompleteLabResultDto, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
@@ -424,54 +500,116 @@ export class LabResultService {
         const result = await this.prisma.diagnosticResult.findUnique({
             where: { resultId },
             include: {
+                values: { select: { resultValueId: true } },
                 attachments: { select: { fileType: true } },
-                task: { include: { orderItem: { include: { service: { select: { resultKind: true, serviceName: true } } } } } },
+                task: { include: { orderItem: { include: { service: true } } } },
             },
         });
-        if (!result) {
-            throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
-        }
-        if (result.task.orderItem.service.resultKind !== 'image_report') {
-            throw new BadRequestException(
-                'Chỉ áp dụng cho dịch vụ dạng báo cáo hình ảnh (siêu âm, X-quang). Dịch vụ khác tự hoàn tất khi nộp kết quả.',
-            );
-        }
-        if (result.task.status === 'completed') {
-            throw new ConflictException('Kết quả này đã được hoàn tất trước đó.');
-        }
-        if (result.task.status !== 'in_progress') {
-            throw new BadRequestException(`Nhiệm vụ đang ở trạng thái '${result.task.status}', không thể hoàn tất.`);
-        }
-        if (result.resultStatus === 'cancelled') {
-            throw new BadRequestException('Kết quả đã bị huỷ, không thể hoàn tất.');
-        }
+        if (!result) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        this.assertEditable(result);
+        if (result.completedAt) return this.getById(resultId); // idempotent
 
-        const hasImage = result.attachments.some((a) => IMAGE_FILE_TYPES.includes(a.fileType));
-        const reason = dto.noImageReason?.trim();
-        if (!hasImage && !reason) {
-            throw new BadRequestException(
-                `Chưa có hình ảnh (dicom/image/video) cho '${result.task.orderItem.service.serviceName}'. ` +
-                'Hãy tải hình lên (POST /lab-results/:id/attachments) hoặc nêu lý do trong noImageReason.',
-            );
-        }
+        const service = result.task.orderItem.service;
+        const hasNarrative = this.hasText(result.findings) || this.hasText(result.overallConclusion);
 
-        const taskId = result.taskId;
-        const becameAwaitingReview = await this.prisma.$transaction(async (tx) => {
+        if (service.resultKind === 'parametric') {
+            if (result.values.length === 0) throw new BadRequestException('Chưa có chỉ số nào để Complete.');
+            await this.assertBloodPanelComplete(service, resultId, []);
+        } else if (service.resultKind === 'image_report') {
+            if (!hasNarrative) throw new BadRequestException('Báo cáo hình ảnh cần có mô tả hoặc kết luận trước khi Complete.');
+            const hasImage = result.attachments.some((a) => IMAGE_FILE_TYPES.includes(a.fileType));
+            const reason = dto.noImageReason?.trim();
+            if (service.modality === 'xray' && !hasImage) {
+                throw new BadRequestException('X-quang bắt buộc có ảnh đã xác thực (POST /lab-tasks/:id/xray-scan) — không thể Complete bằng lý do không có hình.');
+            }
+            if (!hasImage && !reason) {
+                throw new BadRequestException(
+                    `Chưa có hình ảnh (dicom/image/video) cho '${service.serviceName}'. Hãy tải hình lên (POST /lab-results/:id/attachments) hoặc nêu lý do trong noImageReason.`,
+                );
+            }
             if (!hasImage && reason) {
                 const note = `[Không có hình ảnh đính kèm: ${reason}]`;
-                await tx.diagnosticResult.update({
+                await this.prisma.diagnosticResult.update({
                     where: { resultId },
                     data: { findings: result.findings ? `${result.findings}\n${note}` : note },
                 });
             }
-            await this.labTaskService.markCompleted(taskId, tx);
-            const snapshot = await this.progress.recomputeForTask(taskId, tx);
-            return snapshot?.encounterBecameAwaitingReview ?? false;
+        } else if (service.resultKind === 'waveform' && !hasNarrative) {
+            const recordings = await this.prisma.ecgRecording.count({ where: { taskId: result.taskId, status: 'completed' } });
+            if (recordings === 0) throw new BadRequestException('Kết quả ECG cần mô tả/kết luận hoặc bản ghi ECG đã hoàn tất trước khi Complete.');
+        }
+
+        await this.prisma.diagnosticResult.update({ where: { resultId }, data: { completedAt: new Date(), completedByUserId: userId } });
+        this.logger.log(`KTV ${userId} đã Complete kết quả ${resultId} — chờ ký số`);
+        return this.getById(resultId);
+    }
+
+    private registerSignFailure(userId: string) {
+        const now = Date.now();
+        const cur = this.signFailures.get(userId);
+        if (!cur || now - cur.first > SIGN_FAILURE_WINDOW_MS) this.signFailures.set(userId, { count: 1, first: now });
+        else cur.count++;
+    }
+
+    /**
+     * KÝ SỐ: KTV (đúng người đã Complete) nhập lại mật khẩu -> so khớp bcrypt hash (như ký đơn thuốc) -> chốt:
+     * signedAt + signatureHash, resultStatus 'final', task 'completed', tính lại Order/Encounter (Lab completion khi mọi kết quả đã ký).
+     */
+    async signResult(resultId: string, dto: SignLabResultDto, userId: string) {
+        await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
+        if (!dto?.password) throw new UnauthorizedException('Vui lòng nhập mật khẩu để xác nhận ký kết quả');
+
+        const fails = this.signFailures.get(userId);
+        if (fails && Date.now() - fails.first <= SIGN_FAILURE_WINDOW_MS && fails.count >= SIGN_MAX_FAILURES) {
+            throw new HttpException('Nhập sai mật khẩu ký quá nhiều lần. Thử lại sau ít phút.', HttpStatus.TOO_MANY_REQUESTS);
+        }
+        const account = await this.prisma.user.findUnique({ where: { userId }, select: { passwordHash: true } });
+        if (!account?.passwordHash || !(await bcrypt.compare(dto.password, account.passwordHash))) {
+            this.registerSignFailure(userId);
+            this.logger.warn(`Ký kết quả ${resultId} thất bại: sai mật khẩu (user ${userId})`);
+            throw new UnauthorizedException('Mật khẩu xác nhận không chính xác');
+        }
+        this.signFailures.delete(userId);
+
+        const result = await this.prisma.diagnosticResult.findUnique({
+            where: { resultId },
+            include: { values: { include: { parameter: true } }, attachments: true, task: true },
+        });
+        if (!result) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        this.assertEditable(result);
+        if (!result.completedAt) throw new BadRequestException('Kết quả chưa được Complete. Hãy bấm Complete trước khi ký.');
+        if (result.completedByUserId !== userId) throw new ForbiddenException('Chỉ kỹ thuật viên đã Complete kết quả này mới được ký.');
+
+        const signatureHash = this.computeContentHash(result);
+        const now = new Date();
+        const { becameAwaitingReview } = await this.prisma.$transaction(async (tx) => {
+            // CAS: chỉ ký nếu nội dung chưa bị sửa kể từ lúc đọc (updatedAt) và vẫn đang ở trạng thái Complete, chưa ký.
+            const upd = await tx.diagnosticResult.updateMany({
+                where: { resultId, signedAt: null, completedAt: { not: null }, updatedAt: result.updatedAt },
+                data: { signedAt: now, signedByUserId: userId, signatureHash, resultStatus: 'final', resultedAt: now },
+            });
+            if (upd.count !== 1) throw new ConflictException('Kết quả vừa bị thay đổi hoặc đã được ký. Tải lại và thử lại.');
+            await this.labTaskService.markCompleted(result.taskId, tx);
+            const snapshot = await this.progress.recomputeForTask(result.taskId, tx);
+            return { becameAwaitingReview: snapshot?.encounterBecameAwaitingReview ?? false };
         });
 
         this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, becameAwaitingReview));
-        this.logger.log(`Đã hoàn tất kết quả hình ảnh ${resultId} (nhiệm vụ ${taskId}${hasImage ? '' : ', KHÔNG có hình: ' + reason})`);
+        this.logger.log(`KTV ${userId} đã KÝ kết quả ${resultId} (hash ${signatureHash.slice(0, 12)}…)${becameAwaitingReview ? ' — encounter vào awaiting_review' : ''}`);
         return this.getById(resultId);
+    }
+
+    /** Kiểm tra toàn vẹn chữ ký: băm lại nội dung hiện tại và so với signatureHash lúc ký. */
+    async verifySignature(resultId: string, actingUserId: string) {
+        await this.actorRoleService.assertActorRole(actingUserId, [ACTOR_ROLE.LAB_STAFF, ACTOR_ROLE.DOCTOR, ACTOR_ROLE.ADMIN]);
+        const result = await this.prisma.diagnosticResult.findUnique({
+            where: { resultId },
+            include: { values: { include: { parameter: true } }, attachments: true },
+        });
+        if (!result) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
+        if (!result.signedAt || !result.signatureHash) return { signed: false, valid: null, signedAt: null, signedByUserId: null };
+        const current = this.computeContentHash(result);
+        return { signed: true, valid: current === result.signatureHash, signedAt: result.signedAt, signedByUserId: result.signedByUserId };
     }
 
     /** Danh sách tệp đính kèm kèm presigned URL ngắn hạn. Chỉ LAB_STAFF / DOCTOR. */
@@ -507,7 +645,12 @@ export class LabResultService {
             throw new NotFoundException(`Không tìm thấy tệp đính kèm ${attachmentId}`);
         }
 
-        await this.prisma.diagnosticResultAttachment.delete({ where: { attachmentId } });
+        const parent = await this.prisma.diagnosticResult.findUnique({ where: { resultId: row.resultId }, include: { task: { select: { status: true } } } });
+        if (parent) this.assertEditable(parent);
+        await this.prisma.$transaction([
+            this.prisma.diagnosticResultAttachment.delete({ where: { attachmentId } }),
+            this.prisma.diagnosticResult.update({ where: { resultId: row.resultId }, data: this.clearCompletionData() }),
+        ]);
         this.logger.log(`User ${actingUserId} đã xoá tệp đính kèm ${attachmentId} (kết quả ${row.resultId})`);
         return { deleted: true, attachmentId, resultId: row.resultId };
     }

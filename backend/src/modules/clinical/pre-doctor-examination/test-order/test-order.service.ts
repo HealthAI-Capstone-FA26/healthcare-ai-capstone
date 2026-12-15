@@ -87,6 +87,14 @@ export class TestOrderService {
             // Serialize theo lượt khám: double-click / 2 tab cùng chỉ định không được tạo trùng dịch vụ.
             await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`test-order:${encounterId}`}))`;
 
+            const examination = await tx.clinicalExamination.findUnique({
+                where: { encounterId },
+                select: { status: true },
+            });
+            if (examination?.status !== 'completed') {
+                throw new BadRequestException('Cần hoàn tất khám lâm sàng trước khi lập chỉ định cận lâm sàng.');
+            }
+
             const alreadyActive = await tx.diagnosticOrderItem.findMany({
                 where: {
                     serviceId: { in: serviceIds },
