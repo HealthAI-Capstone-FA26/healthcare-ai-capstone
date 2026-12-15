@@ -46,14 +46,18 @@ export function labelFindings(key: FindingTextKey, text: string): string {
         .map((segment) => segment.trim())
         .filter(Boolean)
         .map((segment) => {
-            if (/^\[[^\]]+\]/.test(segment)) return segment;
+            const existingLabel = segment.match(/^\[([^\]]+)\]\s*:?\s*(.*)$/);
+            if (existingLabel) {
+                const body = existingLabel[2].trim();
+                return body ? `[${existingLabel[1]}]: ${body}` : `[${existingLabel[1]}]:`;
+            }
             const label = CATEGORIES[key].find(([, pattern]) => pattern.test(segment))?.[0] ?? OTHER;
             // Bỏ tiền tố "Loại: " đã có sẵn trong câu (5 ổ van, "Khác: ...") để không lặp tên loại.
             const prefix = `${label}:`;
             const body = segment.toLowerCase().startsWith(prefix.toLowerCase())
                 ? segment.slice(prefix.length).trim()
                 : segment;
-            return `[${label}] ${body}`;
+            return `[${label}]: ${body}`;
         })
         .join('; ');
 }
