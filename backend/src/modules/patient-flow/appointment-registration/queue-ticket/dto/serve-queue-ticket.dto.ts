@@ -5,20 +5,15 @@ import { CreatePatientDto } from '../../patient/dto/create-patient.dto';
 import { AppointmentPriority } from '../../appointment/dto/create-appointment.dto';
 
 export class ServeQueueTicketDto {
-  // Bắt buộc CHỈ KHI appointment chưa có doctorId (at_hospital — lễ tân chọn/gán lúc tiếp nhận).
-  // Với online đã chọn bác sĩ từ lúc đặt lịch, để trống — service tự dùng đúng bác sĩ đã đặt
-  // (xem QueueTicketService.done), tránh lễ tân gõ nhầm đổi sang bác sĩ khác ý bệnh nhân.
-  @ApiPropertyOptional()
+  // Bắt buộc với ticket walk-in (at_hospital): lễ tân chọn bác sĩ trong danh sách
+  // GET /queue-tickets/:id/available-doctors của khung giờ trên vé. Ticket đã gắn appointment (vé cũ) thì
+  // service dùng bác sĩ trên appointment (xem QueueTicketService.done).
+  @ApiPropertyOptional({ description: 'Bác sĩ trong danh sách available-doctors của vé (bắt buộc với vé walk-in)' })
   @IsOptional()
   @IsUUID()
   doctorId?: string;
 
-  @ApiPropertyOptional({ description: 'ID của lịch hẹn đã tạo (đặt online) cần gán vào số thứ tự này' })
-  @IsOptional()
-  @IsUUID()
-  appointmentId?: string;
-
-  // ===== [MỚI] Chỉ dùng cho ticket at-hospital (bốc số trước, chưa có appointment) =====
+  // ===== Chỉ dùng cho ticket at-hospital (bốc số trước, chưa có appointment) =====
   // Bắt buộc 1 trong 2: patientId (BN đã có hồ sơ) hoặc patient (BN mới, service tạo hồ sơ ngầm).
   @ApiPropertyOptional({ description: 'BN đã có hồ sơ — dùng thay cho `patient`' })
   @IsOptional()

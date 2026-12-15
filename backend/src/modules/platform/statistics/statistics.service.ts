@@ -294,6 +294,7 @@ export class StatisticsService {
         distinct: ['counterNumber'],
       }),
     ]);
+    // FIFO theo giờ cấp số (không còn ưu tiên online)
     const ordered = [...waiting].sort(compareQueueTickets);
     const ahead = Math.max(0, ordered.findIndex((t) => t.ticketId === ticketId));
     const eta = await this.estimateWait('reception_queue', { ahead, servers: Math.max(1, counterRows.length) });

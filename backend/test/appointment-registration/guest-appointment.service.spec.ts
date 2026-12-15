@@ -1,5 +1,6 @@
 import { BadRequestException, ConflictException, UnauthorizedException } from '@nestjs/common';
 import { GuestAppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/guest-appointment.service';
+import { installFakeSlotSeat } from '../common/fake-slot-seat';
 
 // OTP util được mock để test xác định (không phụ thuộc bcrypt/random)
 jest.mock('../../src/modules/identity-access/auth/common/otp.util', () => ({
@@ -44,7 +45,7 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
 
   beforeEach(() => {
     prisma = {
-      appointmentSlot: { findUnique: jest.fn().mockResolvedValue(makeSlot()), updateMany: jest.fn(), update: jest.fn() },
+      appointmentSlot: { findUnique: jest.fn().mockResolvedValue(makeSlot()) },
       appointment: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn() },
       patient: { findMany: jest.fn().mockResolvedValue([]), update: jest.fn() },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
@@ -154,9 +155,11 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
       ...over,
     });
 
+    let slots: Record<string, any>;
+
     beforeEach(() => {
       otpStore.find.mockResolvedValue(pending());
-      prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 1 });
+      slots = installFakeSlotSeat(prisma, { 'slot-01': { capacity: 1, bookedCount: 0, status: 'free' } });
       prisma.appointment.create.mockImplementation(async ({ data }: any) => ({ appointmentId: 'apt-01', ...data }));
     });
 
@@ -175,8 +178,9 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
         bookedByUserId: null,
         doctorId: 'doc-01',
         slotId: 'slot-01',
+        seatCounted: true,
       });
-      expect(prisma.appointmentSlot.update).toHaveBeenCalledWith({ where: { slotId: 'slot-01' }, data: { status: 'full' } });
+      expect(slots['slot-01']).toMatchObject({ bookedCount: 1, status: 'full' });
       expect(otpStore.delete).toHaveBeenCalledWith('0901234567');
     });
 
@@ -216,7 +220,7 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.appointment.create).not.toHaveBeenCalled();
       expect(patientService.createDraftPatientRecord).not.toHaveBeenCalled();
-      expect(prisma.appointmentSlot.updateMany).not.toHaveBeenCalled();
+      expect(slots['slot-01']).toMatchObject({ bookedCount: 0, status: 'free' });
       expect(otpStore.delete).not.toHaveBeenCalled();
     });
 
@@ -255,8 +259,9 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
       expect(prisma.appointment.create).not.toHaveBeenCalled();
     });
 
-    it('UTCID11 [A]: lost the race inside the transaction (updateMany count 0) -> ConflictException, OTP kept', async () => {
-      prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 0 });
+    it('UTCID11 [A]: lost the race inside the transaction (reserveSlotSeat returns null) -> ConflictException, OTP kept', async () => {
+      slots['slot-01'].bookedCount = 1;
+      slots['slot-01'].status = 'full';
 
       await expect(service.verifyOtp(verifyDto)).rejects.toThrow(ConflictException);
       expect(otpStore.delete).not.toHaveBeenCalled();
@@ -270,7 +275,6 @@ describe('GuestAppointmentService (F-03: guest booking needs a correct OTP)', ()
         appointmentId: 'apt-guest-1',
         ...data,
       }));
-      prisma.appointmentSlot.updateMany.mockResolvedValue({ count: 1 });
 
       const res = await service.verifyOtp(verifyDto);
 

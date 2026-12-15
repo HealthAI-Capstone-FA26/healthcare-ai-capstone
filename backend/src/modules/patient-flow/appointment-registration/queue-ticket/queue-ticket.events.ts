@@ -3,6 +3,8 @@ export const QUEUE_TICKET_EVENT = {
   ISSUED: 'queue-ticket.issued',
   CALLED: 'queue-ticket.called',
   DONE: 'queue-ticket.done',
+  CANCELLED: 'queue-ticket.cancelled',
+  SKIPPED: 'queue-ticket.skipped',
 } as const;
 export type QueueTicketEventName = (typeof QUEUE_TICKET_EVENT)[keyof typeof QUEUE_TICKET_EVENT];
 
