@@ -33,7 +33,8 @@ const NOW_CALLING_LIMIT = 8;
  *
  * Client (màn hình TV) kết nối rồi emit 'subscribe' { date?: 'YYYY-MM-DD' } (mặc định hôm nay theo giờ bệnh viện):
  *   - ack trả snapshot { date, waitingCount, nowCalling[] } để vẽ màn hình ngay lần đầu / sau khi mất kết nối;
- *   - sau đó nhận 'queue-ticket-issued' | 'queue-ticket-called' | 'queue-ticket-done' (payload: QueueTicketEventPayload).
+ *   - sau đó nhận 'queue-ticket-issued' | 'queue-ticket-called' | 'queue-ticket-done' | 'queue-ticket-cancelled' |
+ *     'queue-ticket-skipped' (payload: QueueTicketEventPayload).
  * KHÔNG yêu cầu JWT vì màn hình công cộng không có tài khoản; vì vậy payload tuyệt đối không chứa dữ liệu bệnh nhân —
  * chỉ số thứ tự, quầy và số người đang chờ.
  */
@@ -81,6 +82,16 @@ export class QueueTicketGateway implements OnGatewayConnection, OnGatewayDisconn
   @OnEvent(QUEUE_TICKET_EVENT.DONE)
   onDone(payload: QueueTicketEventPayload) {
     this.server?.to(this.roomName(payload.ticketDate)).emit('queue-ticket-done', payload);
+  }
+
+  @OnEvent(QUEUE_TICKET_EVENT.CANCELLED)
+  onCancelled(payload: QueueTicketEventPayload) {
+    this.server?.to(this.roomName(payload.ticketDate)).emit('queue-ticket-cancelled', payload);
+  }
+
+  @OnEvent(QUEUE_TICKET_EVENT.SKIPPED)
+  onSkipped(payload: QueueTicketEventPayload) {
+    this.server?.to(this.roomName(payload.ticketDate)).emit('queue-ticket-skipped', payload);
   }
 
   /** Số đang được gọi (mới nhất trước) + số người đang chờ — cho màn hình vẽ lần đầu. */

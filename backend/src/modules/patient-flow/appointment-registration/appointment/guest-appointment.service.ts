@@ -12,6 +12,7 @@ import { AppointmentStatus } from '../../../../common/utils/appointment-status.u
 import { PatientStatus } from '../../../../common/constants/patient-status.constants';
 import { PatientService } from '../patient/patient.service';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
+import { reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
 import { GuestAppointmentOtpStore } from './guest-appointment-otp.store';
 import { AppointmentPriority } from './dto/create-appointment.dto';
 import { GuestRequestOtpDto, GuestVerifyMethod } from './dto/guest-request-otp.dto';
@@ -151,23 +152,15 @@ export class GuestAppointmentService {
           reasonForVisit: appointmentDto.reasonForVisit,
           // Guest không được tự chọn mức ưu tiên (tránh tự đặt emergency vượt hàng đợi).
           priority: AppointmentPriority.NORMAL,
+          // Luồng OTP hiện tại giữ chỗ ngay (phase 3 sẽ đổi sang giữ chỗ khi tiền về).
+          seatCounted: true,
         },
       });
 
-      const slotUpdateResult = await tx.appointmentSlot.updateMany({
-        where: { slotId: appointmentDto.slotId, bookedCount: { lt: slot.capacity } },
-        data: { bookedCount: { increment: 1 } },
-      });
-      if (slotUpdateResult.count === 0) {
+      // Giữ chỗ nguyên tử; null = slot đã đầy/bị khoá.
+      const reserved = await reserveSlotSeat(tx, appointmentDto.slotId);
+      if (!reserved) {
         throw new ConflictException('Slot đã đầy, vui lòng chọn slot khác');
-      }
-
-      const newBookedCount = slot.bookedCount + 1;
-      if (newBookedCount >= slot.capacity) {
-        await tx.appointmentSlot.update({
-          where: { slotId: appointmentDto.slotId },
-          data: { status: 'full' },
-        });
       }
 
       return appointment;

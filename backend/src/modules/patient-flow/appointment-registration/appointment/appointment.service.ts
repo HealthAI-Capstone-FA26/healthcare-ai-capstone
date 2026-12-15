@@ -26,6 +26,7 @@ import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strate
 import { Action, Resource, Scope } from '../../../../common/constants/permissions.dictionary';
 import { hasPermissionScope } from '../../../../common/utils/permission.util';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
+import { releaseSlotSeat, reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
 import { AppointmentPriority, CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
@@ -122,23 +123,15 @@ export class AppointmentService {
           appointmentTime: slot.slotStartTime,
           reasonForVisit: dto.reasonForVisit,
           priority: resolvedPriority,
+          // Giữ chỗ ngay trong transaction này (ở bước dưới) nên đánh dấu đã tính chỗ.
+          seatCounted: true,
         },
       });
 
-      const slotUpdateResult = await tx.appointmentSlot.updateMany({
-        where: { slotId: dto.slotId, bookedCount: { lt: slot.capacity } },
-        data: { bookedCount: { increment: 1 } },
-      });
-      if (slotUpdateResult.count === 0) {
+      // Giữ chỗ nguyên tử (tăng bookedCount + chuyển 'full' trong 1 câu UPDATE); null = slot đã đầy/bị khoá.
+      const reserved = await reserveSlotSeat(tx, dto.slotId);
+      if (!reserved) {
         throw new ConflictException('Slot đã đầy, vui lòng chọn slot khác');
-      }
-
-      const newBookedCount = slot.bookedCount + 1;
-      if (newBookedCount >= slot.capacity) {
-        await tx.appointmentSlot.update({
-          where: { slotId: dto.slotId },
-          data: { status: 'full' },
-        });
       }
 
       return appointment;
@@ -641,21 +634,15 @@ export class AppointmentService {
           status: AppointmentStatus.CANCELLED,
           cancelledAt: new Date(),
           cancelReason: dto.cancelReason,
+          // Chỗ (nếu có) được trả ngay bên dưới nên bỏ cờ đã tính chỗ.
+          seatCounted: false,
         },
       });
 
-      // Nếu lịch hẹn có gắn slot (booking online) thì phải trả lại chỗ: giảm bookedCount
-      // và mở lại status='free' để slot có thể được đặt lại.
-      if (appointment.slotId) {
-        await tx.appointmentSlot.update({
-          where: { slotId: appointment.slotId },
-          data: { bookedCount: { decrement: 1 } },
-        });
-        // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
-        await tx.appointmentSlot.updateMany({
-          where: { slotId: appointment.slotId, status: 'full' },
-          data: { status: 'free' },
-        });
+      // Chỉ trả chỗ khi lịch hẹn THỰC SỰ đã được tính vào slot (seatCounted = true): giảm bookedCount
+      // và mở lại 'full' -> 'free'; slot 'blocked'/'cancelled' giữ nguyên (xem releaseSlotSeat).
+      if (appointment.slotId && appointment.seatCounted) {
+        await releaseSlotSeat(tx, appointment.slotId);
       }
 
       return cancelledAppointment;
@@ -736,30 +723,16 @@ export class AppointmentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // Trả lại chỗ ở slot cũ (nếu có), giống logic của cancel()
-      if (appointment.slotId) {
-        await tx.appointmentSlot.update({
-          where: { slotId: appointment.slotId },
-          data: { bookedCount: { decrement: 1 } },
-        });
-        // Chỉ mở lại slot đang 'full'; slot 'blocked' giữ nguyên
-        await tx.appointmentSlot.updateMany({
-          where: { slotId: appointment.slotId, status: 'full' },
-          data: { status: 'free' },
-        });
+      // Trả lại chỗ ở slot cũ, giống logic của cancel(): chỉ khi lịch đã được tính chỗ (seatCounted).
+      if (appointment.slotId && appointment.seatCounted) {
+        await releaseSlotSeat(tx, appointment.slotId);
       }
 
-      // Giữ chỗ slot mới (chống đặt trùng khi đầy)
+      // Giữ chỗ slot mới (nguyên tử, chống đặt trùng khi đầy)
       if (newSlot) {
-        const updated = await tx.appointmentSlot.updateMany({
-          where: { slotId: newSlot.slotId, bookedCount: { lt: newSlot.capacity } },
-          data: { bookedCount: { increment: 1 } },
-        });
-        if (updated.count === 0) {
+        const reserved = await reserveSlotSeat(tx, newSlot.slotId);
+        if (!reserved) {
           throw new ConflictException('Slot đã đầy, vui lòng chọn slot khác');
-        }
-        if (newSlot.bookedCount + 1 >= newSlot.capacity) {
-          await tx.appointmentSlot.update({ where: { slotId: newSlot.slotId }, data: { status: 'full' } });
         }
       }
 
@@ -769,6 +742,7 @@ export class AppointmentService {
           appointmentDate: newDate,
           appointmentTime: newTime,
           slotId: newSlot ? newSlot.slotId : null, // đổi tay theo ngày thì không gắn slot
+          seatCounted: Boolean(newSlot), // chỉ có chỗ khi gắn slot mới (vừa giữ chỗ ở trên)
         },
         include: { patient: true, doctor: true, slot: true },
       });
