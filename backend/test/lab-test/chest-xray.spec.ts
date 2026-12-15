@@ -12,7 +12,7 @@ const goodFeatures: ChestXrayFeatures = {
 };
 const ctx = (over: Partial<XrayContext> = {}): XrayContext => ({
     patient: { fullName: 'Nguyễn Văn An', dateOfBirth: new Date('1968-03-15T00:00:00Z'), gender: 'male' },
-    orderedAt: new Date('2026-12-12T01:00:00Z'), now: new Date('2026-12-12T03:00:00Z'), imageUsedByOtherTask: false, ...over,
+    imageUsedByOtherTask: false, ...over,
 });
 const word = (text: string, conf = 90) => ({ text, confidence: conf, bbox: { x0: 0, y0: 0, x1: 10, y1: 10 } });
 const doc = (lines: string[], conf = 90): OcrDocument => ({
@@ -61,10 +61,11 @@ describe('validateChestXray (thuần hàm)', () => {
         expect(validateChestXray(weak, doc(['PA', 'CHEST']), ctx()).accepted).toBe(true);
     });
 
-    it('đối chiếu bệnh nhân / ngày chụp / ảnh trùng', () => {
+    it('đối chiếu bệnh nhân / ảnh trùng, không giới hạn ngày chụp', () => {
         expect(validateChestXray(goodFeatures, doc(['Họ tên: TRẦN THỊ BÌNH']), ctx()).rejectCode).toBe('PATIENT_MISMATCH');
         expect(validateChestXray(goodFeatures, doc(['Họ tên: NGUYỄN VĂN AN', 'Năm sinh: 1968', 'PA']), ctx()).accepted).toBe(true);
-        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/12/2026', 'PA']), ctx()).rejectCode).toBe('STALE_STUDY');
+        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/12/2026', 'PA']), ctx()).accepted).toBe(true);
+        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/01/2030', 'PA']), ctx()).accepted).toBe(true);
         expect(validateChestXray(goodFeatures, doc([]), ctx({ imageUsedByOtherTask: true })).rejectCode).toBe('DUPLICATE_IMAGE');
     });
 

@@ -14,7 +14,6 @@ import { LabRoomService } from '../lab-room-catalog/lab-room.service';
 import { PAYMENT_VERIFICATION_PORT, PaymentVerificationPort } from './payment-verification.port';
 import { ListLabTasksQueryDto } from './dtos/list-lab-tasks-query.dto';
 import { AssignLabTaskDto } from './dtos/assign-lab-task.dto';
-import { ReceiveLabTaskDto } from './dtos/receive-lab-task.dto';
 import { ReportLabTaskExceptionDto } from './dtos/report-lab-task-exception.dto';
 import { LAB_TASK_EXCEPTION_REPORTED_EVENT, LabTaskExceptionReportedEvent } from './events/lab-task-exception-reported.event';
 import { ResolveLabTaskExceptionDto } from './dtos/resolve-lab-task-exception.dto';
@@ -192,17 +191,14 @@ export class LabTaskService {
     }
 
     /**
-     * KTV tiếp nhận để thực hiện: 'ready' -> 'in_progress'. Điểm chặn chính của ràng buộc thanh toán.
-     * Chiếm task bằng updateMany có điều kiện (compare-and-swap) — 2 KTV cùng nhận, chỉ 1 thắng, người kia 409.
+     * KTV bắt đầu thực hiện: 'ready' -> 'in_progress'. Điểm chặn chính của ràng buộc thanh toán.
+     * Chiếm task bằng updateMany có điều kiện (compare-and-swap) — 2 KTV cùng bắt đầu, chỉ 1 thắng, người kia 409.
      * Cùng transaction: cập nhật DiagnosticOrder.status và Encounter -> diagnostics_in_progress.
      */
-    async receive(taskId: string, receivingUserId: string, dto: ReceiveLabTaskDto = {}) {
+    async receive(taskId: string, receivingUserId: string) {
         await this.actorRoleService.assertActorRole(receivingUserId, [ACTOR_ROLE.LAB_STAFF]);
 
-        const task = await this.prisma.diagnosticTask.findUnique({
-            where: { taskId },
-            include: { orderItem: { include: { service: { select: { modality: true } } } } },
-        });
+        const task = await this.prisma.diagnosticTask.findUnique({ where: { taskId } });
         if (!task) {
             throw new NotFoundException(`Không tìm thấy nhiệm vụ cận lâm sàng ${taskId}`);
         }
@@ -211,7 +207,7 @@ export class LabTaskService {
             const paid = await this.paymentVerification.isOrderItemPaid(task.orderItemId);
             if (!paid) {
                 throw new ForbiddenException(
-                    'Không thể tiếp nhận: bệnh nhân chưa hoàn tất thanh toán cho chỉ định này.',
+                    'Không thể bắt đầu: bệnh nhân chưa hoàn tất thanh toán cho chỉ định này.',
                 );
             }
         }
@@ -222,21 +218,16 @@ export class LabTaskService {
         }
         if (task.status !== 'ready') {
             throw new BadRequestException(
-                `Nhiệm vụ đang ở trạng thái '${task.status}', chỉ có thể tiếp nhận khi ở trạng thái 'ready'.`,
+                `Nhiệm vụ đang ở trạng thái '${task.status}', chỉ có thể bắt đầu khi ở trạng thái 'ready'.`,
             );
         }
         if (task.assignedStaffUserId && receivingUserId !== task.assignedStaffUserId) {
-            throw new ForbiddenException('Nhiệm vụ này đã được phân công cho kỹ thuật viên khác, bạn không thể tự tiếp nhận.');
+            throw new ForbiddenException('Nhiệm vụ này đã được phân công cho kỹ thuật viên khác, bạn không thể tự bắt đầu.');
         }
 
         const isAssigned = await this.labRoomService.isStaffAssignedToRoom(receivingUserId, task.diagnosticRoomId);
         if (!isAssigned) {
             throw new BadRequestException('Kỹ thuật viên này chưa được phân quyền vào phòng của nhiệm vụ.');
-        }
-
-        const isBlood = task.orderItem.service.modality === 'blood_test';
-        if (!isBlood && (dto.specimenCode || dto.specimenCollectedAt)) {
-            throw new BadRequestException('Thông tin mẫu (specimenCode/specimenCollectedAt) chỉ áp dụng cho xét nghiệm máu.');
         }
 
         const now = new Date();
@@ -249,12 +240,6 @@ export class LabTaskService {
                     assignedStaffUserId: task.assignedStaffUserId ?? receivingUserId,
                     receivedAt: now,
                     startedAt: now,
-                    ...(isBlood
-                        ? {
-                              specimenCode: dto.specimenCode ?? null,
-                              specimenCollectedAt: dto.specimenCollectedAt ? new Date(dto.specimenCollectedAt) : now,
-                          }
-                        : {}),
                 },
             });
             if (result.count > 0) {
@@ -270,15 +255,15 @@ export class LabTaskService {
             }
             if (latest.status !== 'ready') {
                 throw new BadRequestException(
-                    `Nhiệm vụ đang ở trạng thái '${latest.status}', chỉ có thể tiếp nhận khi ở trạng thái 'ready'.`,
+                    `Nhiệm vụ đang ở trạng thái '${latest.status}', chỉ có thể bắt đầu khi ở trạng thái 'ready'.`,
                 );
             }
             throw new ConflictException(
-                `Nhiệm vụ vừa được kỹ thuật viên khác (${latest.assignedStaffUserId}) tiếp nhận trước đó, vui lòng tải lại danh sách.`,
+                `Nhiệm vụ vừa được kỹ thuật viên khác (${latest.assignedStaffUserId}) bắt đầu trước đó, vui lòng tải lại danh sách.`,
             );
         }
 
-        this.logger.log(`Đã tiếp nhận nhiệm vụ cận lâm sàng ${taskId}`);
+        this.logger.log(`Đã bắt đầu thực hiện nhiệm vụ cận lâm sàng ${taskId}`);
         return this.prisma.diagnosticTask.findUniqueOrThrow({ where: { taskId } });
     }
 

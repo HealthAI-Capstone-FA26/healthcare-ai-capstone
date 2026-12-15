@@ -104,8 +104,6 @@ export class LabOcrService {
         });
         const validation = validateBloodLabSheet(parsed, {
             patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
-            orderedAt: task.orderItem.order.orderedAt,
-            now,
             normalBands,
             ocrAvgConfidence: doc.avgConfidence,
             imageUsedByOtherTask: !!duplicate,

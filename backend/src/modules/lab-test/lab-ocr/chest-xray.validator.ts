@@ -1,6 +1,6 @@
 import { ChestXrayFeatures } from './chest-xray-image.analyzer';
 import { parsePatientHeader } from './blood-lab-sheet.parser';
-import { checkPatient, PatientRecord, vnDateString } from './blood-lab-sheet.validator';
+import { checkPatient, PatientRecord } from './blood-lab-sheet.validator';
 import { OcrDocument, ScanIssue } from './lab-ocr.types';
 import { normalizeText } from './text-normalize.util';
 
@@ -26,14 +26,10 @@ export type XrayRejectCode =
     | 'LATERAL_VIEW'
     | 'NOT_CHEST_STRUCTURE'
     | 'PATIENT_MISMATCH'
-    | 'STALE_STUDY'
-    | 'FUTURE_STUDY'
     | 'DUPLICATE_IMAGE';
 
 export interface XrayContext {
     patient: PatientRecord;
-    orderedAt: Date;
-    now: Date;
     imageUsedByOtherTask: boolean;
 }
 
@@ -137,20 +133,11 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
     if (view === 'unknown') issues.push({ severity: 'info', code: 'VIEW_UNKNOWN', message: 'Không đọc được marker PA/AP trên phim.' });
     if (wrongPart) issues.push({ severity: 'warning', code: 'OTHER_BODY_PART_WORD', message: `Có chữ "${wrongPart}" trên phim cạnh từ khoá ngực — kiểm tra lại.` });
 
-    // ── Lớp 3: định danh / thời điểm / trùng ──
+    // ── Lớp 3: định danh / trùng ──
     if (pc.mismatch) {
         return { ...reject('PATIENT_MISMATCH', 'Thông tin bệnh nhân cháy trên phim KHÔNG khớp hồ sơ của chỉ định này. Không lưu ảnh để tránh nhầm bệnh nhân.', score), evidence: { ...base.evidence, structure } };
     }
     if (ctx.imageUsedByOtherTask) return { ...reject('DUPLICATE_IMAGE', 'Ảnh này đã được dùng cho một chỉ định X-quang khác.', score), evidence: { ...base.evidence, structure } };
-    if (header.sheetDate) {
-        const today = vnDateString(ctx.now);
-        const ordered = vnDateString(ctx.orderedAt);
-        if (header.sheetDate < ordered) return { ...reject('STALE_STUDY', `Ngày chụp trên phim (${header.sheetDate}) trước thời điểm chỉ định (${ordered}) — có thể là phim cũ.`, score), evidence: { ...base.evidence, structure } };
-        const t = new Date(`${today}T00:00:00Z`); t.setUTCDate(t.getUTCDate() + 1);
-        if (header.sheetDate > t.toISOString().slice(0, 10)) return { ...reject('FUTURE_STUDY', `Ngày chụp trên phim (${header.sheetDate}) ở tương lai.`, score), evidence: { ...base.evidence, structure } };
-    } else {
-        issues.push({ severity: 'info', code: 'STUDY_DATE_MISSING', message: 'Không đọc được ngày chụp cháy trên phim — không kiểm tra được phim cũ.' });
-    }
 
     return {
         accepted: true, rejectCode: null, rejectMessage: null, score, view,
