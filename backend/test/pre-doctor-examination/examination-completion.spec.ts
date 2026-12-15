@@ -12,8 +12,10 @@ const prismaWith = (tx: any) => ({ $transaction: jest.fn((cb: (t: any) => unknow
 describe('labelFindings', () => {
     it('gắn nhãn theo loại, ý lạ vào [Khác], gọi lại không đổi', () => {
         const out = labelFindings('auscultationFindings', 'Ổ van ĐM chủ: âm thổi tâm thu 3/6; Nhịp tim đều, 80 lần/phút; ghi thêm');
-        expect(out).toBe('[Ổ van ĐM chủ] âm thổi tâm thu 3/6; [Nhịp tim] Nhịp tim đều, 80 lần/phút; [Khác] ghi thêm');
+        expect(out).toBe('[Ổ van ĐM chủ]: âm thổi tâm thu 3/6; [Nhịp tim]: Nhịp tim đều, 80 lần/phút; [Khác]: ghi thêm');
         expect(labelFindings('auscultationFindings', out)).toBe(out);
+        expect(labelFindings('auscultationFindings', '[Ổ van ĐM chủ] âm thổi tâm thu 3/6'))
+            .toBe('[Ổ van ĐM chủ]: âm thổi tâm thu 3/6');
     });
 });
 
