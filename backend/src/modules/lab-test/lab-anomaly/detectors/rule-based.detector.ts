@@ -62,6 +62,48 @@ export class RuleBasedLabDetector implements LabResultDetector {
         return `${parameterName} đo được ${value}${unitStr}, mức độ nguy cơ: ${riskLevel}${rangeStr}.`;
     }
 
+    /**
+     * Đánh giá NHANH 1 giá trị số chưa lưu (preview realtime cho kết quả OCR) bằng ĐÚNG logic/ngưỡng của detect():
+     * cùng ResultThresholdResolver, cùng evaluateNumeric, cùng buildReason. `noMatchingBand` = có ngưỡng nhưng giá trị rơi vào
+     * KHE HỞ giữa 2 dải (detector sẽ không cảnh báo) — để giao diện nhắc bác sĩ tự đánh giá.
+     */
+    async previewNumeric(params: {
+        parameterId: string;
+        parameterName: string;
+        unit: string | null;
+        value: number;
+        age: number | null;
+        gender: string | null;
+        at: Date;
+    }): Promise<{
+        isAbnormal: boolean;
+        riskLevel: LabRiskLevel | null;
+        expectedMin: number | null;
+        expectedMax: number | null;
+        reason: string;
+        hasThresholds: boolean;
+        noMatchingBand: boolean;
+    }> {
+        const rows = await this.thresholdResolver.findApplicableRows(params.parameterId, params.age, params.gender, params.at);
+        if (rows.length === 0) {
+            return {
+                isAbnormal: false, riskLevel: null, expectedMin: null, expectedMax: null, hasThresholds: false, noMatchingBand: false,
+                reason: 'Chưa cấu hình ngưỡng tham chiếu áp dụng cho chỉ số này ở nhóm tuổi/giới tính của bệnh nhân.',
+            };
+        }
+        const { isAbnormal, riskLevel, matchedRow } = this.evaluateNumeric(params.value, rows);
+        const normalRow = rows.find((r) => r.riskLevel === 'normal') ?? null;
+        return {
+            isAbnormal,
+            riskLevel,
+            expectedMin: normalRow?.rangeMin != null ? Number(normalRow.rangeMin) : null,
+            expectedMax: normalRow?.rangeMax != null ? Number(normalRow.rangeMax) : null,
+            hasThresholds: true,
+            noMatchingBand: matchedRow === null,
+            reason: this.buildReason({ parameterName: params.parameterName, unit: params.unit, value: params.value, isAbnormal, riskLevel, row: matchedRow }),
+        };
+    }
+
     async detect(labResult: LabResultWithValues): Promise<LabDetectionResult[]> {
         const { dateOfBirth, gender } = labResult.patientContext;
         const at = labResult.resultedAt ?? new Date();

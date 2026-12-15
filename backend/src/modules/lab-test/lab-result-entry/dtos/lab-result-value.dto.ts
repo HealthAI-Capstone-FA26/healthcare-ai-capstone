@@ -1,4 +1,4 @@
-import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID, MaxLength, ValidateIf } from 'class-validator';
+import { IsBoolean, IsNumber, IsOptional, IsString, IsUUID, Max, MaxLength, Min, ValidateIf } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 
@@ -15,7 +15,9 @@ export class LabResultValueDto {
     @ApiPropertyOptional({ description: 'Giá trị số (dataType = numeric)', example: 5.2 })
     @ValidateIf((o) => o.valueNumeric !== undefined)
     @Type(() => Number)
-    @IsNumber()
+    @IsNumber({ allowNaN: false, allowInfinity: false })
+    @Min(0, { message: 'Giá trị số không được âm' })
+    @Max(9_999_999, { message: 'Giá trị số vượt giới hạn lưu trữ' })
     valueNumeric?: number;
 
     @ApiPropertyOptional({ description: 'Giá trị đúng/sai (dataType = boolean)' })

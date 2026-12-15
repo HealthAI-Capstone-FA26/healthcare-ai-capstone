@@ -65,6 +65,9 @@ model User {
   diagnosticTasksAssigned       DiagnosticTask[]                @relation("DiagnosticTaskAssignedStaff")
   diagnosticResultsEntered      DiagnosticResult[]              @relation("DiagnosticResultEnteredByUser")
   diagnosticResultsReviewed     DiagnosticResult[]              @relation("DiagnosticResultReviewedByUser")
+  diagnosticResultsCompleted    DiagnosticResult[]              @relation("DiagnosticResultCompletedByUser")
+  diagnosticResultsSigned       DiagnosticResult[]              @relation("DiagnosticResultSignedByUser")
+  labOcrScans                   LabOcrScan[]                    @relation("LabOcrScanUploadedByUser")
   diagnosticAttachmentsUploaded DiagnosticResultAttachment[]    @relation("DiagnosticAttachmentUploadedByUser")
   resultValueAlertsConfirmed    ResultValueAlert[]              @relation("ResultAlertConfirmedByUser")
   ecgEventsAcknowledged         EcgAnomalyEvent[]               @relation("EcgEventAcknowledgedByUser")
@@ -224,7 +227,6 @@ model Doctor {
   diagnoses              Diagnosis[]
   treatmentConsultations TreatmentConsultation[]
   prescriptions          Prescription[]
-  certificates           DoctorCertificate[]
 
   @@map("doctors")
 }
@@ -674,6 +676,10 @@ model ClinicalExamination {
   examinedAt           DateTime @map("examined_at")
   createdAt            DateTime @default(now()) @map("created_at")
 
+  // draft -> completed. Completed thì khoá phiếu khám và chẩn đoán ban đầu (không sửa được nữa).
+  status      String    @default("draft") @db.VarChar(20)
+  completedAt DateTime? @map("completed_at")
+
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
 
@@ -937,6 +943,7 @@ model DiagnosticTask {
 
   result        DiagnosticResult?
   ecgRecordings EcgRecording[]
+  ocrScans      LabOcrScan[]
 
   @@index([diagnosticRoomId, status, priority, readyAt]) // hàng đợi của phòng
   @@index([assignedStaffUserId, status])
@@ -954,17 +961,27 @@ model DiagnosticResult {
   performedAt       DateTime? @map("performed_at")
   resultedAt        DateTime? @map("resulted_at")
   reviewedAt        DateTime? @map("reviewed_at")
+  // Vòng đời chốt kết quả: nhập (draft) -> KTV bấm Complete (completedAt) -> KTV ký bằng mật khẩu (signedAt). Chỉ khi ĐÃ KÝ
+  // task mới 'completed'. Chưa ký thì vẫn nhập lại được (sửa nội dung sẽ xoá completedAt, phải Complete lại).
+  completedAt       DateTime? @map("completed_at")
+  completedByUserId String?   @map("completed_by_user_id") @db.Char(36)
+  signedAt          DateTime? @map("signed_at")
+  signedByUserId    String?   @map("signed_by_user_id") @db.Char(36)
+  signatureHash     String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung kết quả tại thời điểm ký — chống sửa sau ký
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
-  enteredByUser  User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
-  reviewedByUser User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  task            DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  enteredByUser   User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
+  reviewedByUser  User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  completedByUser User?          @relation("DiagnosticResultCompletedByUser", fields: [completedByUserId], references: [userId])
+  signedByUser    User?          @relation("DiagnosticResultSignedByUser", fields: [signedByUserId], references: [userId])
 
   values      ResultValue[]
   attachments DiagnosticResultAttachment[]
 
   @@index([resultStatus, resultedAt])
+  @@index([signedAt])
   @@map("diagnostic_results")
 }
 
@@ -1239,6 +1256,8 @@ model Diagnosis {
   doctorId          String   @map("doctor_id") @db.Char(36)
   isPrimary         Boolean  @default(false) @map("is_primary")
   notes             String?  @db.VarChar(255)
+  confirmedAt         DateTime? @map("confirmed_at") // set khi bác sĩ hoàn tất khám lâm sàng
+  confirmedByDoctorId String?   @map("confirmed_by_doctor_id") @db.Char(36)
   diagnosedAt       DateTime @map("diagnosed_at")
   createdAt         DateTime @default(now()) @map("created_at")
 
@@ -1308,10 +1327,8 @@ model Prescription {
   diagnosisId        String    @map("diagnosis_id") @db.Char(36) // diagnosis final => ICD-10
   doctorId           String    @map("doctor_id") @db.Char(36)
   status             String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
-  certificateSerial  String?   @map("certificate_serial") @db.VarChar(100) // serial X.509 (hex) của chứng thư số bác sĩ dùng để ký
-  signatureCertificateId String? @map("signature_certificate_id") @db.Char(36) // FK DoctorCertificate — truy vết chứng thư/CA đã ký
-  signedDocumentHash String?   @map("signed_document_hash") @db.VarChar(64) // sha256 của PDF đã ký (PAdES) — chống sửa sau ký
   signedAt           DateTime? @map("signed_at")
+  signatureHash      String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung đơn thuốc tại thời điểm ký (xác thực bằng mật khẩu) — chống sửa sau ký
   pdfFileUrl         String?   @map("pdf_file_url") @db.VarChar(255)
   printedAt          DateTime? @map("printed_at")
   createdAt          DateTime  @default(now()) @map("created_at")
@@ -1320,67 +1337,12 @@ model Prescription {
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
-  signatureCertificate DoctorCertificate? @relation(fields: [signatureCertificateId], references: [certificateId])
 
   items PrescriptionItem[]
 
   @@index([encounterId, status])
-  @@index([signatureCertificateId])
   @@index([doctorId, createdAt(sort: Desc)])
   @@map("prescriptions")
-}
-
-// ---------- PKI / CA — chữ ký số đơn thuốc (SE06 "Validation & Issuance") ----------
-// PkiAuthority: CA gốc nội bộ (internal_root, giữ private key đã mã hoá AES-256-GCM) hoặc CA/Root tin cậy bên ngoài
-// (trusted_external — vd. CA công cộng được cấp phép theo NĐ 130/2018/NĐ-CP; chỉ lưu chứng thư công khai).
-model PkiAuthority {
-  authorityId         String   @id @default(uuid()) @map("authority_id") @db.Char(36)
-  kind                String   @db.VarChar(20) // internal_root | trusted_external
-  subjectDn           String   @map("subject_dn") @db.VarChar(500)
-  serialNumber        String   @map("serial_number") @db.VarChar(64)
-  fingerprintSha256   String   @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String   @map("cert_pem") @db.Text
-  encryptedPrivateKey String?  @map("encrypted_private_key") @db.Text // chỉ internal_root: "v1.<iv>.<tag>.<ciphertext>"
-  notBefore           DateTime @map("not_before")
-  notAfter            DateTime @map("not_after")
-  status              String   @default("active") @db.VarChar(20) // active | retired
-  createdAt           DateTime @default(now()) @map("created_at")
-
-  certificates DoctorCertificate[]
-
-  @@index([kind, status])
-  @@map("pki_authorities")
-}
-
-// DoctorCertificate: chứng thư X.509 của bác sĩ + private key (mã hoá). source: internal_ca (CA nội bộ cấp) | imported (.p12 từ CA ngoài).
-model DoctorCertificate {
-  certificateId       String    @id @default(uuid()) @map("certificate_id") @db.Char(36)
-  doctorId            String    @map("doctor_id") @db.Char(36)
-  authorityId         String?   @map("authority_id") @db.Char(36) // null nếu import từ CA ngoài
-  source              String    @db.VarChar(20) // internal_ca | imported
-  serialNumber        String    @map("serial_number") @db.VarChar(64) // hex
-  subjectDn           String    @map("subject_dn") @db.VarChar(500)
-  issuerDn            String    @map("issuer_dn") @db.VarChar(500)
-  fingerprintSha256   String    @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String    @map("cert_pem") @db.Text
-  chainPem            String?   @map("chain_pem") @db.Text // các chứng thư trung gian (nếu có)
-  encryptedPrivateKey String    @map("encrypted_private_key") @db.Text
-  notBefore           DateTime  @map("not_before")
-  notAfter            DateTime  @map("not_after")
-  status              String    @default("active") @db.VarChar(20) // active | revoked (hết hạn suy ra từ notAfter)
-  revokedAt           DateTime? @map("revoked_at")
-  revokeReason        String?   @map("revoke_reason") @db.VarChar(255)
-  revokedByUserId     String?   @map("revoked_by_user_id") @db.Char(36)
-  issuedByUserId      String?   @map("issued_by_user_id") @db.Char(36)
-  createdAt           DateTime  @default(now()) @map("created_at")
-
-  doctor        Doctor         @relation(fields: [doctorId], references: [doctorId])
-  authority     PkiAuthority?  @relation(fields: [authorityId], references: [authorityId])
-  prescriptions Prescription[]
-
-  @@index([doctorId, status])
-  @@index([serialNumber])
-  @@map("doctor_certificates")
 }
 
 model PrescriptionItem {
@@ -1537,4 +1499,30 @@ model PatientZaloLink {
 
   @@index([chatId])
   @@map("patient_zalo_links")
+}
+
+
+// Lần quét OCR phiếu xét nghiệm máu (audit + truy vết): ảnh gốc trong MinIO, text OCR, kết quả backend đã validate.
+// Không phải kết quả chính thức — chỉ là bản nháp gợi ý cho KTV; dữ liệu chính thức nằm ở DiagnosticResult/ResultValue.
+model LabOcrScan {
+  scanId           String   @id @default(uuid()) @map("scan_id") @db.Char(36)
+  taskId           String   @map("task_id") @db.Char(36)
+  uploadedByUserId String   @map("uploaded_by_user_id") @db.Char(36)
+  imageObjectName  String   @map("image_object_name") @db.VarChar(255)
+  imageSha256      String   @map("image_sha256") @db.VarChar(64)
+  scanKind         String   @default("blood_sheet") @map("scan_kind") @db.VarChar(20) // blood_sheet | chest_xray
+  status           String   @db.VarChar(20) // accepted | rejected | superseded (ảnh bị thay bằng lần quét mới, đã xoá khỏi kho)
+  rejectReason     String?  @map("reject_reason") @db.VarChar(255)
+  avgConfidence    Decimal? @map("avg_confidence") @db.Decimal(5, 2)
+  rawText          String?  @map("raw_text") @db.Text
+  extracted        Json?    @db.JsonB // các field đã qua validate backend (parameterCode, value, unit gốc, cờ cảnh báo...)
+  issues           Json?    @db.JsonB // lỗi/cảnh báo validate
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  uploadedByUser User           @relation("LabOcrScanUploadedByUser", fields: [uploadedByUserId], references: [userId])
+
+  @@index([taskId, createdAt])
+  @@index([imageSha256])
+  @@map("lab_ocr_scans")
 }

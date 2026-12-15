@@ -291,7 +291,7 @@ describe('WF-03 state transitions', () => {
             };
             const eventEmitter = { emit: jest.fn() };
             const actorRoleService = { assertActorRole: jest.fn().mockResolvedValue(undefined) };
-            const service = new LabResultService(prisma as any, {} as any, {} as any, eventEmitter as any, actorRoleService as any);
+            const service = new LabResultService(prisma as any, {} as any, {} as any, eventEmitter as any, actorRoleService as any, {} as any);
             jest.spyOn(service, 'getById').mockResolvedValue({ resultId: 'res-001' } as any);
             return { service, prisma, tx, eventEmitter };
         };

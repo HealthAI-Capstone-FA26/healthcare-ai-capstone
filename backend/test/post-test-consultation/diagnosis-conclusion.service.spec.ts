@@ -30,6 +30,7 @@ describe('DiagnosisConclusionService - Function 19: create', () => {
 
     beforeEach(() => {
         mockTx = {
+            $executeRaw: jest.fn().mockResolvedValue(1),
             diagnosis: {
                 findFirst: jest.fn(),
                 count: jest.fn(),
