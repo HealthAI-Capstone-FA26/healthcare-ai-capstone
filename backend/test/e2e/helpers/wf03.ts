@@ -1,5 +1,8 @@
 import { INestApplication } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
+import { readFileSync } from 'fs';
+import { join } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../src/common/constants/actor-role.constant';
 import {
@@ -84,6 +87,9 @@ export async function waitFor<T>(
   throw new Error(`Timeout ${timeoutMs}ms khi chờ: ${label}${last ? ` (lỗi cuối: ${(last as Error).message})` : ''}`);
 }
 
+/** Mật khẩu của KTV e2e — POST /lab-results/:id/sign yêu cầu KTV nhập lại mật khẩu (so khớp bcrypt) để ký chốt kết quả. */
+export const E2E_LAB_PASSWORD = 'E2e-Lab#2026';
+
 export interface Wf03Actors {
   labStaff: { userId: string; email: string; token: string };
   admin: { userId: string; email: string; token: string };
@@ -94,13 +100,13 @@ export async function seedLabActors(app: INestApplication): Promise<Wf03Actors> 
   const prisma = app.get(PrismaService);
   const runId = randomBytes(4).toString('hex');
 
-  const create = async (actorRole: string, label: string) => {
+  const create = async (actorRole: string, label: string, password?: string) => {
     const role = await prisma.role.findFirst({ where: { roleCode: { in: roleCodesOfActorRole(actorRole) } } });
     if (!role) throw new Error(`Chưa có role ${actorRole} trong DB — cần chạy "npx prisma db seed" trước khi chạy e2e.`);
     const user = await prisma.user.create({
       data: {
         email: `e2e-${label}-${runId}@example.test`,
-        passwordHash: 'e2e-not-used',
+        passwordHash: password ? bcrypt.hashSync(password, 4) : 'e2e-not-used', // chỉ KTV cần mật khẩu thật (ký kết quả)
         status: 'active',
         emailVerified: true,
         roleId: role.roleId,
@@ -109,7 +115,10 @@ export async function seedLabActors(app: INestApplication): Promise<Wf03Actors> 
     return { userId: user.userId, email: user.email, token: signToken(app, user) };
   };
 
-  return { labStaff: await create(ACTOR_ROLE.LAB_STAFF, 'labstaff'), admin: await create(ACTOR_ROLE.ADMIN, 'admin') };
+  return {
+    labStaff: await create(ACTOR_ROLE.LAB_STAFF, 'labstaff', E2E_LAB_PASSWORD),
+    admin: await create(ACTOR_ROLE.ADMIN, 'admin'),
+  };
 }
 
 /** Điều kiện của DS-05/DS-06: cần 1 model AI ECG 'active' (seed có sẵn). Không có thì tạo tối thiểu để pipeline chạy. */
@@ -301,6 +310,47 @@ export async function payDiagnosticsInvoice(ctx: FlowContext, ordered: OrderedEn
     const tasks = await prisma.diagnosticTask.findMany({ where: { orderItem: { orderId: ordered.orderId } } });
     return tasks.length > 0 && tasks.every((t) => t.status === 'ready' && t.paymentVerified) && tasks;
   }, 'tất cả task diagnostics chuyển ready + paymentVerified sau khi thanh toán');
+}
+
+/**
+ * Vòng đời chốt kết quả: bản nháp 'preliminary' -> Complete (kiểm đủ dữ liệu) -> KÝ bằng mật khẩu KTV
+ * -> resultStatus 'final', task 'completed', Order/Encounter được tính lại. Trả về kết quả sau khi ký.
+ */
+export async function completeAndSignResult(
+  app: INestApplication,
+  labStaff: Wf03Actors['labStaff'],
+  resultId: string,
+  opts: { noImageReason?: string; password?: string } = {},
+): Promise<any> {
+  const http = client(app, labStaff.token);
+  const completed = expectSuccess(
+    await http.post(`/lab-results/${resultId}/complete`, opts.noImageReason ? { noImageReason: opts.noImageReason } : {}),
+    `complete result ${resultId}`,
+  );
+  if (!completed.completedAt) throw new Error(`Kết quả ${resultId} chưa có completedAt sau bước Complete.`);
+  return expectSuccess(
+    await http.post(`/lab-results/${resultId}/sign`, { password: opts.password ?? E2E_LAB_PASSWORD }),
+    `sign result ${resultId}`,
+  );
+}
+
+/** Ảnh X-quang ngực thẳng thật (NIH ChestX-ray14, CC0) — qua được bộ xác thực ảnh + OCR của /lab-tasks/:id/xray-scan. */
+export const XRAY_FIXTURE_PATH = join(__dirname, '../../fixtures/cxr-nih-00000001.png');
+
+/**
+ * BƯỚC 1 của luồng X-quang: upload + xác thực ảnh (POST /lab-tasks/:id/xray-scan). Dịch vụ X-quang BẮT BUỘC có ocrScanId hợp lệ
+ * khi nộp kết quả. Bộ xác thực từ chối ảnh trùng với task khác, nên trước khi quét ta đánh dấu 'superseded' các lần quét đạt
+ * cũ của cùng ảnh (DB e2e dùng lại giữa các lần chạy cục bộ).
+ */
+export async function scanXrayImage(app: INestApplication, labStaff: Wf03Actors['labStaff'], taskId: string): Promise<any> {
+  await app.get(PrismaService).labOcrScan.updateMany({
+    where: { scanKind: 'chest_xray', status: 'accepted', taskId: { not: taskId } },
+    data: { status: 'superseded' },
+  });
+  const res = await client(app, labStaff.token)
+    .multipart(`/lab-tasks/${taskId}/xray-scan`)
+    .attach('file', readFileSync(XRAY_FIXTURE_PATH), { filename: 'cxr-nih-00000001.png', contentType: 'image/png' });
+  return expectSuccess(res, 'xray scan');
 }
 
 /** Tín hiệu ECG giả dạng CSV (mỗi lead 1 cột). Seed ngẫu nhiên để checksum khác nhau giữa các lần upload. */
