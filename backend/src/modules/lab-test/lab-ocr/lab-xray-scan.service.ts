@@ -124,6 +124,8 @@ export class LabXrayScanService {
             orderBy: { displayOrder: 'asc' },
         });
         const imageUrl = await presignDiagnosticFile(stored.objectName);
+        const structureConfidence: 'high' | 'medium' | 'low' = verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low';
+        const identityVerified = verdict.patientCheck.status === 'match';
         this.logger.log(`X-quang đạt cho task ${taskId} (score ${verdict.score}, view ${verdict.view}) -> ${stored.objectName}`);
 
         return {
@@ -132,7 +134,12 @@ export class LabXrayScanService {
             image: { url: imageUrl, expiresInSeconds: 900, width: prep.originalWidth, height: prep.originalHeight, sha256: prep.sha256, suggestedRotationDegrees: rotationDeg, wasColor: orientation.wasColor },
             validation: {
                 score: verdict.score,
-                confidence: verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low',
+                // `confidence` CHỈ phản ánh mức giống cấu trúc phim ngực thẳng, KHÔNG nói gì về việc ảnh có đúng bệnh nhân hay không.
+                // Khi chưa xác minh được danh tính từ chữ cháy trên phim thì không để hiện 'high' (tránh KTV ỷ lại) — xem identityVerified.
+                confidence: identityVerified ? structureConfidence : structureConfidence === 'high' ? 'medium' : structureConfidence,
+                structureConfidence,
+                identityVerified,
+                ...(identityVerified ? {} : { advisory: 'Chưa xác minh được danh tính từ ảnh — BẮT BUỘC đối chiếu họ tên/mã bệnh nhân với phim bằng mắt trước khi lưu.' }),
                 view: verdict.view,
                 evidence: verdict.evidence,
                 studyDate: verdict.studyDate,

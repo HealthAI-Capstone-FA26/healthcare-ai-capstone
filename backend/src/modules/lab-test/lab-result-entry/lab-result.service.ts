@@ -330,7 +330,8 @@ export class LabResultService {
             return row;
         });
 
-        if (resolvedValues.length > 0) {
+        // Kết quả hình ảnh có thể chỉ có văn bản (không có chỉ số) -> vẫn chạy detection để quét phát hiện nguy kịch trong văn bản.
+        if (resolvedValues.length > 0 || hasNarrative) {
             this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(created.resultId, false));
         }
         this.logger.log(`Đã lưu NHÁP kết quả ${created.resultId} cho nhiệm vụ ${taskId} (${service.resultKind}, ${resolvedValues.length} chỉ số${scan ? ', nguồn OCR ' + scan.scanId : ''}) — chờ Complete + ký`);
@@ -409,7 +410,8 @@ export class LabResultService {
         });
 
         for (const key of replacedImages) await deleteFileFromS3(key);
-        if (resolvedValues.length > 0) {
+        // Sửa mô tả/kết luận cũng phải chạy lại detection (trước đây chỉ chạy khi có chỉ số thay đổi).
+        if (resolvedValues.length > 0 || dto.findings !== undefined || dto.overallConclusion !== undefined) {
             this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, false));
         }
         this.logger.log(`Đã cập nhật bản nháp ${resultId}${hasContentChanges ? ' (Complete bị huỷ nếu có)' : ''}`);

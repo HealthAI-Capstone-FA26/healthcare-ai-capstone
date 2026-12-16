@@ -129,7 +129,7 @@ installBigIntJsonSerializer();
         LabOcrService,
         LabXrayScanService,
         { provide: ChestXrayClassifier, useClass: NoopChestXrayClassifier },
-        { provide: LabOcrEngine, useClass: TesseractOcrEngine },
+        { provide: LabOcrEngine, useClass: TesseractOcrEngine }, // còn dùng cho X-ray
         ResultThresholdResolver,
         RuleBasedLabDetector,
         LabPatientContextResolver,

@@ -15,6 +15,7 @@ import { ACTOR_ROLE, ActorRole } from '../../../common/constants/actor-role.cons
 import { AuditLogService } from '../../platform/audit-log/audit-log.service';
 import { AUDIT_ACTION, AUDIT_OUTCOME } from '../../platform/audit-log/audit-log.constants';
 import { LabDetectionResult } from './interfaces/lab-result-detector.interface';
+import { NarrativeFlag } from './detectors/narrative-critical.scanner';
 
 export interface LabAlertPushPayload {
     labResultId: string;
@@ -22,6 +23,8 @@ export interface LabAlertPushPayload {
     totalValues: number;
     abnormalCount: number;
     results: LabDetectionResult[];
+    /** Cờ nguy kịch trong văn bản mô tả/kết luận (tuỳ chọn — FE cũ bỏ qua được). */
+    narrativeFlags?: NarrativeFlag[];
 }
 
 /**
