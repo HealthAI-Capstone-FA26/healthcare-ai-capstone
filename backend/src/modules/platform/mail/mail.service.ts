@@ -22,7 +22,13 @@ export class MailService {
   }
 
   /** Gửi mail qua Brevo API — dùng chung cho mọi loại mail bên dưới. */
-  private async send(to: string, subject: string, html: string, text?: string): Promise<void> {
+  private async send(
+    to: string,
+    subject: string,
+    html: string,
+    text?: string,
+    attachment?: { name: string; content: string }, // content: base64
+  ): Promise<void> {
     try {
       await axios.post(
         BREVO_SEND_URL,
@@ -32,6 +38,7 @@ export class MailService {
           subject,
           htmlContent: html,
           ...(text ? { textContent: text } : {}),
+          ...(attachment ? { attachment: [attachment] } : {}),
         },
         {
           headers: { 'api-key': this.apiKey, 'content-type': 'application/json', accept: 'application/json' },
@@ -78,23 +85,6 @@ export class MailService {
     );
 
     this.logger.log(`Đã gửi OTP đăng nhập tới ${to}`);
-  }
-
-  async sendGuestAppointmentOtpMail(to: string, otp: string): Promise<void> {
-    const expiresMinutes = this.configService.get<string>('OTP_EXPIRES_MINUTES') ?? '5';
-
-    await this.send(
-      to,
-      'Mã xác thực đặt lịch khám',
-      `
-        <p>Xin chào,</p>
-        <p>Mã OTP xác thực đặt lịch khám của bạn là:</p>
-        <h2 style="letter-spacing: 4px;">${otp}</h2>
-        <p>Mã có hiệu lực trong ${expiresMinutes} phút. Vui lòng không chia sẻ mã này cho bất kỳ ai.</p>
-      `,
-    );
-
-    this.logger.log(`Đã gửi OTP đặt lịch guest tới ${to}`);
   }
 
   async sendPasswordResetOtpMail(to: string, otp: string): Promise<void> {
@@ -190,7 +180,7 @@ export class MailService {
   }
 
   /**
-   * Gửi email xác nhận đặt lịch khám trực tuyến thành công (dùng chung cho cả Guest và Bệnh nhân có tài khoản).
+   * Gửi email giấy hẹn + hoá đơn sau khi lịch online đã thanh toán (dùng chung cho Guest và Bệnh nhân có tài khoản).
    * Giao diện bảng thông báo đồng bộ với modal "Đăng ký khám thành công" trên web.
    */
   async sendOnlineBookingSuccessMail(params: {
@@ -203,6 +193,9 @@ export class MailService {
     slotEndTime: Date;
     reasonForVisit?: string | null;
     isGuest?: boolean;
+    invoiceCode: string;
+    paidAmount: number;
+    attachment?: { name: string; content: string };
   }): Promise<void> {
     const esc = (s: string) =>
       s
@@ -323,13 +316,10 @@ export class MailService {
               </div>
               <div style="font-size: 12.5px; color: #dbeafe; line-height: 1.6;">
                 <div style="margin-bottom: 8px;">
-                  <strong style="color: #ffffff;">1. Chờ tiếp đón xác nhận:</strong> Nhân viên lễ tân sẽ kiểm tra và xác nhận lịch hẹn của bạn.
-                </div>
-                <div style="margin-bottom: 8px;">
-                  <strong style="color: #ffffff;">2. Đến quầy Lễ tân trước 15 phút:</strong> Đọc mã lịch hẹn <strong style="color: #facc15;">${esc(params.appointmentCode)}</strong>, xuất trình CCCD/BHYT để check-in và đo sinh hiệu ban đầu.
+                  <strong style="color: #ffffff;">1. Đã thanh toán:</strong> ${params.paidAmount.toLocaleString('vi-VN')} VND — hoá đơn ${esc(params.invoiceCode)}.
                 </div>
                 <div>
-                  <strong style="color: #ffffff;">3. Nhận số thứ tự A:</strong> Nhận phiếu khám ưu tiên để vào phòng khám chuyên khoa Tim mạch.
+                  <strong style="color: #ffffff;">2. Đến quầy Lễ tân đúng khung giờ:</strong> Đọc mã lịch hẹn <strong style="color: #facc15;">${esc(params.appointmentCode)}</strong> và xuất trình CCCD để check-in.
                 </div>
               </div>
             </div>
@@ -344,16 +334,15 @@ export class MailService {
       `Bệnh nhân: ${params.patientName}${params.patientSubLabel ? ` (${params.patientSubLabel})` : ''}\n` +
       `Bác sĩ khám: ${params.doctorName}\n` +
       `Thời gian hẹn: ${startTimeStr} - ${endTimeStr}, ${dateStr}\n` +
-      `Các bước tiếp theo:\n` +
-      `1. Chờ tiếp đón xác nhận lịch hẹn.\n` +
-      `2. Đến quầy Lễ tân trước 15 phút, đọc mã ${params.appointmentCode} và đối chiếu CCCD.\n` +
-      `3. Nhận số thứ tự A để vào phòng khám chuyên khoa Tim mạch.`;
+      `Đã thanh toán: ${params.paidAmount.toLocaleString('vi-VN')} VND (hoá đơn ${params.invoiceCode})\n` +
+      `Vui lòng đến quầy Lễ tân đúng khung giờ, đọc mã ${params.appointmentCode} và xuất trình CCCD để check-in.`;
 
     await this.send(
       params.to,
       `[Phòng khám Tim mạch 4AM] Xác nhận đăng ký lịch khám thành công — Mã ${params.appointmentCode}`,
       html,
       text,
+      params.attachment,
     );
 
     this.logger.log(`Đã gửi email xác nhận đặt lịch ${params.appointmentCode} tới ${params.to}`);

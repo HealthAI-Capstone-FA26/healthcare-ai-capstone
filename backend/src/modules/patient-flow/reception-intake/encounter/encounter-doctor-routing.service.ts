@@ -254,11 +254,12 @@ export class EncounterDoctorRoutingService {
 
   /**
    * Ứng viên = bác sĩ isActive có ca trực status 'active' hôm nay mà thời điểm hiện tại nằm trong
-   * [startTime, endTime] — cùng điều kiện với QueueTicketService.assertDoctorOnActiveShift.
-   * Tải = số DoctorQueueEntry waiting/called/in_progress của bác sĩ trong ngày.
+   * [startTime, endTime]. Tải = số DoctorQueueEntry waiting/called/in_progress của bác sĩ trong ngày.
    *
-   * Nếu bệnh nhân có bác sĩ gán sẵn (preassignedDoctorId) và bác sĩ đó nằm trong danh sách ứng viên (đang hoạt động)
-   * thì chọn luôn bác sĩ đó. Ngược lại fallback về Round-Robin giữa các bác sĩ đang trong ca trực.
+   * Quy tắc (phase 5):
+   *  - Nếu bệnh nhân có bác sĩ đặt sẵn (preassignedDoctorId) và bác sĩ đó vẫn đang isActive -> LUÔN xếp vào
+   *    hàng đợi của bác sĩ đó kể cả khi họ vừa hết ca (không rơi vào round-robin hay báo "không có bác sĩ trong ca").
+   *  - Nếu chưa có bác sĩ đặt sẵn, hoặc bác sĩ đặt sẵn đã ngưng hoạt động -> Round-Robin giữa các bác sĩ đang trong ca.
    */
   private async selectDoctor(
     tx: Prisma.TransactionClient,
@@ -287,12 +288,32 @@ export class EncounterDoctorRoutingService {
       ),
     ].sort(); // sort để kết quả không phụ thuộc thứ tự DB trả về (dễ test, dễ tái lập)
 
-    if (onShiftDoctorIds.length === 0) return null;
+    // Bác sĩ đặt sẵn vẫn đang isActive -> luôn ưu tiên xếp vào hàng đợi của họ kể cả khi vừa hết ca.
+    let preassignedActiveDoctorId: string | null = null;
+    if (preassignedDoctorId) {
+      if (onShiftDoctorIds.includes(preassignedDoctorId)) {
+        preassignedActiveDoctorId = preassignedDoctorId;
+      } else if (typeof tx.doctor?.findUnique === 'function') {
+        const doc = await tx.doctor.findUnique({
+          where: { doctorId: preassignedDoctorId },
+          select: { doctorId: true, isActive: true },
+        });
+        if (doc?.isActive) {
+          preassignedActiveDoctorId = doc.doctorId;
+        }
+      }
+    }
+
+    const loadQueryIds = preassignedActiveDoctorId && !onShiftDoctorIds.includes(preassignedActiveDoctorId)
+      ? [...onShiftDoctorIds, preassignedActiveDoctorId].sort()
+      : onShiftDoctorIds;
+
+    if (loadQueryIds.length === 0) return null;
 
     const grouped = await tx.doctorQueueEntry.groupBy({
       by: ['doctorId'],
       where: {
-        doctorId: { in: onShiftDoctorIds },
+        doctorId: { in: loadQueryIds },
         doctorQueueDate: today,
         status: { in: ACTIVE_DOCTOR_QUEUE_STATUSES },
       },
@@ -300,16 +321,13 @@ export class EncounterDoctorRoutingService {
     });
     const loadByDoctor = new Map(grouped.map((g) => [g.doctorId, g._count._all]));
 
-    const candidates: DoctorLoad[] = onShiftDoctorIds.map((doctorId) => ({
+    const candidates: DoctorLoad[] = loadQueryIds.map((doctorId) => ({
       doctorId,
       load: loadByDoctor.get(doctorId) ?? 0,
     }));
 
-    // Bác sĩ gán sẵn đang hoạt động -> đẩy thẳng vào hàng đợi của bác sĩ đó.
-    const preassigned = preassignedDoctorId
-      ? candidates.find((c) => c.doctorId === preassignedDoctorId)
-      : undefined;
-    if (preassigned) {
+    if (preassignedActiveDoctorId) {
+      const preassigned = candidates.find((c) => c.doctorId === preassignedActiveDoctorId)!;
       return {
         chosen: preassigned,
         tiedCount: 1,
@@ -320,19 +338,21 @@ export class EncounterDoctorRoutingService {
       };
     }
 
-    // Chưa gán bác sĩ, hoặc bác sĩ đã gán không hoạt động -> chọn bác sĩ trong ca theo Round-Robin.
+    // Chưa gán bác sĩ, hoặc bác sĩ đã gán đã ngưng hoạt động -> chọn bác sĩ trong ca theo Round-Robin.
+    if (onShiftDoctorIds.length === 0) return null;
+    const onShiftCandidates = candidates.filter((c) => onShiftDoctorIds.includes(c.doctorId));
     const lastEntry = await tx.doctorQueueEntry.findFirst({
       where: { doctorQueueDate: today },
       orderBy: [{ enteredQueueAt: 'desc' }, { queueEntryId: 'desc' }],
       select: { doctorId: true },
     });
     const lastAssignedDoctorId = lastEntry?.doctorId ?? null;
-    const chosen = pickRoundRobin(candidates, lastAssignedDoctorId, (c) => c.doctorId);
+    const chosen = pickRoundRobin(onShiftCandidates, lastAssignedDoctorId, (c) => c.doctorId);
     if (!chosen) return null;
     return {
       chosen,
       tiedCount: 1,
-      candidates,
+      candidates: onShiftCandidates,
       strategy: 'round-robin' as AssignmentStrategy,
       preassignedAvailable: preassignedDoctorId ? false : null,
       lastAssignedDoctorId,

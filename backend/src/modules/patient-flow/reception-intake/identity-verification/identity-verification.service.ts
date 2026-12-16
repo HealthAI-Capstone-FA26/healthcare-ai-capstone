@@ -2,7 +2,7 @@ import { BadRequestException, ConflictException, Injectable, NotFoundException }
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
-import { CreateIdentityVerificationDto, VerificationStatus } from './dto/create-identity-verification.dto';
+import { CreateIdentityVerificationDto, VerificationMethod, VerificationStatus } from './dto/create-identity-verification.dto';
 
 @Injectable()
 export class IdentityVerificationService {
@@ -105,6 +105,32 @@ export class IdentityVerificationService {
 
       return verification;
     });
+  }
+
+  /**
+   * Biến thể nhận `tx` (check-in online, phase 5): lễ tân ĐÃ đối chiếu CCCD + SĐT với hồ sơ ở bước trước, nên chỉ
+   * ghi 1 dòng log 'verified' và đặt Patient.identityVerified/identityVerifiedAt, cùng transaction với tạo Encounter.
+   */
+  async recordVerifiedInTx(
+    tx: Prisma.TransactionClient,
+    encounterId: string,
+    patientId: string,
+    verifiedByUserId: string,
+  ) {
+    const verification = await tx.patientIdentityVerification.create({
+      data: {
+        encounterId,
+        verifiedByUserId,
+        verificationMethod: VerificationMethod.NATIONAL_ID_CARD,
+        verificationStatus: VerificationStatus.VERIFIED,
+        verifiedAt: new Date(),
+      },
+    });
+    await tx.patient.update({
+      where: { patientId },
+      data: { identityVerified: true, identityVerifiedAt: verification.verifiedAt },
+    });
+    return verification;
   }
 
   // GET /encounters/:encounterId/identity-verifications — dùng index (encounterId, verifiedAt DESC)

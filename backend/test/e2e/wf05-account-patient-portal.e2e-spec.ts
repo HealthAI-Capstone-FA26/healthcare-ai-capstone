@@ -27,10 +27,6 @@ class CapturingMailService {
     this.otpByEmail.set(to, otp);
   }
 
-  async sendGuestAppointmentOtpMail(to: string, otp: string): Promise<void> {
-    this.otpByEmail.set(to, otp);
-  }
-
   async sendPasswordResetOtpMail(to: string, otp: string): Promise<void> {
     this.otpByEmail.set(to, otp);
   }

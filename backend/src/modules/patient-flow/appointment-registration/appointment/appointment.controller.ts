@@ -1,4 +1,5 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Request } from 'express';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
@@ -7,23 +8,31 @@ import { Action, Resource, Scope } from '../../../../common/constants/permission
 import { CurrentUser } from '../../../../common/decorators/current-user.decorator';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { AppointmentService } from './appointment.service';
+import { AppointmentCheckInService } from './appointment-check-in.service';
+import { StuckPaymentService } from './stuck-payment.service';
 import { CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
-import { SyncPatientDto } from './dto/sync-patient.dto';
+import { CheckInAppointmentDto } from './dto/check-in-appointment.dto';
+import { ChangeStuckPaymentSlotDto } from './dto/change-stuck-payment-slot.dto';
+import { RejectStuckPaymentDto } from './dto/reject-stuck-payment.dto';
 import { CreatePatientDto } from '../patient/dto/create-patient.dto';
 
 @ApiTags('Appointment')
 @ApiBearerAuth()
 @Controller('appointments')
 export class AppointmentController {
-  constructor(private readonly appointmentService: AppointmentService) { }
+  constructor(
+    private readonly appointmentService: AppointmentService,
+    private readonly appointmentCheckInService: AppointmentCheckInService,
+    private readonly stuckPaymentService: StuckPaymentService,
+  ) { }
 
   @Post()
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.CREATE}:${Scope.OWN}`)
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @ApiOperation({ summary: 'Đặt lịch online qua 1 slot còn trống' })
+  @ApiOperation({ summary: 'Đặt lịch online trả trước: pending + invoice + QR; giữ chỗ khi tiền về' })
   create(@Body() dto: CreateAppointmentDto, @CurrentUser() user: RequestUser) {
     return this.appointmentService.createOnline(dto, user);
   }
@@ -36,15 +45,52 @@ export class AppointmentController {
     return this.appointmentService.findMany(query, user);
   }
 
-  @Post('sync-patient')
+  @Get('stuck-payments')
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({
-    summary:
-      'Lễ tân đối chiếu CCCD/CMND tại quầy cho case "matched" (appointment có suggestedPatientId, patientId=null)',
+    summary: 'Danh sách lịch online bị kẹt thanh toán chờ lễ tân duyệt (có ảnh chứng từ hoặc có Payment success chưa giữ chỗ)',
   })
-  syncPatient(@Body() dto: SyncPatientDto) {
-    return this.appointmentService.syncPatient(dto);
+  listStuckPayments() {
+    return this.stuckPaymentService.listStuckPayments();
+  }
+
+  @Post(':id/stuck-payment/confirm')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Lễ tân xác nhận thanh toán kẹt giữ nguyên slot cũ (chặn nếu slot đã qua hoặc hết chỗ)',
+  })
+  confirmStuckPayment(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.stuckPaymentService.confirmStuckPayment(id, user);
+  }
+
+  @Post(':id/stuck-payment/change-slot')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Lễ tân đổi sang slot mới còn chỗ và xác nhận thanh toán kẹt (kể cả lịch bị cron huỷ vì chưa trả trong 7 ngày)',
+  })
+  changeStuckPaymentSlot(
+    @Param('id') id: string,
+    @Body() dto: ChangeStuckPaymentSlotDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.stuckPaymentService.changeSlotAndConfirm(id, dto, user);
+  }
+
+  @Post(':id/stuck-payment/reject')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Lễ tân từ chối chứng từ thanh toán kẹt (bắt buộc có lý do, đặt cancelled và rời danh sách chờ duyệt)',
+  })
+  rejectStuckPayment(
+    @Param('id') id: string,
+    @Body() dto: RejectStuckPaymentDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.stuckPaymentService.rejectStuckPayment(id, dto, user);
   }
 
   @Post(':id/create-patient')
@@ -88,10 +134,19 @@ export class AppointmentController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({
-    summary: 'Bệnh nhân đặt lịch online đã có mặt tại bệnh viện — phát số thứ tự (prefix A, ưu tiên hơn at_hospital)',
+    summary:
+      'Check-in tại quầy cho lịch online (đã trả tiền -> tạo Encounter + đưa thẳng vào hàng đợi triage) hoặc lịch tái khám (pending -> confirmed + lập hoá đơn tại quầy)',
   })
-  checkIn(@Param('id') id: string) {
-    return this.appointmentService.checkIn(id);
+  checkIn(
+    @Param('id') id: string,
+    @Body() dto: CheckInAppointmentDto,
+    @CurrentUser() user: RequestUser,
+    @Req() req: Request,
+  ) {
+    return this.appointmentCheckInService.checkIn(id, dto, user, {
+      ipAddress: req.ip,
+      userAgent: req.headers['user-agent'],
+    });
   }
 
   @Patch(':id/no-show')

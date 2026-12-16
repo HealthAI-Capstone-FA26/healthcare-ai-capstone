@@ -16,17 +16,8 @@ import { AppointmentPriority } from './create-appointment.dto';
 
 const VN_PHONE_REGEX = /^(0|\+84)[0-9]{8,10}$/;
 
-// Chọn 1 trong 2 kênh nhận OTP để xác thực việc đặt lịch.
-export enum GuestVerifyMethod {
-  EMAIL = 'email',
-  SMS = 'sms',
-}
-
-// Bước 1: khách vãng lai (chưa có tài khoản) chỉ cần khai SĐT + chọn kênh nhận OTP — CHƯA nhập
-// thông tin đặt lịch (fullName/dob/identityNumber/slot...) ở bước này. Toàn bộ thông tin đặt lịch
-// được khai đầy đủ ở bước 2 (verify-otp) cùng lúc với mã OTP; Patient/Appointment CHỈ được tạo
-// sau khi verify OTP đúng.
-export class GuestRequestOtpDto {
+// Khách vãng lai đặt lịch trả trước (không OTP).
+export class GuestBookingDto {
   @ApiProperty({ example: '0901234567' })
   @IsString()
   @IsNotEmpty()
@@ -34,12 +25,16 @@ export class GuestRequestOtpDto {
   @MaxLength(20)
   phoneNumber: string;
 
-  // Không bắt buộc — NHƯNG bắt buộc phải có nếu chọn verifyMethod = email, vì đây cũng chính là
-  // địa chỉ nhận OTP (validate ở service, không dùng @ValidateIf vì field tự tham chiếu chính nó).
-  @ApiPropertyOptional({ example: 'guest@example.com' })
-  @IsOptional()
+  // Bắt buộc: nơi nhận hoá đơn + giấy hẹn sau khi thanh toán.
+  @ApiProperty({ example: 'guest@example.com' })
   @IsEmail()
-  email?: string;
+  email: string;
+
+  @ApiProperty({ example: '079090001234', description: 'Số CCCD — dùng cùng họ tên để khớp hồ sơ cũ' })
+  @IsString()
+  @IsNotEmpty()
+  @MaxLength(20)
+  identityNumber: string;
 
   @ApiProperty({ example: 'Nguyễn Văn A' })
   @IsString()
@@ -67,22 +62,14 @@ export class GuestRequestOtpDto {
   @IsUUID()
   slotId: string;
 
-  @ApiPropertyOptional({ example: 'Đau bụng 2 ngày' })
-  @IsOptional()
+  @ApiProperty({ example: 'Đau bụng 2 ngày' })
   @IsString()
+  @IsNotEmpty()
   @MaxLength(255)
-  reasonForVisit?: string;
+  reasonForVisit: string;
 
   @ApiPropertyOptional({ enum: AppointmentPriority, default: AppointmentPriority.NORMAL })
   @IsOptional()
   @IsEnum(AppointmentPriority)
   priority?: AppointmentPriority;
-
-  @ApiProperty({
-    enum: GuestVerifyMethod,
-    description:
-      'Chọn kênh nhận OTP: sms (tới phoneNumber) hoặc email (tới field email — bắt buộc phải khai email nếu chọn kênh này)',
-  })
-  @IsEnum(GuestVerifyMethod)
-  verifyMethod: GuestVerifyMethod;
 }
