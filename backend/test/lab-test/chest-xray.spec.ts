@@ -1,7 +1,8 @@
 import { join } from 'path';
 import { readFileSync } from 'fs';
 import sharp = require('sharp');
-import { ChestXrayFeatures, extractChestXrayFeatures, prepareXrayImage } from '../../src/modules/lab-test/lab-ocr/chest-xray-image.analyzer';
+import { ChestXrayFeatures, prepareXrayImage } from '../../src/modules/lab-test/lab-ocr/chest-xray-image.analyzer';
+import { runChestXrayPipeline } from '../../src/modules/lab-test/lab-ocr/chest-xray.pipeline';
 import { validateChestXray, XrayContext } from '../../src/modules/lab-test/lab-ocr/chest-xray.validator';
 import { TesseractOcrEngine } from '../../src/modules/lab-test/lab-ocr/tesseract-ocr.engine';
 import { OcrDocument } from '../../src/modules/lab-test/lab-ocr/lab-ocr.types';
@@ -35,8 +36,10 @@ describe('validateChestXray (thuần hàm)', () => {
         expect(r.score).toBeGreaterThan(base.score);
     });
 
-    it('từ chối ảnh màu, trang tài liệu, nhiều dòng chữ', () => {
-        expect(validateChestXray({ ...goodFeatures, chromaFraction: 0.8 }, doc([]), ctx()).rejectCode).toBe('NOT_GREYSCALE');
+    it('ảnh màu KHÔNG bị từ chối: chuyển xám và báo COLOR_CONVERTED; từ chối trang tài liệu, nhiều dòng chữ', () => {
+        const colour = validateChestXray({ ...goodFeatures, chromaFraction: 0.8 }, doc([]), ctx({ wasColor: true }));
+        expect(colour.accepted).toBe(true);
+        expect(colour.issues.some((i) => i.code === 'COLOR_CONVERTED')).toBe(true);
         expect(validateChestXray({ ...goodFeatures, whiteFraction: 0.9 }, doc([]), ctx()).rejectCode).toBe('DOCUMENT_LIKE');
         const lines = Array.from({ length: 14 }, () => 'Kết quả xét nghiệm của bệnh nhân hôm nay');
         expect(validateChestXray(goodFeatures, doc(lines), ctx()).rejectCode).toBe('DOCUMENT_LIKE');
@@ -61,11 +64,20 @@ describe('validateChestXray (thuần hàm)', () => {
         expect(validateChestXray(weak, doc(['PA', 'CHEST']), ctx()).accepted).toBe(true);
     });
 
-    it('đối chiếu bệnh nhân / ảnh trùng, không giới hạn ngày chụp', () => {
+    it('ảnh đã xoay: báo IMAGE_ROTATED và dùng ngưỡng cấu trúc chặt hơn', () => {
+        const r = validateChestXray(goodFeatures, doc([]), ctx({ rotationDeg: 90 }));
+        expect(r.accepted).toBe(true);
+        expect(r.issues.some((i) => i.code === 'IMAGE_ROTATED')).toBe(true);
+        // đạt ngưỡng thường (0.25) nhưng không đạt ngưỡng của ảnh phải xoay (0.3)
+        const marginal = { ...goodFeatures, symmetry: 0.27, lungContrastMin: 0.27 };
+        expect(validateChestXray(marginal, doc([]), ctx({ rotationDeg: 0 })).accepted).toBe(true);
+        expect(validateChestXray(marginal, doc([]), ctx({ rotationDeg: 90 })).rejectCode).toBe('NOT_CHEST_STRUCTURE');
+    });
+
+    it('đối chiếu bệnh nhân / ảnh trùng (không còn kiểm tra ngày chụp)', () => {
         expect(validateChestXray(goodFeatures, doc(['Họ tên: TRẦN THỊ BÌNH']), ctx()).rejectCode).toBe('PATIENT_MISMATCH');
         expect(validateChestXray(goodFeatures, doc(['Họ tên: NGUYỄN VĂN AN', 'Năm sinh: 1968', 'PA']), ctx()).accepted).toBe(true);
-        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/12/2026', 'PA']), ctx()).accepted).toBe(true);
-        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/01/2030', 'PA']), ctx()).accepted).toBe(true);
+        expect(validateChestXray(goodFeatures, doc(['Ngày chụp: 01/01/2000', 'PA']), ctx()).accepted).toBe(true);
         expect(validateChestXray(goodFeatures, doc([]), ctx({ imageUsedByOtherTask: true })).rejectCode).toBe('DUPLICATE_IMAGE');
     });
 
@@ -76,36 +88,33 @@ describe('validateChestXray (thuần hàm)', () => {
     });
 });
 
-/** Ảnh thật (NIH ChestX-ray14) + ảnh tổng hợp, qua đúng chuỗi: prepare -> features -> OCR (Tesseract) -> validator. */
+/** Ảnh thật (NIH ChestX-ray14) + ảnh tổng hợp, qua đúng chuỗi của service: màu→xám · thử góc xoay · OCR · validator. */
 describe('xác thực ảnh X-quang — ảnh thật', () => {
     const engine = new TesseractOcrEngine();
     afterAll(() => engine.onModuleDestroy());
-    const run = async (buf: Buffer) => {
-        const prep = await prepareXrayImage(buf);
-        const feat = await extractChestXrayFeatures(buf);
-        const d = await engine.recognize(prep.processed, { psm: 11 });
-        return validateChestXray(feat, d, ctx());
-    };
+    const run = (buf: Buffer) => runChestXrayPipeline(buf, engine, { patient: ctx().patient });
 
     it.each(['cxr-nih-00000001.png', 'cxr-nih-00027426.png'])('phim ngực thẳng thật %s được chấp nhận', async (f) => {
         const r = await run(readFileSync(join(__dirname, '../fixtures', f)));
-        expect(r.accepted).toBe(true);
+        expect(r.verdict.accepted).toBe(true);
     }, 120000);
 
     it('trang phiếu xét nghiệm bị từ chối (DOCUMENT_LIKE)', async () => {
         const r = await run(readFileSync(join(__dirname, '../fixtures/vn-sheet-layout-a-clean.png')));
-        expect(r.accepted).toBe(false);
-        expect(r.rejectCode).toBe('DOCUMENT_LIKE');
+        expect(r.verdict.accepted).toBe(false);
+        expect(r.verdict.rejectCode).toBe('DOCUMENT_LIKE');
     }, 120000);
 
-    it('ảnh màu và ảnh nhiễu xám bị từ chối', async () => {
+    it('ảnh màu phẳng và ảnh nhiễu bị từ chối vì không có cấu trúc ngực', async () => {
         const color = await sharp({ create: { width: 1000, height: 1000, channels: 3, background: { r: 200, g: 40, b: 40 } } }).jpeg().toBuffer();
-        expect((await run(color)).rejectCode).toBe('NOT_GREYSCALE');
+        const rc = await run(color);
+        expect(rc.verdict.accepted).toBe(false);
+        expect(rc.verdict.issues.some((i) => i.code === 'COLOR_CONVERTED')).toBe(true);
         const raw = Buffer.alloc(1000 * 1000);
         for (let i = 0; i < raw.length; i++) raw[i] = Math.floor(Math.random() * 256);
         const noise = await sharp(raw, { raw: { width: 1000, height: 1000, channels: 1 } }).png().toBuffer();
-        expect((await run(noise)).accepted).toBe(false);
-    }, 120000);
+        expect((await run(noise)).verdict.accepted).toBe(false);
+    }, 180000);
 
     it('ảnh quá nhỏ bị chặn trước khi OCR', async () => {
         const tiny = await sharp({ create: { width: 200, height: 200, channels: 3, background: '#888' } }).png().toBuffer();
