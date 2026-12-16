@@ -37,7 +37,6 @@ describe('OCR thật trên ảnh phiếu mẫu', () => {
             const sheet = parseBloodLabSheet(doc, { patientGender: 'male' });
             const v = validateBloodLabSheet(sheet, {
                 patient: { fullName: 'Trần Minh Hoàng', dateOfBirth: new Date('1961-05-02T00:00:00Z'), gender: 'male' },
-                orderedAt: new Date('2026-12-12T00:00:00Z'), now: new Date('2026-12-12T05:00:00Z'),
                 normalBands: new Map(), ocrAvgConfidence: doc.avgConfidence, imageUsedByOtherTask: false,
             });
             expect(v.accepted).toBe(true);
