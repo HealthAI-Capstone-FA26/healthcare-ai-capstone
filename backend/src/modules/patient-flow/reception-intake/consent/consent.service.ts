@@ -1,6 +1,8 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { Request } from 'express';
 import { PrismaService } from '../../../../../prisma/prisma.service';
+import { MANDATORY_CONSENT_POLICY_TYPES } from '../../../../common/constants/triage-queue.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { CreateConsentDto } from './dto/create-consent.dto';
 import { RevokeConsentDto } from './dto/revoke-consent.dto';
@@ -91,5 +93,66 @@ export class ConsentService {
       },
     });
     return Boolean(consent);
+  }
+
+  /**
+   * Biến thể nhận `tx` (check-in online, phase 5): ký các policy BẮT BUỘC mà bệnh nhân CHƯA có consent active,
+   * cùng transaction với tạo Encounter. Policy đã có consent active thì bỏ qua (không ký trùng).
+   * Còn thiếu mà `accepted` = false -> 400 (bệnh nhân chưa đồng ý). Không có policy hiệu lực -> 400 (cần seed).
+   */
+  async signMandatoryPoliciesInTx(
+    tx: Prisma.TransactionClient,
+    params: {
+      patientId: string;
+      encounterId: string;
+      accepted: boolean;
+      signatureType: string;
+      witnessUserId: string;
+      ipAddress?: string | null;
+      deviceInfo?: string | null;
+    },
+  ) {
+    const today = new Date();
+    const created: any[] = [];
+    for (const policyType of MANDATORY_CONSENT_POLICY_TYPES) {
+      const existing = await tx.consent.findFirst({
+        where: { patientId: params.patientId, status: CONSENT_STATUS_ACTIVE, policy: { policyType } },
+        select: { consentId: true },
+      });
+      if (existing) continue;
+
+      if (!params.accepted) {
+        throw new BadRequestException(
+          `Bệnh nhân chưa đồng ý chính sách bắt buộc: ${policyType} (cần consentAccepted = true)`,
+        );
+      }
+      const policy = await tx.consentPolicy.findFirst({
+        where: {
+          policyType,
+          effectiveFrom: { lte: today },
+          OR: [{ effectiveTo: null }, { effectiveTo: { gte: today } }],
+        },
+        orderBy: { effectiveFrom: 'desc' },
+      });
+      if (!policy) {
+        throw new BadRequestException(`Chưa có policy '${policyType}' đang hiệu lực — cần chạy seed consent policy`);
+      }
+      created.push(
+        await tx.consent.create({
+          data: {
+            patientId: params.patientId,
+            encounterId: params.encounterId,
+            policyId: policy.policyId,
+            signatureType: params.signatureType,
+            signedAt: new Date(),
+            witnessedByUserId: params.witnessUserId,
+            ipAddress: params.ipAddress ?? null,
+            deviceInfo: params.deviceInfo ?? null,
+            status: CONSENT_STATUS_ACTIVE,
+          },
+        }),
+      );
+    }
+    return created;
   }
 }

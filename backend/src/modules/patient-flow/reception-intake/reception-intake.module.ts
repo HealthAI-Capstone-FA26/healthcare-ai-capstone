@@ -63,6 +63,12 @@ import { EncounterController } from './encounter/encounter.controller';
     TriageQueueService,
     DoctorQueueService,
   ],
-  exports: [EncounterService, TriageQueueService, ConsentService], // TriageQueueService: vitals; ConsentService: cổng kiểm tra consent AI ở lab-test
+  exports: [
+    EncounterService,
+    TriageQueueService,
+    ConsentService,
+    ChiefComplaintService,
+    IdentityVerificationService,
+  ], // TriageQueueService: vitals; ConsentService: lab-test; ChiefComplaint/IdentityVerification: check-in online (phase 5)
 })
 export class ReceptionIntakeModule { }

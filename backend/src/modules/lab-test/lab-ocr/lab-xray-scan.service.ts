@@ -23,7 +23,7 @@ export class LabXrayScanService {
         private readonly labTaskService: LabTaskService,
         private readonly engine: LabOcrEngine,
         private readonly classifier: ChestXrayClassifier,
-    ) {}
+    ) { }
 
     async scan(taskId: string, file: Express.Multer.File | undefined, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);

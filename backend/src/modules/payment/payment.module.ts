@@ -66,6 +66,6 @@ import { NotificationDispatcherService } from './notification/notification-dispa
     NotificationDispatcherService,
     InvoicePaidListener,
   ],
-  exports: [InvoiceService, ExaminationFeeService],
+  exports: [InvoiceService, ExaminationFeeService, PaymentService],
 })
 export class PaymentModule {}

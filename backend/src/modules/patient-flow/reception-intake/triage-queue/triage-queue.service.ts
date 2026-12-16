@@ -27,7 +27,7 @@ export class TriageQueueService {
    * hiệu là trách nhiệm của module vitals, KHÔNG xử lý ở đây.
    *
    * Chống race condition sinh queueOrder theo pattern BẮT BUỘC của
-   * QueueTicketService.issueTicketForAppointment: (1) pg_advisory_xact_lock theo key
+   * QueueTicketService (createTicket): (1) pg_advisory_xact_lock theo key
    * ngày để serialize các transaction cùng sinh số trong ngày (schema v2: 1 chuyên khoa, hàng đợi triage
    * chung); (2) bắt lỗi unique constraint P2002 ([triageQueueDate, queueOrder]) và retry 1 lần, phòng
    * trường hợp advisory lock không khả dụng.

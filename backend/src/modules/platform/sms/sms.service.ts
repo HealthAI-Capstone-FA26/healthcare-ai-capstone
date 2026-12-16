@@ -14,14 +14,6 @@ export class SmsService {
     );
   }
 
-  async sendGuestAppointmentOtpSms(phoneNumber: string, otp: string): Promise<void> {
-    await this.send(
-      phoneNumber,
-      `Ma OTP xac thuc dat lich kham cua ban la: ${otp}. Vui long khong chia se ma nay.`,
-    );
-  }
-
-  /** SMS thông báo tự do (worker thông báo SE07 gọi). Dùng chung provider với OTP — hiện vẫn là mock.*/
   async sendText(phoneNumber: string, message: string): Promise<void> {
     await this.send(phoneNumber, message);
   }

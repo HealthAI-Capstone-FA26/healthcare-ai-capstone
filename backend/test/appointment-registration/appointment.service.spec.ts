@@ -17,6 +17,7 @@ const makeSlot = (over: Record<string, any> = {}) => ({
   capacity: 1,
   bookedCount: 0,
   slotStartTime: FUTURE,
+  slotEndTime: new Date('2099-01-01T10:00:00.000Z'),
   schedule: { doctorId: 'doc-01' },
   ...over,
 });
@@ -25,7 +26,7 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
   let service: AppointmentService;
   let prisma: any;
   let patientService: any;
-  let queueTicketService: any;
+  let paymentService: any;
 
   beforeEach(() => {
     prisma = {
@@ -37,8 +38,11 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
     patientService = {};
-    queueTicketService = { issueTicketForAppointment: jest.fn() };
-    service = new AppointmentService(prisma, patientService, queueTicketService);
+    paymentService = {
+      startOnlinePrepay: jest.fn().mockResolvedValue({ invoice: { invoiceId: 'inv-01' }, payment: { type: 'payos' } }),
+    };
+    const configService: any = { get: () => 'test-secret' };
+    service = new AppointmentService(prisma, patientService, paymentService, configService);
   });
 
   afterEach(() => jest.useRealTimers());
@@ -62,38 +66,23 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       prisma.appointment.create.mockImplementation(async ({ data }: any) => ({ appointmentId: 'apt-01', ...data }));
     });
 
-    it('UTCID01 [N]: books a free slot -> appointment pending/online, seatCounted, bookedCount +1, slot stays free while capacity remains', async () => {
+    it('UTCID01 [N]: tạo lịch pending CHƯA giữ chỗ, rồi lập invoice + QR, trả accessToken', async () => {
       const slots = setSlot({ capacity: 2, bookedCount: 0 });
 
       const result = await service.createOnline(dto, user);
 
-      expect(result).toMatchObject({ status: 'pending', bookingChannel: 'online', patientId: 'pat-01', bookedByUserId: 'user-01', seatCounted: true });
-      expect(slots['slot-01']).toMatchObject({ bookedCount: 1, status: 'free' });
-    });
-
-    it('UTCID02 [B]: booking the last seat flips slot free -> full', async () => {
-      const slots = setSlot({ capacity: 1, bookedCount: 0 });
-
-      await service.createOnline(dto, user);
-
-      expect(slots['slot-01']).toMatchObject({ bookedCount: 1, status: 'full' });
-    });
-
-    it('[B]: booking the last seat when the pre-read count is stale still flips to full (counts from DB, not the pre-transaction read)', async () => {
-      // findUnique đọc bookedCount = 0 (số cũ), nhưng trong DB đã có 1 người đặt trước -> người này lấy chỗ cuối.
-      const slots = setSlot({ capacity: 2, bookedCount: 0 });
-      slots['slot-01'].bookedCount = 1;
-
-      await service.createOnline(dto, user);
-
-      expect(slots['slot-01']).toMatchObject({ bookedCount: 2, status: 'full' });
+      expect(result).toMatchObject({ status: 'pending', bookingChannel: 'online', patientId: 'pat-01', bookedByUserId: 'user-01', seatCounted: false });
+      expect(result.payment).toEqual({ type: 'payos' });
+      expect(result.accessToken).toEqual(expect.any(String));
+      expect(paymentService.startOnlinePrepay).toHaveBeenCalledWith('apt-01');
+      expect(slots['slot-01'].bookedCount).toBe(0);
     });
 
     it('UTCID03 [A]: throws NotFoundException when patient profile does not exist', async () => {
       prisma.patient.findUnique.mockResolvedValue(null);
 
       await expect(service.createOnline(dto, user)).rejects.toThrow(NotFoundException);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.appointment.create).not.toHaveBeenCalled();
     });
 
     it('UTCID04 [A]: throws ForbiddenException when patient profile is not linked to the current account', async () => {
@@ -123,37 +112,28 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       expect(prisma.appointment.create).not.toHaveBeenCalled();
     });
 
-    it('UTCID07 [A]: race condition - slot filled between check and update -> ConflictException', async () => {
-      const slots = setSlot();
-      // Người khác lấy mất chỗ cuối giữa lúc đọc và lúc giữ chỗ
-      slots['slot-01'].bookedCount = 1;
-      slots['slot-01'].status = 'full';
-
-      await expect(service.createOnline(dto, user)).rejects.toThrow(ConflictException);
-    });
-
     it('UTCID08 [A]: slot that already started in the past is rejected', async () => {
       prisma.appointmentSlot.findUnique.mockResolvedValue(makeSlot({ slotStartTime: PAST }));
 
       await expect(service.createOnline(dto, user)).rejects.toThrow(BadRequestException);
     });
 
-    it('UTCID09 [B]: slotStartTime exactly equal to "now" is rejected, one second later is accepted', async () => {
+    it('UTCID09 [B]: còn đúng 60 phút thì đặt được, còn 59 phút thì bị từ chối', async () => {
       jest.useFakeTimers({ now: new Date('2026-11-20T03:00:00.000Z') });
-      const now = getHospitalWallClockNow();
+      const now = getHospitalWallClockNow().getTime();
 
-      setSlot({ slotStartTime: now, capacity: 2 });
+      setSlot({ slotStartTime: new Date(now + 59 * 60_000), capacity: 2 });
       await expect(service.createOnline(dto, user)).rejects.toThrow(BadRequestException);
 
-      setSlot({ slotStartTime: new Date(now.getTime() + 1000), capacity: 2 });
+      setSlot({ slotStartTime: new Date(now + 60 * 60_000), capacity: 2 });
       await expect(service.createOnline(dto, user)).resolves.toMatchObject({ status: 'pending' });
     });
   });
 
   // ---------------------------------------------------------------- confirm
   describe('confirm', () => {
-    it('UTCID01 [N]: pending -> confirmed when at least one active nurse exists', async () => {
-      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', status: 'pending' });
+    it('UTCID01 [N]: pending -> confirmed (non-online) when at least one active nurse exists', async () => {
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', bookingChannel: 'walk_in', status: 'pending' });
       prisma.user.findFirst.mockResolvedValue({ userId: 'nurse-01' });
       prisma.appointment.update.mockResolvedValue({ appointmentId: 'apt-01', status: 'confirmed' });
 
@@ -163,8 +143,15 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       expect(prisma.appointment.update).toHaveBeenCalledWith({ where: { appointmentId: 'apt-01' }, data: { status: 'confirmed' } });
     });
 
+    it('UTCID01b [A]: rejects online appointments (online must be confirmed via payment or stuck-payment API)', async () => {
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', bookingChannel: 'online', status: 'pending' });
+
+      await expect(service.confirm('apt-01')).rejects.toThrow(BadRequestException);
+      expect(prisma.appointment.update).not.toHaveBeenCalled();
+    });
+
     it('UTCID02 [A]: blocked when no active nurse exists', async () => {
-      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', status: 'pending' });
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', bookingChannel: 'walk_in', status: 'pending' });
       prisma.user.findFirst.mockResolvedValue(null);
 
       await expect(service.confirm('apt-01')).rejects.toThrow(BadRequestException);
@@ -172,7 +159,7 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
     });
 
     it('UTCID03 [A]: invalid transition checked_in -> confirmed is rejected', async () => {
-      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', status: 'checked_in' });
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01', bookingChannel: 'walk_in', status: 'checked_in' });
       prisma.user.findFirst.mockResolvedValue({ userId: 'nurse-01' });
 
       await expect(service.confirm('apt-01')).rejects.toThrow(BadRequestException);
@@ -182,44 +169,6 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       prisma.appointment.findUnique.mockResolvedValue(null);
 
       await expect(service.confirm('nope')).rejects.toThrow(NotFoundException);
-    });
-  });
-
-  // ---------------------------------------------------------------- checkIn (ticket A)
-  describe('checkIn', () => {
-    const onlineConfirmed = { appointmentId: 'apt-01', bookingChannel: 'online', status: 'confirmed' };
-
-    it('UTCID01 [N]: confirmed online appointment gets a ticket with prefix A (status stays confirmed)', async () => {
-      prisma.appointment.findUnique.mockResolvedValue(onlineConfirmed);
-      prisma.queueTicket.findUnique.mockResolvedValue(null);
-      queueTicketService.issueTicketForAppointment.mockResolvedValue({ ticketPrefix: 'A', ticketNumber: 1, status: 'waiting' });
-
-      const result = await service.checkIn('apt-01');
-
-      expect(queueTicketService.issueTicketForAppointment).toHaveBeenCalledWith(prisma, onlineConfirmed, 'A');
-      expect(result.queueTicket).toMatchObject({ ticketPrefix: 'A', status: 'waiting' });
-      expect(prisma.appointment.update).not.toHaveBeenCalled();
-    });
-
-    it('UTCID02 [A]: walk_in appointments cannot use check-in', async () => {
-      prisma.appointment.findUnique.mockResolvedValue({ ...onlineConfirmed, bookingChannel: 'walk_in' });
-
-      await expect(service.checkIn('apt-01')).rejects.toThrow(BadRequestException);
-      expect(queueTicketService.issueTicketForAppointment).not.toHaveBeenCalled();
-    });
-
-    it('UTCID03 [A]: appointment not yet confirmed cannot check in', async () => {
-      prisma.appointment.findUnique.mockResolvedValue({ ...onlineConfirmed, status: 'pending' });
-
-      await expect(service.checkIn('apt-01')).rejects.toThrow(BadRequestException);
-    });
-
-    it('UTCID04 [A]: second check-in is rejected when a ticket already exists', async () => {
-      prisma.appointment.findUnique.mockResolvedValue(onlineConfirmed);
-      prisma.queueTicket.findUnique.mockResolvedValue({ ticketId: 't-1' });
-
-      await expect(service.checkIn('apt-01')).rejects.toThrow(BadRequestException);
-      expect(queueTicketService.issueTicketForAppointment).not.toHaveBeenCalled();
     });
   });
 
@@ -381,7 +330,7 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       await expect(
         service.rescheduleFollowUp('apt-01', { slotId: 'slot-new' } as any, { userId: 'stranger', permissions: [] } as any),
       ).rejects.toThrow(ForbiddenException);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+      expect(prisma.appointment.create).not.toHaveBeenCalled();
     });
 
     it('UTCID05 [A]: checked_in follow-up can no longer be rescheduled', async () => {

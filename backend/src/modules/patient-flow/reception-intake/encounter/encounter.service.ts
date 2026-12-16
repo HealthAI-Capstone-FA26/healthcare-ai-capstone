@@ -55,11 +55,11 @@ export class EncounterService {
   ) {
     // Appointment ở case "matched nhưng chưa xác nhận" (guest booking, xem
     // GuestAppointmentService/Phase 1-2) có patientId = null cho tới khi lễ tân đối chiếu qua
-    // POST /appointment/sync-patient (Phase 3). Encounter.patientId là bắt buộc (not null) nên
+    // POST /appointments/:id/create-patient. Encounter.patientId là bắt buộc (not null) nên
     // KHÔNG được tạo encounter khi chưa có patientId thật.
     if (!appointment.patientId) {
       throw new BadRequestException(
-        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng đồng bộ (sync-patient) trước khi check-in',
+        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng tạo/gắn hồ sơ bệnh nhân trước khi check-in',
       );
     }
 
@@ -235,70 +235,79 @@ export class EncounterService {
       });
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const priority =
-        (
-          await tx.appointment.findUnique({
-            where: { appointmentId: encounter.appointmentId },
-            select: { priority: true },
-          })
-        )?.priority ?? 'normal';
+    return this.prisma.$transaction((tx) =>
+      this.completeRegistrationInTx(tx, { encounterId, appointmentId: encounter.appointmentId }),
+    );
+  }
 
-      // CAS: kiểm tra lại status = ARRIVED NGAY TRONG transaction. Check ở đầu hàm nằm ngoài
-      // transaction nên 2 request đồng thời đều có thể vượt qua; request đến sau sẽ chờ row lock,
-      // thấy status đã đổi -> không khớp where -> bị từ chối, không enqueue trùng.
-      const updatedEncounter = await tx.encounter
-        .update({
-          where: { encounterId, status: EncounterStatus.ARRIVED },
-          data: { status: EncounterStatus.REGISTERED, registeredAt: new Date() },
+  /**
+   * Thân transaction DÙNG CHUNG của hoàn tất đăng ký (gọi từ completeRegistration và từ check-in online, phase 5):
+   * lấy priority, CAS 'arrived' -> 'registered', patient 'draft' -> 'main' (đã 'main' thì giữ nguyên) rồi enqueue triage.
+   * Người gọi tự đảm bảo điều kiện đầu vào (chief complaint, danh tính, phí khám, consent) trước khi gọi.
+   */
+  async completeRegistrationInTx(
+    tx: Prisma.TransactionClient,
+    target: { encounterId: string; appointmentId: string },
+  ) {
+    const { encounterId, appointmentId } = target;
+    const priority =
+      (
+        await tx.appointment.findUnique({
+          where: { appointmentId },
+          select: { priority: true },
         })
-        .catch((error) => {
-          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-            throw new BadRequestException(
-              "Encounter vừa được hoàn tất đăng ký bởi thao tác khác (không còn ở trạng thái 'arrived')",
-            );
-          }
-          throw error;
-        });
+      )?.priority ?? 'normal';
 
-      // Hoàn tất đăng ký -> hồ sơ bệnh nhân (draft) trở thành chính thức (main), cùng transaction
-      // với việc đưa vào triage queue. Chỉ đổi khi đang 'draft' (online đã main thì bỏ qua).
-      await tx.patient.updateMany({
-        where: { patientId: updatedEncounter.patientId, status: PatientStatus.DRAFT },
-        data: { status: PatientStatus.MAIN },
+    // CAS: kiểm tra lại status = ARRIVED NGAY TRONG transaction. Check ở đầu hàm nằm ngoài
+    // transaction nên 2 request đồng thời đều có thể vượt qua; request đến sau sẽ chờ row lock,
+    // thấy status đã đổi -> không khớp where -> bị từ chối, không enqueue trùng.
+    const updatedEncounter = await tx.encounter
+      .update({
+        where: { encounterId, status: EncounterStatus.ARRIVED },
+        data: { status: EncounterStatus.REGISTERED, registeredAt: new Date() },
+      })
+      .catch((error) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+          throw new BadRequestException(
+            "Encounter vừa được hoàn tất đăng ký bởi thao tác khác (không còn ở trạng thái 'arrived')",
+          );
+        }
+        throw error;
       });
 
-      const triageQueueEntry = await this.triageQueueService.enqueue(
-        tx,
-        updatedEncounter,
-        priority,
-      );
-
-      const nurseUser = tx.user?.findUnique
-        ? await tx.user.findUnique({
-            where: { userId: triageQueueEntry.assignedNurseUserId },
-            select: {
-              userId: true,
-              email: true,
-              profile: { select: { fullName: true } },
-            },
-          })
-        : null;
-
-      const assignedNurse = {
-        userId: triageQueueEntry.assignedNurseUserId,
-        email: nurseUser?.email ?? null,
-        fullName: nurseUser?.profile?.fullName ?? null,
-      };
-      const nurseDisplayName = assignedNurse.fullName ?? assignedNurse.email ?? assignedNurse.userId;
-
-      return {
-        encounter: updatedEncounter,
-        triageQueueEntry,
-        assignedNurse,
-        message: `Đã phân công bệnh nhân cho y tá ${nurseDisplayName} (thứ tự triage #${triageQueueEntry.queueOrder})`,
-      };
+    // Hoàn tất đăng ký -> hồ sơ bệnh nhân (draft) trở thành chính thức (main), cùng transaction
+    // với việc đưa vào triage queue. Chỉ đổi khi đang 'draft' (online đã main thì bỏ qua).
+    await tx.patient.updateMany({
+      where: { patientId: updatedEncounter.patientId, status: PatientStatus.DRAFT },
+      data: { status: PatientStatus.MAIN },
     });
+
+    const triageQueueEntry = await this.triageQueueService.enqueue(tx, updatedEncounter, priority);
+
+    const nurseUser = tx.user?.findUnique
+      ? await tx.user.findUnique({
+          where: { userId: triageQueueEntry.assignedNurseUserId },
+          select: {
+            userId: true,
+            email: true,
+            profile: { select: { fullName: true } },
+          },
+        })
+      : null;
+
+    const assignedNurse = {
+      userId: triageQueueEntry.assignedNurseUserId,
+      email: nurseUser?.email ?? null,
+      fullName: nurseUser?.profile?.fullName ?? null,
+    };
+    const nurseDisplayName = assignedNurse.fullName ?? assignedNurse.email ?? assignedNurse.userId;
+
+    return {
+      encounter: updatedEncounter,
+      triageQueueEntry,
+      assignedNurse,
+      message: `Đã phân công bệnh nhân cho y tá ${nurseDisplayName} (thứ tự triage #${triageQueueEntry.queueOrder})`,
+    };
   }
 
   /**

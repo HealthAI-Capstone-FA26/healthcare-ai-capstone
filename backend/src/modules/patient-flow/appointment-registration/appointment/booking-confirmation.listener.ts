@@ -1,0 +1,85 @@
+import { Injectable, Logger } from '@nestjs/common';
+import { OnEvent } from '@nestjs/event-emitter';
+import { PrismaService } from '../../../../../prisma/prisma.service';
+import { RedisService } from '../../../../redis/redis.service';
+import { MailService } from '../../../platform/mail/mail.service';
+import { InvoiceService } from '../../../payment/invoice/invoice.service';
+import {
+  PREPAID_APPOINTMENT_CONFIRMED_EVENT,
+  PrepaidAppointmentConfirmedEvent,
+} from '../../../payment/payment/events/prepaid-appointment-confirmed.event';
+import { bookingEmailKey } from './booking-access.util';
+
+/** Sau khi lịch online được trả trước và 'confirmed': gửi mail bill (PDF) + giấy hẹn. Lỗi chỉ ghi log. */
+@Injectable()
+export class BookingConfirmationListener {
+  private readonly logger = new Logger(BookingConfirmationListener.name);
+
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly redis: RedisService,
+    private readonly mailService: MailService,
+    private readonly invoiceService: InvoiceService,
+  ) {}
+
+  @OnEvent(PREPAID_APPOINTMENT_CONFIRMED_EVENT)
+  async handle(event: PrepaidAppointmentConfirmedEvent): Promise<void> {
+    try {
+      const appointment = await this.prisma.appointment.findUnique({
+        where: { appointmentId: event.appointmentId },
+        include: { patient: true, doctor: true, slot: true },
+      });
+      if (!appointment?.slot || !appointment.patient) return;
+
+      const bookingEmail = await this.redis
+        .getClient()
+        .get(bookingEmailKey(event.appointmentId))
+        .catch(() => null);
+      let to = bookingEmail || appointment.patient.email?.trim();
+      if (!to && appointment.bookedByUserId) {
+        const booker = await this.prisma.user.findUnique({
+          where: { userId: appointment.bookedByUserId },
+          select: { email: true },
+        });
+        to = booker?.email;
+      }
+      if (!to) return;
+
+      const invoice = await this.invoiceService.findById(event.invoiceId);
+      await this.mailService.sendOnlineBookingSuccessMail({
+        to,
+        appointmentCode: appointment.appointmentCode,
+        patientName: appointment.patient.fullName,
+        patientSubLabel: appointment.patient.patientCode,
+        doctorName:
+          [appointment.doctor?.title, appointment.doctor?.fullName].filter(Boolean).join(' ') ||
+          'Bác sĩ chuyên khoa Tim mạch',
+        slotStartTime: appointment.slot.slotStartTime,
+        slotEndTime: appointment.slot.slotEndTime,
+        reasonForVisit: appointment.reasonForVisit,
+        isGuest: !appointment.bookedByUserId,
+        invoiceCode: invoice.invoiceCode,
+        paidAmount: Number(invoice.totalAmount),
+        attachment: await this.loadInvoicePdf(event.invoiceId, invoice.invoiceCode),
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Không gửi được mail giấy hẹn cho lịch ${event.appointmentId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  // Không lấy được PDF thì vẫn gửi giấy hẹn (không đính kèm).
+  private async loadInvoicePdf(invoiceId: string, invoiceCode: string) {
+    try {
+      const { url } = await this.invoiceService.getOrGeneratePdfUrl(invoiceId);
+      const response = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const content = Buffer.from(await response.arrayBuffer()).toString('base64');
+      return { name: `${invoiceCode}.pdf`, content };
+    } catch (err) {
+      this.logger.warn(`Không đính kèm được PDF hoá đơn ${invoiceCode}: ${(err as Error).message}`);
+      return undefined;
+    }
+  }
+}

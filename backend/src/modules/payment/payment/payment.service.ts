@@ -6,10 +6,25 @@ import {
   Logger,
   NotFoundException,
   Optional,
+  ServiceUnavailableException,
   UnauthorizedException,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomInt } from 'crypto';
+import * as QRCode from 'qrcode';
+import { AppointmentStatus } from '../../../common/utils/appointment-status.util';
+import {
+  assertNotAwaitingPrepay,
+  assertSlotOpenForOnline,
+  confirmPrepaidAppointment,
+  isAwaitingPrepay,
+} from '../../../common/utils/online-prepay.util';
+import { buildVietQrString } from '../../../common/utils/vietqr.util';
+import {
+  PREPAID_APPOINTMENT_CONFIRMED_EVENT,
+  PrepaidAppointmentConfirmedEvent,
+} from './events/prepaid-appointment-confirmed.event';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
@@ -23,6 +38,35 @@ import { ConfirmCashPaymentDto } from './dtos/confirm-cash-payment.dto';
 import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-payment.dto';
 import { PayOsWebhookDto } from './dtos/payos-webhook.dto';
 import { PAYMENT_GATEWAY_PORT, PaymentGatewayPort } from './ports/payment-gateway.port';
+
+// Link PayOS của lịch online trả trước hết hạn sau 10 phút.
+const PREPAY_LINK_TTL_SECONDS = 10 * 60;
+
+/** Phản hồi QR cho lịch online: link PayOS, hoặc QR tĩnh khi PayOS lỗi. */
+export type PrepayQr =
+  | {
+      type: 'payos';
+      paymentId: string;
+      amount: number;
+      expiresAt: string;
+      checkoutUrl: string;
+      qrCode?: string;
+      accountNumber?: string;
+      accountName?: string;
+      bin?: string;
+      description: string;
+    }
+  | {
+      type: 'static';
+      checkoutUrl?: undefined;
+      amount: number;
+      bin: string;
+      accountNumber: string;
+      accountName: string;
+      description: string;
+      qrData: string;
+      qrImage: string; // data URL base64
+    };
 
 /**
  * Phase 3: 'cash'. Phase 7 nối thêm 'bank_transfer' (PayOS) ở cuối file — §3.2b, §3.3, §4.
@@ -41,6 +85,8 @@ export class PaymentService {
     private readonly paymentGateway: PaymentGatewayPort,
     @Optional()
     private readonly notificationDispatcher?: NotificationDispatcherService,
+    @Optional()
+    private readonly eventEmitter?: EventEmitter2,
   ) {}
 
   /** POST /payments/cash — §3.2a. */
@@ -52,6 +98,8 @@ export class PaymentService {
         `Chỉ có thể thanh toán hoá đơn đang ở trạng thái 'pending', hoá đơn này đang '${invoice.status}'.`,
       );
     }
+
+    await assertNotAwaitingPrepay(this.prisma, invoice.appointmentId);
 
     const totalPaid = invoice.payments
       .filter((p) => p.status === 'success')
@@ -93,6 +141,12 @@ export class PaymentService {
         `Giao dịch đang ở trạng thái '${payment.status}', chỉ có thể xác nhận khi đang 'pending'.`,
       );
     }
+
+    const invoice = await this.prisma.invoice.findUnique({
+      where: { invoiceId: payment.invoiceId },
+      select: { appointmentId: true },
+    });
+    await assertNotAwaitingPrepay(this.prisma, invoice?.appointmentId);
 
     await this.prisma.payment.update({
       where: { paymentId },
@@ -147,9 +201,195 @@ export class PaymentService {
       throw new BadRequestException('Hoá đơn đã được thanh toán đủ.');
     }
 
+    // Lịch online trả trước: đi chung luồng QR của đặt lịch (hạn 10 phút, huỷ link cũ, kiểm tra slot).
+    if (invoice.appointmentId) {
+      const appointment = await this.prisma.appointment.findUnique({
+        where: { appointmentId: invoice.appointmentId },
+        select: { bookingChannel: true, status: true, seatCounted: true },
+      });
+      if (isAwaitingPrepay(appointment)) {
+        return this.createOnlinePrepayQr(invoice.appointmentId);
+      }
+    }
+
+    const link = await this.issuePayOsLink(invoice, remaining);
+    if ('error' in link) throw link.error;
+    return link;
+  }
+
+  /**
+   * Đặt lịch online: lập invoice phí khám rồi tạo QR. Lập invoice lỗi thì huỷ luôn lịch vừa tạo
+   * (chưa giữ chỗ nên không phải trả chỗ). Tạo QR lỗi thì vẫn giữ lịch, bệnh nhân bấm tạo lại.
+   */
+  async startOnlinePrepay(appointmentId: string) {
+    let invoice: Awaited<ReturnType<InvoiceService['generate']>>;
+    try {
+      invoice = await this.invoiceService.generate({ appointmentId });
+    } catch (err) {
+      await this.prisma.appointment.update({
+        where: { appointmentId },
+        data: {
+          status: AppointmentStatus.CANCELLED,
+          cancelledAt: new Date(),
+          cancelReason: 'invoice_generation_failed',
+        },
+      });
+      throw err;
+    }
+
+    let payment: PrepayQr | null = null;
+    try {
+      payment = await this.createOnlinePrepayQr(appointmentId);
+    } catch (err) {
+      this.logger.error(`Không tạo được QR cho lịch ${appointmentId}: ${(err as Error).message}`);
+    }
+
+    return {
+      invoice: {
+        invoiceId: invoice.invoiceId,
+        invoiceCode: invoice.invoiceCode,
+        totalAmount: Number(invoice.totalAmount),
+      },
+      payment,
+    };
+  }
+
+  /** Tạo / tạo lại QR cho lịch online chưa trả. Người gọi tự kiểm tra quyền (token guest hoặc chủ hoá đơn). */
+  async createOnlinePrepayQr(appointmentId: string): Promise<PrepayQr> {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      include: { slot: { include: { schedule: true } } },
+    });
+    if (!appointment || appointment.status !== AppointmentStatus.PENDING || !isAwaitingPrepay(appointment)) {
+      throw new BadRequestException('Lịch hẹn không còn ở trạng thái chờ thanh toán');
+    }
+    assertSlotOpenForOnline(appointment.slot, appointment.doctorId);
+
+    const invoice = await this.prisma.invoice.findFirst({
+      where: { appointmentId, status: 'pending' },
+      include: { payments: { include: { gatewayTransaction: true } } },
+    });
+    if (!invoice) {
+      throw new NotFoundException('Không tìm thấy hoá đơn chờ thanh toán của lịch hẹn');
+    }
+    if (invoice.payments.some((p) => p.status === 'success')) {
+      throw new BadRequestException('Đã nhận được tiền cho lịch này, vui lòng chờ lễ tân xử lý');
+    }
+
+    // Huỷ link cũ trước khi tạo mới để bệnh nhân không trả 2 lần.
+    for (const old of invoice.payments) {
+      if (old.paymentMethod === 'bank_transfer' && old.status === 'pending') {
+        await this.retirePendingPayment(old);
+      }
+    }
+
+    const amount = Number(invoice.totalAmount);
+    const expiredAt = Math.floor(Date.now() / 1000) + PREPAY_LINK_TTL_SECONDS; // giờ thật (PayOS), không phải giờ "UTC giả"
+    const link = await this.issuePayOsLink(invoice, amount, expiredAt);
+    if (!('error' in link)) {
+      return { type: 'payos', amount, expiresAt: new Date(expiredAt * 1000).toISOString(), ...link };
+    }
+    return this.buildStaticQr(amount, appointment.appointmentCode);
+  }
+
+  /** Slot vừa đầy: huỷ (best-effort) các link QR còn lại của slot. */
+  async cancelPendingLinksForSlot(slotId: string): Promise<void> {
+    const payments = await this.prisma.payment.findMany({
+      where: {
+        paymentMethod: 'bank_transfer',
+        status: 'pending',
+        invoice: {
+          appointment: { slotId, bookingChannel: 'online', status: AppointmentStatus.PENDING, seatCounted: false },
+        },
+      },
+      include: { gatewayTransaction: true },
+    });
+    for (const payment of payments ?? []) {
+      await this.retirePendingPayment(payment).catch((err) =>
+        this.logger.warn(`Không huỷ được link của Payment ${payment.paymentId}: ${(err as Error).message}`),
+      );
+    }
+  }
+
+  /**
+   * Huỷ (best-effort) các link PayOS còn pending của 1 appointment và đánh Payment pending -> 'failed'.
+   * Dùng khi cron huỷ lịch online chưa trả tiền (phase 6). Nếu PayOS báo đã PAID thì ghi nhận thay vì huỷ.
+   */
+  async cancelPendingLinksForAppointment(appointmentId: string): Promise<void> {
+    const payments = await this.prisma.payment.findMany({
+      where: {
+        status: 'pending',
+        invoice: { appointmentId },
+      },
+      include: { gatewayTransaction: true },
+    });
+    for (const payment of payments ?? []) {
+      await this.retirePendingPayment(payment).catch((err) =>
+        this.logger.warn(`Không huỷ được link của Payment ${payment.paymentId}: ${(err as Error).message}`),
+      );
+    }
+  }
+
+  // Huỷ link PayOS và đánh Payment 'failed'. Nếu PayOS báo link đã PAID thì ghi nhận tiền thay vì huỷ.
+  private async retirePendingPayment(payment: {
+    paymentId: string;
+    invoiceId: string;
+    amount: unknown;
+    gatewayTransaction: { gatewayTransactionId: string; requestPayload: unknown } | null;
+  }): Promise<void> {
+    const orderCode = (payment.gatewayTransaction?.requestPayload as any)?.orderCode;
+    if (orderCode) {
+      const cancelled = await this.paymentGateway.cancelPaymentLink?.(orderCode, 'Huỷ link cũ');
+      if (!cancelled) {
+        const info = await this.paymentGateway.getPaymentLinkInformation(orderCode);
+        if (info?.status === 'PAID') {
+          await this.settleBankTransferPayment({
+            paymentId: payment.paymentId,
+            gatewayTransactionId: payment.gatewayTransaction!.gatewayTransactionId,
+            invoiceId: payment.invoiceId,
+            expectedAmount: Number(payment.amount),
+            gatewayPayload: info,
+            paidAmount: Number(info.amountPaid ?? info.amount),
+          });
+          throw new BadRequestException('Giao dịch trước đã được thanh toán, không tạo QR mới');
+        }
+      }
+    }
+    await this.prisma.payment.updateMany({
+      where: { paymentId: payment.paymentId, status: 'pending' },
+      data: { status: 'failed' },
+    });
+  }
+
+  private async buildStaticQr(amount: number, content: string): Promise<PrepayQr> {
+    const bin = this.configService.get<string>('VIETQR_BANK_BIN');
+    const accountNumber = this.configService.get<string>('VIETQR_ACCOUNT_NUMBER');
+    const accountName = this.configService.get<string>('VIETQR_ACCOUNT_NAME');
+    if (!bin || !accountNumber || !accountName) {
+      throw new ServiceUnavailableException('Cổng thanh toán đang lỗi, vui lòng thử lại sau');
+    }
+    const qrData = buildVietQrString({ bankBin: bin, accountNumber, amount, content });
+    return {
+      type: 'static',
+      amount,
+      bin,
+      accountNumber,
+      accountName,
+      description: content,
+      qrData,
+      qrImage: await QRCode.toDataURL(qrData),
+    };
+  }
+
+  // Tạo Payment pending + link PayOS. Gọi PayOS lỗi -> Payment 'failed' và trả { error } cho caller quyết định.
+  private async issuePayOsLink(
+    invoice: { invoiceId: string; invoiceCode: string },
+    remaining: number,
+    expiredAt?: number,
+  ) {
     const payment = await this.prisma.payment.create({
       data: {
-        invoiceId: dto.invoiceId,
+        invoiceId: invoice.invoiceId,
         paymentMethod: 'bank_transfer',
         amount: remaining,
         status: 'pending',
@@ -178,6 +418,7 @@ export class PaymentService {
         description,
         cancelUrl,
         returnUrl,
+        ...(expiredAt ? { expiredAt } : {}),
       });
       checkoutUrl = link.checkoutUrl;
       paymentLinkId = link.paymentLinkId;
@@ -192,7 +433,7 @@ export class PaymentService {
       // Tạo link PayOS thất bại -> đánh dấu luôn Payment 'pending' vừa tạo thành 'failed' để
       // không để lại rác, cho phép người dùng bấm thử lại (tạo Payment mới).
       await this.prisma.payment.update({ where: { paymentId: payment.paymentId }, data: { status: 'failed' } });
-      throw err;
+      return { error: err };
     }
 
     // §3.2b bước 6. initiatedAt bắt buộc theo schema (PaymentGatewayTransaction.initiatedAt: DateTime, không có default).
@@ -693,7 +934,7 @@ export class PaymentService {
       return false;
     }
 
-    await this.prisma.$transaction(async (tx) => {
+    const confirmed = await this.prisma.$transaction(async (tx) => {
       await tx.paymentGatewayTransaction.update({
         where: { gatewayTransactionId: params.gatewayTransactionId },
         data: {
@@ -706,9 +947,23 @@ export class PaymentService {
         where: { paymentId: params.paymentId, status: { not: 'success' } },
         data: { status: 'success', paidAt: new Date() },
       });
+      // Lịch online trả trước: giữ chỗ + 'confirmed' trong cùng transaction với việc ghi nhận tiền.
+      return confirmPrepaidAppointment(tx, params.invoiceId);
     });
 
     await this.invoiceService.markPaidIfSettled(params.invoiceId);
+    if (confirmed) {
+      // Sau commit: mail bill + giấy hẹn (listener), huỷ link còn lại nếu slot vừa đầy.
+      this.eventEmitter?.emit(
+        PREPAID_APPOINTMENT_CONFIRMED_EVENT,
+        new PrepaidAppointmentConfirmedEvent(confirmed.appointmentId, params.invoiceId),
+      );
+      if (confirmed.slotFull) {
+        await this.cancelPendingLinksForSlot(confirmed.slotId).catch((err) =>
+          this.logger.warn(`Không huỷ được link của slot ${confirmed.slotId}: ${(err as Error).message}`),
+        );
+      }
+    }
     return true;
   }
 

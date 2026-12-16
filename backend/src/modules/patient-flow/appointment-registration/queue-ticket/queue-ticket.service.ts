@@ -105,26 +105,6 @@ export class QueueTicketService {
     });
   }
 
-  /**
-   * Sinh ticketNumber tiếp theo theo (prefix, date) và tạo QueueTicket cho 1
-   * appointment vừa tạo. PHẢI chạy trong cùng transaction với bước tạo Appointment (nhận `tx`
-   * từ nơi gọi — xem AppointmentService.createAtHospital), 1 appointment at_hospital luôn đi
-   * kèm đúng 1 ticket, không tách rời 2 bước (Phase 5).
-   *
-   * Chống race condition 2 lớp: (1) advisory lock theo key (prefix, date) để
-   * serialize các transaction cùng sinh số cho cùng 1 ngày/kênh; (2) bắt lỗi vi phạm unique
-   * constraint DB ([ticketPrefix, ticketDate, ticketNumber]) và retry 1 lần, phòng
-   * trường hợp advisory lock không khả dụng (ví dụ chạy trên connection pooler không hỗ trợ).
-   */
-  /** @deprecated Vẫn được AppointmentService.checkIn cũ gọi; sẽ bị xoá ở phase 5 khi checkIn được viết lại. */
-  async issueTicketForAppointment(
-    tx: Prisma.TransactionClient,
-    appointment: Appointment,
-    prefix: QueueTicketPrefix,
-  ): Promise<QueueTicket> {
-    return this.createTicket(tx, prefix, appointment.appointmentId);
-  }
-
   // [MỚI] Bốc số at-hospital (prefix B): bệnh nhân chưa có hồ sơ/appointment gì cả, ticket giữ chỗ trong
   // KHUNG GIỜ (slot 120 phút) và trong hàng đợi (appointmentId = null). Appointment walk_in + patient được tạo
   // ngầm ở done().
@@ -453,19 +433,19 @@ export class QueueTicketService {
       patient: ticket.appointment?.patient ?? null,
       triageAssignment: triageEntry
         ? {
-            queueEntryId: triageEntry.queueEntryId,
-            queueOrder: triageEntry.queueOrder,
-            status: triageEntry.status,
-            priority: triageEntry.priority,
-            triageQueueDate: triageEntry.triageQueueDate,
-            nurse: triageEntry.assignedNurseUser
-              ? {
-                  userId: triageEntry.assignedNurseUser.userId,
-                  email: triageEntry.assignedNurseUser.email,
-                  fullName: triageEntry.assignedNurseUser.profile?.fullName ?? null,
-                }
-              : null,
-          }
+          queueEntryId: triageEntry.queueEntryId,
+          queueOrder: triageEntry.queueOrder,
+          status: triageEntry.status,
+          priority: triageEntry.priority,
+          triageQueueDate: triageEntry.triageQueueDate,
+          nurse: triageEntry.assignedNurseUser
+            ? {
+              userId: triageEntry.assignedNurseUser.userId,
+              email: triageEntry.assignedNurseUser.email,
+              fullName: triageEntry.assignedNurseUser.profile?.fullName ?? null,
+            }
+            : null,
+        }
         : null,
     };
   }
@@ -525,24 +505,24 @@ export class QueueTicketService {
       patient: appointment?.patient ?? null,
       doctorAssignment: doctorEntry
         ? {
-            queueEntryId: doctorEntry.queueEntryId,
-            queueOrder: doctorEntry.queueOrder,
-            status: doctorEntry.status,
-            priority: doctorEntry.priority,
-            intakeChannel: doctorEntry.intakeChannel,
-            doctorQueueDate: doctorEntry.doctorQueueDate,
-            doctor: doctorEntry.doctor,
-          }
+          queueEntryId: doctorEntry.queueEntryId,
+          queueOrder: doctorEntry.queueOrder,
+          status: doctorEntry.status,
+          priority: doctorEntry.priority,
+          intakeChannel: doctorEntry.intakeChannel,
+          doctorQueueDate: doctorEntry.doctorQueueDate,
+          doctor: doctorEntry.doctor,
+        }
         : fallbackDoctor
           ? {
-              queueEntryId: null,
-              queueOrder: null,
-              status: null,
-              priority: appointment?.priority ?? null,
-              intakeChannel: appointment?.bookingChannel === 'walk_in' ? 'walk_in' : 'online',
-              doctorQueueDate: null,
-              doctor: fallbackDoctor,
-            }
+            queueEntryId: null,
+            queueOrder: null,
+            status: null,
+            priority: appointment?.priority ?? null,
+            intakeChannel: appointment?.bookingChannel === 'walk_in' ? 'walk_in' : 'online',
+            doctorQueueDate: null,
+            doctor: fallbackDoctor,
+          }
           : null,
     };
   }
@@ -741,9 +721,9 @@ export class QueueTicketService {
       }
     } else if (appointment && !appointment.patientId) {
       // Appointment ở case "matched nhưng chưa xác nhận" (guest booking) có patientId = null cho tới
-      // khi lễ tân đối chiếu qua POST /appointment/sync-patient. Chặn sớm ở đây.
+      // khi lễ tân tạo hồ sơ qua POST /appointments/:id/create-patient. Chặn sớm ở đây.
       throw new BadRequestException(
-        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng đồng bộ (sync-patient) trước khi check-in',
+        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng tạo/gắn hồ sơ bệnh nhân trước khi check-in',
       );
     }
 
@@ -895,4 +875,4 @@ export class QueueTicketService {
     await this.emitQueueEvent(QUEUE_TICKET_EVENT.DONE, result.queueTicket);
     return { ...result, invoice };
   }
-}
+}
