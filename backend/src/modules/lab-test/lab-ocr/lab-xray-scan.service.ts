@@ -7,8 +7,7 @@ import { deleteFileFromS3 } from '../../../common/configs/upload.config';
 import { presignDiagnosticFile, uploadDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
 import { LabOcrEngine } from './ocr-engine.port';
 import { ChestXrayClassifier } from './chest-xray-classifier.port';
-import { extractChestXrayFeatures, prepareXrayImage } from './chest-xray-image.analyzer';
-import { validateChestXray } from './chest-xray.validator';
+import { runChestXrayPipeline } from './chest-xray.pipeline';
 
 /**
  * Bước 1 của luồng X-quang: KTV upload ảnh -> kiểm tra ảnh + OCR chữ cháy -> (đạt) lưu ảnh vào S3/MinIO + trả KHUNG NHẬP các tham số của dịch vụ
@@ -24,7 +23,7 @@ export class LabXrayScanService {
         private readonly labTaskService: LabTaskService,
         private readonly engine: LabOcrEngine,
         private readonly classifier: ChestXrayClassifier,
-    ) {}
+    ) { }
 
     async scan(taskId: string, file: Express.Multer.File | undefined, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
@@ -43,28 +42,27 @@ export class LabXrayScanService {
         if (task.result?.signedAt) throw new ConflictException('Kết quả đã được ký, không thể thay ảnh.');
         const patient = task.orderItem.order.encounter.patient;
 
-        // 1) ảnh + OCR chữ cháy trên phim
-        let prep;
+        // 1) ảnh màu -> xám, thử nhiều góc xoay, OCR chữ cháy, xác thực (xem chest-xray.pipeline.ts)
+        let result;
         try {
-            prep = await prepareXrayImage(file.buffer);
+            result = await runChestXrayPipeline(
+                file.buffer,
+                this.engine,
+                {
+                    patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
+                },
+                async (sha256) =>
+                    !!(await this.prisma.labOcrScan.findFirst({
+                        where: { imageSha256: sha256, status: 'accepted', scanKind: 'chest_xray', taskId: { not: taskId } },
+                        select: { scanId: true },
+                    })),
+            );
         } catch (e) {
             const m = (e as Error).message;
             if (m.startsWith('XRAY_IMAGE_INVALID:')) throw new BadRequestException(m.slice('XRAY_IMAGE_INVALID:'.length));
             throw e;
         }
-        const features = await extractChestXrayFeatures(file.buffer);
-        const doc = await this.engine.recognize(prep.processed, { psm: 11 });
-        doc.width = prep.processedWidth;
-        doc.height = prep.processedHeight;
-
-        const duplicate = await this.prisma.labOcrScan.findFirst({
-            where: { imageSha256: prep.sha256, status: 'accepted', scanKind: 'chest_xray', taskId: { not: taskId } },
-            select: { scanId: true },
-        });
-        const verdict = validateChestXray(features, doc, {
-            patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
-            imageUsedByOtherTask: !!duplicate,
-        });
+        const { verdict, orientation, prep, doc, rotationDeg } = result;
 
         // 2) mô hình phân loại (nếu có) — có quyền phủ quyết
         let classifierVerdict: { isChestXray: boolean; confidence: number } | null = null;
@@ -131,7 +129,7 @@ export class LabXrayScanService {
         return {
             scanId: scan.scanId,
             status: 'accepted' as const,
-            image: { url: imageUrl, expiresInSeconds: 900, width: prep.originalWidth, height: prep.originalHeight, sha256: prep.sha256 },
+            image: { url: imageUrl, expiresInSeconds: 900, width: prep.originalWidth, height: prep.originalHeight, sha256: prep.sha256, suggestedRotationDegrees: rotationDeg, wasColor: orientation.wasColor },
             validation: {
                 score: verdict.score,
                 confidence: verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low',

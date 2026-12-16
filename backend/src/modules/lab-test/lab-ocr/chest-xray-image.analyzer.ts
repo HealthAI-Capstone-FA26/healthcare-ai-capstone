@@ -35,22 +35,55 @@ export interface ChestXrayFeatures {
 
 const N = 256;
 
-export async function extractChestXrayFeatures(buffer: Buffer): Promise<ChestXrayFeatures> {
+const BASE = 640; // cạnh dài của ảnh làm việc khi thử các góc xoay
+
+interface WorkImage {
+    grey: Buffer; // ảnh xám, giữ tỉ lệ, cạnh dài = BASE
+    rgb: Buffer; // ảnh màu cùng kích thước (để đo mức "ảnh màu")
+    width: number;
+    height: number;
+    origWidth: number;
+    origHeight: number;
+}
+
+async function loadWorkImage(buffer: Buffer): Promise<WorkImage> {
     const meta = await sharp(buffer, { limitInputPixels: 80_000_000 }).rotate().toBuffer({ resolveWithObject: true });
-    const { width, height } = meta.info;
+    const base = sharp(meta.data).removeAlpha();
+    // ảnh màu -> xám 1 kênh (sharp .greyscale() vẫn xuất 3 kênh nếu không ép b-w)
+    const grey = await base.clone().greyscale().resize({ width: BASE, height: BASE, fit: 'inside' }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+    const rgb = await base.clone().resize({ width: BASE, height: BASE, fit: 'inside' }).raw().toBuffer();
+    return { grey: grey.data, rgb, width: grey.info.width, height: grey.info.height, origWidth: meta.info.width, origHeight: meta.info.height };
+}
 
-    // ảnh xám NxN (kéo giãn theo percentile để bỏ ảnh hưởng viền trắng/đen & text burned-in)
-    const grey = await sharp(meta.data).greyscale().resize(N, N, { fit: 'fill' }).raw().toBuffer();
-    const rgb = await sharp(meta.data).removeAlpha().resize(128, 128, { fit: 'fill' }).raw().toBuffer();
+interface RawGrey { data: Buffer; width: number; height: number }
 
-    let chroma = 0;
-    for (let i = 0; i < rgb.length; i += 3) {
-        const mx = Math.max(rgb[i], rgb[i + 1], rgb[i + 2]);
-        const mn = Math.min(rgb[i], rgb[i + 1], rgb[i + 2]);
-        if (mx - mn > 30) chroma++;
+/** Xoay ảnh xám theo chiều kim đồng hồ. Bội số 90°: xoay chính xác (đổi kích thước). Góc nhỏ: xoay + cắt về đúng kích thước cũ, góc trống tô bằng
+ *  giá trị trung vị 4 góc để không tạo cạnh giả làm sai lệch đặc trưng. */
+async function rotateRaw(img: RawGrey, deg: number): Promise<RawGrey> {
+    const d = ((deg % 360) + 360) % 360;
+    if (d === 0) return img;
+    const src = sharp(img.data, { raw: { width: img.width, height: img.height, channels: 1 } });
+    if (d % 90 === 0) {
+        const out = await src.rotate(d).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+        return { data: out.data, width: out.info.width, height: out.info.height };
     }
-    const chromaFraction = chroma / (rgb.length / 3);
+    const edge = [img.data[0], img.data[img.width - 1], img.data[(img.height - 1) * img.width], img.data[img.height * img.width - 1]].sort((a, b) => a - b);
+    const bg = Math.round((edge[1] + edge[2]) / 2);
+    const rotated = await src.rotate(d, { background: { r: bg, g: bg, b: bg } }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+    const rw = rotated.info.width, rh = rotated.info.height;
+    const left = Math.max(0, Math.round((rw - img.width) / 2)), top = Math.max(0, Math.round((rh - img.height) / 2));
+    const out = await sharp(rotated.data, { raw: { width: rw, height: rh, channels: 1 } })
+        .extract({ left, top, width: Math.min(img.width, rw - left), height: Math.min(img.height, rh - top) }).toColourspace('b-w').raw().toBuffer({ resolveWithObject: true });
+    return { data: out.data, width: out.info.width, height: out.info.height };
+}
 
+/** Đặc trưng trên 1 ảnh xám (kích thước bất kỳ). */
+async function featuresFromGrey(g: RawGrey, chromaFraction: number, orig: { w: number; h: number }): Promise<ChestXrayFeatures> {
+    const grey = await sharp(g.data, { raw: { width: g.width, height: g.height, channels: 1 } }).resize(N, N, { fit: 'fill' }).toColourspace('b-w').raw().toBuffer();
+    return computeFeatures(grey, chromaFraction, orig.w, orig.h);
+}
+
+function computeFeatures(grey: Buffer, chromaFraction: number, width: number, height: number): ChestXrayFeatures {
     let sum = 0, sumSq = 0, white = 0, dark = 0;
     for (const v of grey) { sum += v; sumSq += v * v; if (v > 235) white++; if (v < 25) dark++; }
     const total = grey.length;
@@ -77,10 +110,11 @@ export async function extractChestXrayFeatures(buffer: Buffer): Promise<ChestXra
     // profile cột trên vùng ngực (hàng 25–70%)
     const ry0 = Math.round(N * 0.25), ry1 = Math.round(N * 0.7);
     const col = new Array<number>(N).fill(0);
+    // bỏ pixel gần đen tuyệt đối (viền collimation, góc trống sau khi xoay): chúng không phải mô phổi và làm lệch profile
     for (let x = 0; x < N; x++) {
-        let s = 0;
-        for (let y = ry0; y < ry1; y++) s += at(x, y);
-        col[x] = s / (ry1 - ry0);
+        let s = 0, c = 0;
+        for (let y = ry0; y < ry1; y++) { const v = at(x, y); if (v > 6) { s += v; c++; } }
+        col[x] = c >= (ry1 - ry0) * 0.3 ? s / c : 0;
     }
     const avg = (a: number, b: number) => {
         let s = 0, c = 0;
@@ -119,6 +153,113 @@ export async function extractChestXrayFeatures(buffer: Buffer): Promise<ChestXra
     return { darkCorners, lateralFill, diaphragmStep, width, height, aspect: width / height, chromaFraction, whiteFraction: white / total, darkFraction: dark / total, mean, std, symmetry, lungContrast, lungContrastMin, lungBalance };
 }
 
+function chromaOf(rgb: Buffer): number {
+    let chroma = 0;
+    const px = rgb.length / 3;
+    for (let i = 0; i < rgb.length; i += 3) {
+        if (Math.max(rgb[i], rgb[i + 1], rgb[i + 2]) - Math.min(rgb[i], rgb[i + 1], rgb[i + 2]) > 30) chroma++;
+    }
+    return chroma / px;
+}
+
+/**
+ * Ngưỡng "có cấu trúc phim ngực thẳng": dùng chung cho chọn góc xoay và cho validator.
+ * mean>=40 && darkFraction<=0.65 loại phần lớn phim bộ phận khác (tay/cổ tay: nền đen chiếm đa số).
+ */
+export function chestStructureOk(f: ChestXrayFeatures, rotated = false): boolean {
+    // Khi phải XOAY ảnh mới đạt, ta đã thử nhiều góc nên dễ "trúng" ngẫu nhiên (tay, phim nghiêng...) -> đòi ngưỡng chặt hơn và phần bụng/hoành phải ở dưới.
+    const sym = rotated ? 0.3 : 0.25;
+    const lcm = rotated ? 0.3 : 0.25;
+    return (
+        f.symmetry >= sym && f.lungContrastMin >= lcm && f.lungBalance <= 1.3 && f.aspect >= 0.6 && f.aspect <= 1.6 &&
+        f.std >= 12 && f.mean >= 40 && f.mean <= 215 && f.darkFraction <= 0.65 && (!rotated || f.diaphragmStep >= -0.1)
+    );
+}
+
+/** Điểm "giống phim ngực thẳng đúng chiều" dùng để chọn góc xoay (không phải ngưỡng chấp nhận). */
+export function orientationScore(f: ChestXrayFeatures): number {
+    const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    return clamp(f.symmetry, -1, 1) + 0.5 * clamp(f.lungContrastMin, -1, 2) + 0.3 * clamp(f.diaphragmStep, -1, 1) - 0.3 * Math.max(0, f.lungBalance - 1);
+}
+
+export interface OrientationResult {
+    features: ChestXrayFeatures;
+    /** Xoay CÙNG chiều kim đồng hồ bao nhiêu độ để ảnh đứng thẳng (-180..180]. 0 = giữ nguyên. */
+    rotationDeg: number;
+    score: number;
+    scoreAtZero: number;
+    /** Ảnh gốc là ảnh màu (đã chuyển xám để phân tích/OCR). */
+    wasColor: boolean;
+    candidatesTried: number;
+}
+
+const QUARTERS = [0, 90, 180, 270];
+const COARSE_TILTS = [0, -25, -12, 12, 25];
+const REFINE_TILTS = [-6, -3, 3, 6];
+/** Chỉ xoay khi tốt hơn góc 0 đủ rõ — tránh xoay nhầm ảnh đã đứng thẳng. */
+const MIN_GAIN_TO_ROTATE = 0.2;
+
+const norm180 = (d: number) => {
+    const x = ((d % 360) + 360) % 360;
+    return x > 180 ? x - 360 : x;
+};
+
+/**
+ * Thử nhiều góc xoay (4 hướng × các độ nghiêng, rồi tinh chỉnh ±3/±6°) trên bản thu nhỏ và chọn góc làm ảnh giống phim ngực thẳng đứng nhất.
+ * Ảnh gốc KHÔNG bị thay đổi — chỉ trả `rotationDeg` để dùng khi OCR/hiển thị. Ảnh màu được chuyển xám ngay từ đầu.
+ */
+export async function findBestOrientation(buffer: Buffer): Promise<OrientationResult> {
+    const w = await loadWorkImage(buffer);
+    const wasColorFraction = chromaOf(w.rgb);
+    const base: RawGrey = { data: w.grey, width: w.width, height: w.height };
+    const evalAt = async (q: number, tilt: number) => {
+        const quarter = await rotateRaw(base, q);
+        const rotated = tilt === 0 ? quarter : await rotateRaw(quarter, tilt);
+        const f = await featuresFromGrey(rotated, wasColorFraction, { w: w.origWidth, h: w.origHeight });
+        return { f, score: orientationScore(f), deg: norm180(q + tilt) };
+    };
+    type Cand = Awaited<ReturnType<typeof evalAt>>;
+    // ưu tiên ứng viên ĐẠT cấu trúc ngực; trong cùng nhóm chọn điểm cao hơn
+    const better = (a: Cand, b: Cand) => {
+        const pa = chestStructureOk(a.f, Math.abs(a.deg) >= 3), pb = chestStructureOk(b.f, Math.abs(b.deg) >= 3);
+        return pa !== pb ? pa : a.score > b.score;
+    };
+    let best = await evalAt(0, 0);
+    const zero = best;
+    let tried = 1;
+    for (const q of QUARTERS) {
+        for (const t of COARSE_TILTS) {
+            if (q === 0 && t === 0) continue;
+            const c = await evalAt(q, t);
+            tried++;
+            if (better(c, best)) best = c;
+        }
+    }
+    // tinh chỉnh quanh ứng viên tốt nhất
+    const bestQ = Math.round(best.deg / 90) * 90;
+    const bestTilt = best.deg - bestQ;
+    for (const dt of REFINE_TILTS) {
+        const c = await evalAt(bestQ, bestTilt + dt);
+        tried++;
+        if (better(c, best)) best = c;
+    }
+    // chỉ xoay khi tốt hơn góc 0 đủ rõ (hoặc góc 0 không đạt mà góc mới đạt)
+    const zeroOk = chestStructureOk(zero.f);
+    const bestOk = chestStructureOk(best.f, Math.abs(best.deg) >= 3);
+    if (zeroOk ? best.score < zero.score + MIN_GAIN_TO_ROTATE : !bestOk) best = zero;
+    return { features: best.f, rotationDeg: best.deg, score: best.score, scoreAtZero: zero.score, wasColor: wasColorFraction > 0.5, candidatesTried: tried };
+}
+
+/** Đặc trưng tại một góc xoay cụ thể (dùng sau khi OCR đổi quyết định 0°/180°). */
+export async function extractChestXrayFeatures(buffer: Buffer, rotationDeg = 0): Promise<ChestXrayFeatures> {
+    const w = await loadWorkImage(buffer);
+    const base: RawGrey = { data: w.grey, width: w.width, height: w.height };
+    const q = Math.round(rotationDeg / 90) * 90;
+    const quarter = await rotateRaw(base, q);
+    const rotated = rotationDeg - q === 0 ? quarter : await rotateRaw(quarter, rotationDeg - q);
+    return featuresFromGrey(rotated, chromaOf(w.rgb), { w: w.origWidth, h: w.origHeight });
+}
+
 export interface PreparedXrayImage {
     /** Bản xám đã chuẩn hoá cho OCR chữ cháy (chữ trắng trên nền đen được đảo thành chữ đen nền trắng). */
     processed: Buffer;
@@ -133,7 +274,7 @@ const XRAY_MIN_SIDE = 400;
 const XRAY_MAX_SIDE = 12000;
 
 /** Kiểm tra + tiền xử lý ảnh X-quang. Không dùng độ nét Laplacian (phim mịn là bình thường). Ném Error('XRAY_IMAGE_INVALID:<lý do>'). */
-export async function prepareXrayImage(buffer: Buffer): Promise<PreparedXrayImage> {
+export async function prepareXrayImage(buffer: Buffer, rotationDeg = 0): Promise<PreparedXrayImage> {
     const { createHash } = await import('crypto');
     const sha256 = createHash('sha256').update(buffer).digest('hex');
     let rotated: { data: Buffer; info: sharp.OutputInfo };
@@ -149,9 +290,13 @@ export async function prepareXrayImage(buffer: Buffer): Promise<PreparedXrayImag
     if (Math.min(ow, oh) < XRAY_MIN_SIDE) throw new Error(`XRAY_IMAGE_INVALID:Ảnh quá nhỏ (${ow}×${oh}); cần cạnh ngắn tối thiểu ${XRAY_MIN_SIDE}px.`);
     if (Math.max(ow, oh) > XRAY_MAX_SIDE) throw new Error(`XRAY_IMAGE_INVALID:Ảnh quá lớn (${ow}×${oh}).`);
 
-    const grey = sharp(rotated.data).greyscale().normalise().resize({ width: 2000, withoutEnlargement: false, kernel: 'lanczos3' });
+    // ảnh màu -> xám (tăng độ nhận diện OCR); xoay theo góc đã tìm được (nền trống tô trung tính, mở rộng khung để không cắt chữ)
     const stats = await sharp(rotated.data).greyscale().stats();
     const dark = stats.channels[0].mean < 120;
+    const bg = dark ? 0 : 255;
+    let pipeline = sharp(rotated.data).removeAlpha().greyscale();
+    if (rotationDeg % 360 !== 0) pipeline = sharp(await pipeline.png().toBuffer()).rotate(rotationDeg, { background: { r: bg, g: bg, b: bg } });
+    const grey = pipeline.normalise().resize({ width: 2000, withoutEnlargement: false, kernel: 'lanczos3' });
     const out = await (dark ? grey.negate() : grey).png().toBuffer({ resolveWithObject: true });
     return { processed: out.data, processedWidth: out.info.width, processedHeight: out.info.height, originalWidth: ow, originalHeight: oh, sha256 };
 }

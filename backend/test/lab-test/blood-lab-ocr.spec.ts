@@ -23,8 +23,7 @@ const ctx = (over: Partial<ValidationContext> = {}): ValidationContext => ({
     imageUsedByOtherTask: false,
     ...over,
 });
-const run = (rows: string[], c = ctx(), conf = 92, header = HEADER) =>
-    validateBloodLabSheet(parseBloodLabSheet(doc([...header, ...rows], conf), { patientGender: 'male' }), c);
+const run = (rows: string[], c = ctx(), conf = 92) => validateBloodLabSheet(parseBloodLabSheet(doc([...HEADER, ...rows], conf), { patientGender: 'male' }), c);
 
 describe('parseReferenceRange', () => {
     it('đọc khoảng, giới hạn trên/dưới và chọn theo giới', () => {
@@ -78,19 +77,11 @@ describe('blood lab OCR — parser + validator', () => {
         expect(run(rows, wrongDob).rejectCode).toBe('PATIENT_MISMATCH');
     });
 
-    it('không giới hạn ngày trên phiếu, nhưng vẫn từ chối ảnh trùng task khác', () => {
-        const stale = run(rows);
-        expect(stale.accepted).toBe(true);
-        expect(stale.rejectCode).toBeNull();
-        expect(stale.issues.some((i) => i.code.includes('SHEET'))).toBe(false);
-        expect(stale.fields.every((f) => f.status !== 'needs_review' || !f.issues.some((i) => i.code.includes('SHEET')))).toBe(true);
-
-        const futureHeader = [...HEADER.slice(0, 2), 'Ngày lấy mẫu: 01/01/2030 08:15', ...HEADER.slice(3)];
-        const future = run(rows, ctx(), 92, futureHeader);
-        expect(future.accepted).toBe(true);
-        expect(future.rejectCode).toBeNull();
-
+    it('từ chối ảnh đã dùng cho task khác; KHÔNG còn kiểm tra ngày trên phiếu', () => {
         expect(run(rows, ctx({ imageUsedByOtherTask: true })).rejectCode).toBe('DUPLICATE_IMAGE');
+        const oldSheet = ['PHIẾU KẾT QUẢ XÉT NGHIỆM', 'Họ tên: NGUYỄN VĂN AN Năm sinh: 15/03/1968', 'Ngày lấy mẫu: 01/01/2020', 'Xét nghiệm Kết quả Đơn vị Khoảng tham chiếu', ...rows];
+        const r = validateBloodLabSheet(parseBloodLabSheet(doc(oldSheet), { patientGender: 'male' }), ctx());
+        expect(r.accepted).toBe(true);
     });
 
     it('OCR mất dấu thập phân (7,2 -> 72 mmol/L) KHÔNG được điền, có gợi ý', () => {

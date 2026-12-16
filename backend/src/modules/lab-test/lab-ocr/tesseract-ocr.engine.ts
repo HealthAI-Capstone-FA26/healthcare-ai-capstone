@@ -17,6 +17,9 @@ export class TesseractOcrEngine extends LabOcrEngine implements OnModuleDestroy 
     private workerInit: Promise<Worker> | null = null;
     private tail: Promise<unknown> = Promise.resolve();
     private pending = 0;
+    private served = 0;
+    /** Tesseract WASM rò bộ nhớ/có thể kẹt sau nhiều lượt: tái tạo worker định kỳ. */
+    private static readonly RECYCLE_AFTER = 40;
 
     constructor() {
         super();
@@ -63,14 +66,24 @@ export class TesseractOcrEngine extends LabOcrEngine implements OnModuleDestroy 
     private async doRecognize(image: Buffer, psm: number): Promise<OcrDocument> {
         let timer: NodeJS.Timeout | undefined;
         try {
-            const worker = await this.getWorker();
-            await worker.setParameters({ tessedit_pageseg_mode: String(psm) as never });
+            if (this.served >= TesseractOcrEngine.RECYCLE_AFTER) {
+                await this.resetWorker();
+                this.served = 0;
+            }
+            // TOÀN BỘ lượt đọc (tạo worker, đặt tham số, nhận dạng) nằm trong cùng một timeout: worker kẹt ở bước nào cũng không chặn hàng đợi.
+            const work = (async () => {
+                const worker = await this.getWorker();
+                await worker.setParameters({ tessedit_pageseg_mode: String(psm) as never });
+                return worker.recognize(image, {}, { blocks: true, text: true });
+            })();
+            work.catch(() => undefined); // tránh unhandled rejection nếu timeout thắng cuộc đua
             const result = await Promise.race([
-                worker.recognize(image, {}, { blocks: true, text: true }),
+                work,
                 new Promise<never>((_, reject) => {
                     timer = setTimeout(() => reject(new Error('OCR_TIMEOUT')), this.config.timeoutMs);
                 }),
             ]);
+            this.served++;
             const data = result.data;
             const lines: OcrLine[] = (data.blocks ?? []).flatMap((b) => b.paragraphs.flatMap((p) => p.lines)).map((l) => ({
                 text: l.text.replace(/\n/g, ' ').trim(),

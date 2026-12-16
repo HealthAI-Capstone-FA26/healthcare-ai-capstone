@@ -1,4 +1,4 @@
-import { ChestXrayFeatures } from './chest-xray-image.analyzer';
+import { ChestXrayFeatures, chestStructureOk } from './chest-xray-image.analyzer';
 import { parsePatientHeader } from './blood-lab-sheet.parser';
 import { checkPatient, PatientRecord } from './blood-lab-sheet.validator';
 import { OcrDocument, ScanIssue } from './lab-ocr.types';
@@ -11,15 +11,14 @@ import { normalizeText } from './text-normalize.util';
  *      trung thất sáng, tỉ lệ khung hợp lý.
  *   2. OCR chữ in cháy trên phim (Tesseract): marker/từ khoá chiếu PA/AP, "CHEST/NGỰC"; từ khoá BỘ PHẬN KHÁC (knee, spine…) hoặc
  *      PHƯƠNG THỨC KHÁC (CT: WW/WL/kV/mAs/axial…) -> loại; nhiều dòng chữ -> là tài liệu/báo cáo -> loại.
- *   3. Định danh: họ tên/năm sinh cháy trên phim (nếu đọc được) phải khớp bệnh nhân; ngày chụp không trước ngày chỉ định; ảnh không
- *      được trùng với task khác.
+ *   3. Định danh: họ tên/năm sinh cháy trên phim (nếu đọc được) phải khớp bệnh nhân; ảnh không được trùng với task khác.
+ *      (Không kiểm tra ngày chụp: đã bỏ có chủ đích — phim/phiếu có thể là của lần chụp trước.)
  * GIỚI HẠN (nói rõ): đây là bộ lọc heuristic, KHÔNG phải mô hình phân loại ảnh y khoa. Nó chặn ảnh không phải phim ngực (tài liệu, ảnh màu,
  * phim nghiêng, phần cơ thể khác có chữ chú thích) nhưng CT lát cắt ngực không có chữ chú thích có thể lọt vì cấu trúc 2 phổi kẹp trung thất
  * giống phim thẳng. Khi có mô hình thật, bind vào cổng ChestXrayClassifier (chest-xray-classifier.port) — nó có quyền phủ quyết sau các lớp trên.
  */
 
 export type XrayRejectCode =
-    | 'NOT_GREYSCALE'
     | 'DOCUMENT_LIKE'
     | 'WRONG_BODY_PART'
     | 'WRONG_MODALITY'
@@ -31,6 +30,10 @@ export type XrayRejectCode =
 export interface XrayContext {
     patient: PatientRecord;
     imageUsedByOtherTask: boolean;
+    /** Góc đã xoay (cùng chiều kim đồng hồ) để ảnh đứng thẳng — chỉ để báo cho KTV. */
+    rotationDeg?: number;
+    /** Ảnh gốc là ảnh màu (đã chuyển xám trước khi phân tích/OCR). */
+    wasColor?: boolean;
 }
 
 export interface XrayValidation {
@@ -94,7 +97,12 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
     });
 
     // ── Lớp 1: ảnh ──
-    if (f.chromaFraction > 0.5) return reject('NOT_GREYSCALE', 'Ảnh là ảnh màu — phim X-quang phải là ảnh xám. Tải ảnh xuất từ máy/PACS, không chụp màn hình hay ảnh màu.');
+    if (ctx.wasColor ?? f.chromaFraction > 0.5) {
+        issues.push({ severity: 'info', code: 'COLOR_CONVERTED', message: 'Ảnh là ảnh màu — đã chuyển sang xám để phân tích. Nên xuất ảnh xám trực tiếp từ máy/PACS để có chất lượng tốt nhất.' });
+    }
+    if (ctx.rotationDeg && Math.abs(ctx.rotationDeg) >= 3) {
+        issues.push({ severity: 'info', code: 'IMAGE_ROTATED', message: `Ảnh bị xoay/nghiêng; hệ thống đã tự xoay ${ctx.rotationDeg}° (theo chiều kim đồng hồ) để phân tích. Ảnh gốc được giữ nguyên.` });
+    }
     if (f.whiteFraction > 0.4 || textLines >= 12) return reject('DOCUMENT_LIKE', 'Ảnh giống trang giấy/tài liệu/báo cáo (nhiều chữ, nền trắng), không phải phim X-quang.');
 
     // ── Lớp 2: OCR chữ cháy trên phim ──
@@ -107,8 +115,7 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
     if (hasLat && !hasPA && !hasAP) return reject('LATERAL_VIEW', 'Phim ghi tư thế nghiêng (LAT). Dịch vụ này là X-quang ngực THẲNG (PA/AP).');
 
     // ── Cấu trúc ──
-    const structure =
-        f.symmetry >= 0.3 && f.lungContrastMin >= 0.3 && f.lungBalance <= 1.3 && f.aspect >= 0.6 && f.aspect <= 1.6 && f.std >= 12 && f.mean >= 40 && f.mean <= 215;
+    const structure = chestStructureOk(f, Math.abs(ctx.rotationDeg ?? 0) >= 3);
     const strongText = ocrChestKeywords.length > 0 && (hasPA || hasAP);
     if (!structure && !(strongText && f.symmetry >= 0.2 && f.lungContrastMin >= 0.1)) {
         return reject('NOT_CHEST_STRUCTURE', 'Không nhận ra cấu trúc phim ngực thẳng (đối xứng 2 phế trường kẹp trung thất). Ảnh có thể là phim nghiêng, bộ phận khác, bị cắt/xoay lệch, hoặc không phải X-quang.');
@@ -138,7 +145,6 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
         return { ...reject('PATIENT_MISMATCH', 'Thông tin bệnh nhân cháy trên phim KHÔNG khớp hồ sơ của chỉ định này. Không lưu ảnh để tránh nhầm bệnh nhân.', score), evidence: { ...base.evidence, structure } };
     }
     if (ctx.imageUsedByOtherTask) return { ...reject('DUPLICATE_IMAGE', 'Ảnh này đã được dùng cho một chỉ định X-quang khác.', score), evidence: { ...base.evidence, structure } };
-
     return {
         accepted: true, rejectCode: null, rejectMessage: null, score, view,
         evidence: { ...base.evidence, structure }, patientCheck, studyDate: header.sheetDate, issues: [...issues, ...infoPatient],
