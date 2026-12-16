@@ -1,12 +1,8 @@
 import { QueueTicket } from '@prisma/client';
 
 // prefix = 'B' cho at_hospital (bốc số TRƯỚC, chưa có appointment; appointment walk_in được tạo ngầm lúc
-// lễ tân done() — xem QueueTicketService.done).
-// prefix = 'A' (ONLINE) chỉ còn để đọc các vé cũ đã tồn tại trong DB và để AppointmentService.checkIn cũ chạy
-// tới khi được viết lại ở phase 5 (sẽ xoá hẳn). Vé mới của walk-in luôn là 'B'.
+// lễ tân done() — xem QueueTicketService.done). Các vé cũ prefix 'A' trong DB vẫn đọc/xếp FIFO bình thường.
 export enum QueueTicketPrefix {
-  /** @deprecated Không còn ưu tiên online; chỉ giữ để đọc vé cũ và cho tới khi checkIn được viết lại (phase 5). */
-  ONLINE = 'A',
   AT_HOSPITAL = 'B',
 }
 
@@ -42,4 +38,4 @@ export function compareQueueTickets(a: QueueTicketOrderable, b: QueueTicketOrder
   if (diff !== 0) return diff;
 
   return a.ticketNumber - b.ticketNumber;
-}
+}

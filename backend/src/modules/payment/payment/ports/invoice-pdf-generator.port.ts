@@ -541,6 +541,40 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
     page.drawText(thSubSign, { x: signColLeft + 5, y, size: 8, font, color: rgb(0.5, 0.5, 0.5) });
     page.drawText(thSubSign, { x: signColRight + 15, y, size: 8, font, color: rgb(0.5, 0.5, 0.5) });
 
+    // Chữ ký / xác nhận điện tử phía người thu tiền (Bệnh viện 4AM)
+    const signCenterRight = signColRight + bold.widthOfTextAtSize(thSignRight, 9.5) / 2;
+    const stampW = 148;
+    const stampH = 38;
+    const stampX = signCenterRight - stampW / 2;
+    const stampY = y - 50;
+
+    page.drawRectangle({
+      x: stampX,
+      y: stampY,
+      width: stampW,
+      height: stampH,
+      borderColor: rgb(0.08, 0.27, 0.56),
+      borderWidth: 1,
+      color: rgb(0.95, 0.97, 1),
+    });
+
+    const stampTitle = fmt('ĐÃ XÁC NHẬN ĐIỆN TỬ');
+    const stampOrg = fmt('BỆNH VIỆN 4AM');
+    page.drawText(stampTitle, {
+      x: signCenterRight - bold.widthOfTextAtSize(stampTitle, 7.5) / 2,
+      y: stampY + 22,
+      size: 7.5,
+      font: bold,
+      color: rgb(0.1, 0.5, 0.2),
+    });
+    page.drawText(stampOrg, {
+      x: signCenterRight - bold.widthOfTextAtSize(stampOrg, 10) / 2,
+      y: stampY + 8,
+      size: 10,
+      font: bold,
+      color: rgb(0.08, 0.27, 0.56),
+    });
+
     const pdfBytes = await pdfDoc.save();
     const buffer = Buffer.from(pdfBytes);
     const objectName = `invoices/${input.invoiceId}.pdf`;

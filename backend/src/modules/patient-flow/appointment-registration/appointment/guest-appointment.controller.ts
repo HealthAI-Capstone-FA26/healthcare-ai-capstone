@@ -1,35 +1,58 @@
-import { Body, Controller, Post } from '@nestjs/common';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
+import { Body, Controller, Post, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import { paymentProofUploadConfig } from '../../../../common/configs/upload.config';
 import { GuestAppointmentService } from './guest-appointment.service';
-import { GuestRequestOtpDto } from './dto/guest-request-otp.dto';
-import { GuestVerifyOtpDto } from './dto/guest-verify-otp.dto';
+import { StuckPaymentService } from './stuck-payment.service';
+import { GuestBookingDto } from './dto/guest-booking.dto';
+import { GuestPaymentQrDto } from './dto/guest-payment-qr.dto';
+import { UploadPaymentProofDto } from './dto/upload-payment-proof.dto';
 
 // Đặt lịch cho khách vãng lai (chưa có tài khoản) — KHÔNG gắn JwtAuthGuard, ai cũng gọi được.
-// Flow: request-otp (thông tin đặt lịch + chọn kênh nhận OTP) -> verify-otp (nhập OTP + email nếu có). Verify đúng sẽ:
-// - Match đủ 3 field (fullName/phoneNumber/identityNumber) với 1 patient status='main' có sẵn
-//   -> tạo Appointment với suggestedPatientId, patientId để null (chờ lễ tân đối chiếu qua
-//   POST /appointment/sync-patient).
-// - Không đủ 3 field khớp -> tạo Patient status='draft' + Appointment với patientId luôn.
+// Flow: đặt lịch (pending, chưa giữ chỗ) -> trả QR -> tiền về thì tự 'confirmed' + gửi mail giấy hẹn.
 @ApiTags('Guest Appointment')
 @Controller('appointments/guest')
 export class GuestAppointmentController {
-  constructor(private readonly guestAppointmentService: GuestAppointmentService) {}
+  constructor(
+    private readonly guestAppointmentService: GuestAppointmentService,
+    private readonly stuckPaymentService: StuckPaymentService,
+  ) {}
 
-  @Post('request-otp')
+  @Post()
   @ApiOperation({
-    summary:
-      'Bước 1: Khách vãng lai chọn khoa, bác sĩ, slot, nhập thông tin đặt lịch và chọn kênh nhận OTP (email/sms)',
+    summary: 'Đặt lịch trả trước: trả lịch pending, invoice, QR PayOS (hoặc QR tĩnh) và accessToken',
   })
-  requestOtp(@Body() dto: GuestRequestOtpDto) {
-    return this.guestAppointmentService.requestOtp(dto);
+  book(@Body() dto: GuestBookingDto) {
+    return this.guestAppointmentService.book(dto);
   }
 
-  @Post('verify-otp')
-  @ApiOperation({
-    summary:
-      'Bước 2: Nhập OTP và email để xác nhận — verify đúng sẽ match/tạo Patient rồi tạo Appointment từ thông tin đã lưu',
+  @Post('payment-qr')
+  @ApiOperation({ summary: 'Tạo lại QR thanh toán bằng accessToken (còn chỗ và còn hơn 1 tiếng)' })
+  paymentQr(@Body() dto: GuestPaymentQrDto) {
+    return this.guestAppointmentService.regeneratePaymentQr(dto.token);
+  }
+
+  @Post('payment-proof')
+  @UseInterceptors(FileInterceptor('file', paymentProofUploadConfig))
+  @ApiConsumes('multipart/form-data')
+  @ApiBody({
+    schema: {
+      type: 'object',
+      required: ['token', 'file'],
+      properties: {
+        token: { type: 'string', description: 'accessToken ký HMAC nhận được khi đặt lịch' },
+        reason: { type: 'string', description: 'Ghi chú / lý do chuyển khoản kẹt (tối đa 500 ký tự)' },
+        file: { type: 'string', format: 'binary', description: 'Ảnh chứng từ chuyển khoản (JPEG, PNG, WebP <= 5MB)' },
+      },
+    },
   })
-  verifyOtp(@Body() dto: GuestVerifyOtpDto) {
-    return this.guestAppointmentService.verifyOtp(dto);
+  @ApiOperation({
+    summary: 'Upload ảnh chứng từ chuyển khoản bằng accessToken (cho phép upload lại tới khi lễ tân duyệt)',
+  })
+  uploadPaymentProof(
+    @Body() dto: UploadPaymentProofDto,
+    @UploadedFile() file: Express.Multer.File,
+  ) {
+    return this.stuckPaymentService.uploadPaymentProof(dto, file);
   }
 }

@@ -373,18 +373,6 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
     });
   });
 
-  // ---------------------------------------------------------------- issueTicketForAppointment (A)
-  describe('issueTicketForAppointment', () => {
-    it('UTCID01 [N]: online check-in ticket uses prefix A, is linked to the appointment and numbered independently from B', async () => {
-      prisma.queueTicket.aggregate.mockResolvedValue({ _max: { ticketNumber: 2 } });
-
-      const ticket = await service.issueTicketForAppointment(prisma, { appointmentId: 'apt-01' } as any, 'A' as any);
-
-      expect(ticket).toMatchObject({ ticketPrefix: 'A', ticketNumber: 3, appointmentId: 'apt-01', status: 'waiting' });
-      expect(prisma.queueTicket.aggregate).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ ticketPrefix: 'A' }) }));
-    });
-  });
-
   // ---------------------------------------------------------------- call
   describe('call', () => {
     it('UTCID01 [N]: waiting -> called with counter number, CALLED event emitted', async () => {
@@ -830,4 +818,4 @@ describe('compareQueueTickets (F-04: pure FIFO by arrival time, no online priori
   it('UTCID04 [B]: same arrival time -> lower ticketNumber first, prefix no longer matters', () => {
     expect(order([t('A', 9, 'normal', '2026-11-20T08:00:00.000Z'), t('B', 1, 'emergency', '2026-11-20T08:00:00.000Z')])).toEqual(['B1', 'A9']);
   });
-}); 
+}); 

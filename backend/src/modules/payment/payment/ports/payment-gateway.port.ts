@@ -15,6 +15,8 @@ export interface CreatePaymentLinkInput {
   description: string;
   cancelUrl: string;
   returnUrl: string;
+  /** Unix time (giây) link hết hạn. Không nằm trong chữ ký PayOS. */
+  expiredAt?: number;
 }
 
 export interface CreatePaymentLinkOutput {
@@ -26,6 +28,9 @@ export interface CreatePaymentLinkOutput {
   bin?: string;
   description?: string;
 }
+
+// Quá thời gian này thì bỏ cuộc gọi PayOS (đặt lịch sẽ rơi về QR tĩnh).
+export const PAYOS_TIMEOUT_MS = 10_000;
 
 export interface PaymentGatewayPort {
   /** §3.2b bước 4-5 — tạo link thanh toán, trả checkoutUrl + paymentLinkId. */
@@ -59,21 +64,29 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
   constructor(private readonly configService: ConfigService) {}
 
   async createPaymentLink(input: CreatePaymentLinkInput): Promise<CreatePaymentLinkOutput> {
-    const { orderCode, amount, description, cancelUrl, returnUrl } = input;
+    const { orderCode, amount, description, cancelUrl, returnUrl, expiredAt } = input;
 
     // §3.2b bước 4 — signature ký trên đúng 5 field này (sort alphabet theo tài liệu PayOS).
     const signature = this.sign({ amount, cancelUrl, description, orderCode, returnUrl });
 
     let response: Response;
     try {
-      response = await fetch(`${this.baseUrl}/v2/payment-requests`, {
+      response = await this.fetchWithTimeout(`${this.baseUrl}/v2/payment-requests`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'x-client-id': this.clientId,
           'x-api-key': this.apiKey,
         },
-        body: JSON.stringify({ orderCode, amount, description, cancelUrl, returnUrl, signature }),
+        body: JSON.stringify({
+          orderCode,
+          amount,
+          description,
+          cancelUrl,
+          returnUrl,
+          signature,
+          ...(expiredAt ? { expiredAt } : {}),
+        }),
       });
     } catch (err) {
       this.logger.error(`Gọi PayOS createPaymentLink lỗi mạng: ${(err as Error)?.message}`);
@@ -117,7 +130,7 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
 
   async getPaymentLinkInformation(orderCode: number | string): Promise<any> {
     try {
-      const response = await fetch(`${this.baseUrl}/v2/payment-requests/${orderCode}`, {
+      const response = await this.fetchWithTimeout(`${this.baseUrl}/v2/payment-requests/${orderCode}`, {
         method: 'GET',
         headers: {
           'x-client-id': this.clientId,
@@ -137,7 +150,7 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
 
   async cancelPaymentLink(orderCode: number | string, cancellationReason?: string): Promise<boolean> {
     try {
-      const response = await fetch(`${this.baseUrl}/v2/payment-requests/${orderCode}/cancel`, {
+      const response = await this.fetchWithTimeout(`${this.baseUrl}/v2/payment-requests/${orderCode}/cancel`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -157,6 +170,19 @@ export class PayOsPaymentGatewayAdapter implements PaymentGatewayPort {
     } catch (err) {
       this.logger.warn(`Lỗi gọi PayOS cancelPaymentLink cho orderCode=${orderCode}: ${(err as Error)?.message}`);
       return false;
+    }
+  }
+
+  // Đọc luôn body trong cùng giới hạn thời gian để response treo giữa chừng cũng bị cắt.
+  private async fetchWithTimeout(url: string, init: RequestInit): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PAYOS_TIMEOUT_MS);
+    try {
+      const response = await fetch(url, { ...init, signal: controller.signal });
+      const body = await response.json().catch(() => null);
+      return { ok: response.ok, status: response.status, json: async () => body } as Response;
+    } finally {
+      clearTimeout(timer);
     }
   }
 

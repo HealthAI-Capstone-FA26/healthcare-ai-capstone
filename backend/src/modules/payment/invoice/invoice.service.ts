@@ -2,6 +2,7 @@ import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Opt
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { generateUniqueCode } from '../../../common/utils/code-generator.util';
+import { assertNotAwaitingPrepay } from '../../../common/utils/online-prepay.util';
 import { ExaminationFeeService } from '../examination-fee/examination-fee.service';
 import { GenerateInvoiceDto } from './dtos/generate-invoice.dto';
 import { ListInvoicesQueryDto } from './dtos/list-invoices-query.dto';
@@ -349,6 +350,7 @@ export class InvoiceService {
         `Chỉ có thể xác nhận thanh toán cho hoá đơn đang chờ thanh toán (trạng thái hiện tại: ${invoice.status}).`,
       );
     }
+    await assertNotAwaitingPrepay(this.prisma, invoice.appointmentId);
 
     const totalPaid = invoice.payments
       .filter((p) => p.status === 'success')
