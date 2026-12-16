@@ -116,6 +116,7 @@ export const checkMinioConnection = async (): Promise<boolean> => {
 export const UPLOAD_CONSTANTS = {
     MAX_FILE_SIZE: 5 * 1024 * 1024, // 5MB
     ALLOWED_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp', 'image/gif'],
+    PAYMENT_PROOF_MIME_TYPES: ['image/jpeg', 'image/png', 'image/webp'],
 };
 
 export const imageUploadConfig = {
@@ -135,6 +136,35 @@ export const imageUploadConfig = {
             );
         }
     },
+};
+
+export const paymentProofUploadConfig = {
+    storage: memoryStorage(),
+    limits: {
+        fileSize: UPLOAD_CONSTANTS.MAX_FILE_SIZE,
+    },
+    fileFilter: (req: any, file: Express.Multer.File, callback: any) => {
+        if (UPLOAD_CONSTANTS.PAYMENT_PROOF_MIME_TYPES.includes(file.mimetype)) {
+            callback(null, true);
+        } else {
+            callback(
+                new BadRequestException(
+                    `Định dạng ảnh chứng từ không hỗ trợ. Chỉ nhận: ${UPLOAD_CONSTANTS.PAYMENT_PROOF_MIME_TYPES.join(', ')}`,
+                ),
+                false,
+            );
+        }
+    },
+};
+
+export const buildS3PublicUrl = (objectName: string): string => {
+    if (process.env.S3_PUBLIC_URL) {
+        return `${process.env.S3_PUBLIC_URL.replace(/\/+$/, '')}/${objectName}`;
+    }
+    const endPoint = process.env.MINIO_ENDPOINT || 'localhost';
+    const port = process.env.MINIO_PORT || '9000';
+    const protocol = process.env.MINIO_USE_SSL === 'true' ? 'https' : 'http';
+    return `${protocol}://${endPoint}:${port}/${BUCKET_NAME}/${objectName}`;
 };
 
 export const uploadImageToS3 = async (

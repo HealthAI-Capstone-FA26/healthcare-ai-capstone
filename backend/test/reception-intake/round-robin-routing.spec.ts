@@ -147,5 +147,51 @@ describe('Round-Robin assignment (TriageQueue & DoctorQueue)', () => {
       expect(r2.assignment.lastAssignedDoctorId).toBe('doc-1');
       expect(r3.assignment.lastAssignedDoctorId).toBe('doc-2');
     });
+
+    it('keeps preassigned active doctor even after their shift has ended (phase 5)', async () => {
+      const prisma: any = {
+        $transaction: jest.fn(async (cb: any) => cb(prisma)),
+        $executeRaw: jest.fn().mockResolvedValue(1),
+        encounter: {
+          findUnique: jest.fn().mockResolvedValue({
+            encounterId: 'enc-late',
+            appointmentId: 'apt-late',
+            patientId: 'pat-late',
+            doctorId: 'doc-offshift',
+            status: 'waiting_for_doctor',
+            appointment: { priority: 'normal', bookingChannel: 'online', doctorId: 'doc-offshift' },
+            doctorQueueEntry: null,
+          }),
+          update: jest.fn().mockResolvedValue({}),
+        },
+        vitalSignSession: { count: jest.fn().mockResolvedValue(1) },
+        // Không có bác sĩ nào trong ca lúc hiện tại
+        doctorSchedule: { findMany: jest.fn().mockResolvedValue([]) },
+        doctorQueueEntry: {
+          groupBy: jest.fn().mockResolvedValue([]),
+          aggregate: jest.fn().mockResolvedValue({ _max: { queueOrder: 0 } }),
+          create: jest.fn(async ({ data }: any) => ({ queueEntryId: 'dq-late', ...data })),
+        },
+        appointment: { update: jest.fn().mockResolvedValue({}) },
+        doctor: {
+          findUnique: jest.fn().mockResolvedValue({ doctorId: 'doc-offshift', isActive: true }),
+          findUniqueOrThrow: jest.fn().mockResolvedValue({
+            doctorId: 'doc-offshift',
+            doctorCode: 'BS99',
+            fullName: 'BS Vừa Hết Ca',
+            title: 'BS',
+          }),
+        },
+      };
+
+      const actorRoleService: any = { assertActorRole: jest.fn().mockResolvedValue(undefined) };
+      const service = new TestRoutingService(prisma, actorRoleService);
+
+      const res = await service.routeToDoctor('enc-late', 'nurse-1');
+
+      expect(res.current.doctor.doctorId).toBe('doc-offshift');
+      expect(res.assignment.strategy).toBe('preassigned-doctor');
+      expect(res.assignment.preassignedDoctorAvailable).toBe(true);
+    });
   });
 });

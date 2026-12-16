@@ -53,9 +53,10 @@ export class AuditLogService {
 
   constructor(private readonly prisma: PrismaService) { }
 
-  async record(entry: AuditEntry): Promise<void> {
+  async record(entry: AuditEntry, tx?: Prisma.TransactionClient): Promise<void> {
+    const db = tx ?? this.prisma;
     try {
-      await this.prisma.auditLog.create({
+      await db.auditLog.create({
         data: {
           actorType: entry.actorType ?? (entry.actorUserId ? 'user' : 'system'),
           actorUserId: entry.actorUserId ?? null,

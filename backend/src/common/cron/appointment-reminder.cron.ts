@@ -53,9 +53,12 @@ export class AppointmentReminderCron {
     const appointments = await this.prisma.appointment.findMany({
       where: {
         appointmentDate: targetDate,
-        status: { in: ['pending', 'confirmed'] },
-        bookingChannel: { in: ['online', 'doctor_follow_up'] },
         patientId: { not: null },
+        // Lịch online chưa trả tiền ('pending') không nhận nhắc lịch; tái khám ('doctor_follow_up') giữ nguyên pending|confirmed.
+        OR: [
+          { bookingChannel: 'online', status: 'confirmed' },
+          { bookingChannel: 'doctor_follow_up', status: { in: ['pending', 'confirmed'] } },
+        ],
       },
       select: {
         appointmentId: true,

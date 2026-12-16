@@ -1,3 +1,4 @@
+import * as bcrypt from 'bcrypt';
 import { BadRequestException, ConflictException, ForbiddenException, Logger, NotFoundException } from '@nestjs/common';
 import { LabTaskService } from '../../src/modules/lab-test/lab-task-intake/lab-task.service';
 import { DiagnosticProgressService } from '../../src/modules/lab-test/lab-task-intake/diagnostic-progress.service';
@@ -18,7 +19,7 @@ jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: ()
  * "Main entity state path" của WF-03:
  *   ST-01 DiagnosticTask      : in_progress -> completed ; in_progress -> on_hold -> ready (retry)
  *   ST-02 DiagnosticOrder/Encounter : ordered -> in_progress -> completed ; awaiting_diagnostics -> diagnostics_in_progress -> awaiting_review
- *   ST-03 DiagnosticResult    : preliminary -> final / corrected
+ *   ST-03 DiagnosticResult    : preliminary -> (Complete) -> final khi KTV ký số (final bị khoá)
  *   ST-04 ResultValueAlert    : active -> confirmed -> resolved
  *   ST-05 EcgRecording        : -> cancelled
  *   ST-06 EcgAnomalyEvent.alertStatus : active -> acknowledged -> resolved
@@ -272,89 +273,166 @@ describe('WF-03 state transitions', () => {
     });
 
     // ==============================================================================================================
-    describe('ST-03 DiagnosticResult.resultStatus: preliminary -> final / corrected', () => {
-        const makeHarness = (existing: { resultStatus: string; taskStatus?: string; modality?: string }) => {
-            const tx = { diagnosticResult: { update: jest.fn().mockResolvedValue({}) }, resultValue: { upsert: jest.fn() } };
-            const service$ = { serviceId: 'svc-1', modality: existing.modality ?? 'ecg' };
+    describe('ST-03 DiagnosticResult.resultStatus: preliminary -> (Complete) -> final khi KTV ký', () => {
+        const PASSWORD = 'Lab#Sign2026';
+        const makeHarness = (
+            existing: {
+                resultStatus?: string;
+                taskStatus?: string;
+                modality?: string;
+                signedAt?: Date | null;
+                completedAt?: Date | null;
+                completedByUserId?: string | null;
+                resultKind?: string;
+                values?: { resultValueId: string }[];
+                findings?: string | null;
+            } = {},
+        ) => {
+            const tx = {
+                diagnosticResult: { update: jest.fn().mockResolvedValue({}), updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+                resultValue: { upsert: jest.fn() },
+            };
+            const service$ = {
+                serviceId: 'svc-1',
+                serviceName: 'Dịch vụ test',
+                modality: existing.modality ?? 'ecg',
+                resultKind: existing.resultKind ?? 'waveform',
+            };
+            const row = {
+                resultId: 'res-001',
+                taskId: 'task-001',
+                resultStatus: existing.resultStatus ?? 'preliminary',
+                signedAt: existing.signedAt ?? null,
+                completedAt: existing.completedAt ?? null,
+                completedByUserId: existing.completedByUserId ?? null,
+                findings: existing.findings ?? 'Nhịp xoang',
+                overallConclusion: 'ECG bình thường',
+                updatedAt: new Date('2026-12-15T00:00:00Z'),
+                values: existing.values ?? [],
+                attachments: [],
+                task: { status: existing.taskStatus ?? 'in_progress', orderItem: { serviceId: 'svc-1', service: service$ } },
+            };
             const prisma = {
                 diagnosticResult: {
-                    findUnique: jest.fn().mockResolvedValue({
-                        resultId: 'res-001',
-                        resultStatus: existing.resultStatus,
-                        task: { status: existing.taskStatus ?? 'completed', orderItem: { serviceId: 'svc-1', service: service$ } },
-                    }),
+                    findUnique: jest.fn().mockResolvedValue(row),
                     update: jest.fn().mockResolvedValue({}),
                 },
+                user: { findUnique: jest.fn().mockResolvedValue({ passwordHash: bcrypt.hashSync(PASSWORD, 4) }) },
+                ecgRecording: { count: jest.fn().mockResolvedValue(0) },
                 resultParameter: { findMany: jest.fn().mockResolvedValue([]) },
                 resultValue: { findMany: jest.fn().mockResolvedValue([]) },
                 $transaction: jest.fn(async (cb: any) => cb(tx)),
             };
             const eventEmitter = { emit: jest.fn() };
             const actorRoleService = { assertActorRole: jest.fn().mockResolvedValue(undefined) };
-            const service = new LabResultService(prisma as any, {} as any, {} as any, eventEmitter as any, actorRoleService as any);
+            const labTaskService = { markCompleted: jest.fn().mockResolvedValue({}) };
+            const progress = { recomputeForTask: jest.fn().mockResolvedValue({ encounterBecameAwaitingReview: false }) };
+            const service = new LabResultService(
+                prisma as any,
+                labTaskService as any,
+                progress as any,
+                eventEmitter as any,
+                actorRoleService as any,
+                {} as any,
+            );
             jest.spyOn(service, 'getById').mockResolvedValue({ resultId: 'res-001' } as any);
-            return { service, prisma, tx, eventEmitter };
+            return { service, prisma, tx, eventEmitter, labTaskService, progress };
         };
 
-        // ST-03.1: preliminary -> final (nhập tay), phát event để detection chạy lại
-        it("ST-03.1: should move a 'preliminary' result to 'final' and re-emit the submitted event (no new completion notice)", async () => {
-            const h = makeHarness({ resultStatus: 'preliminary' });
+        // ST-03.1: preliminary -> final CHỈ qua bước ký (đã Complete, đúng KTV, đúng mật khẩu); task -> completed; phát event
+        it("ST-03.1: should move a completed 'preliminary' result to 'final' on sign, complete the task and re-emit the submitted event", async () => {
+            const h = makeHarness({ completedAt: new Date(), completedByUserId: 'staff-001' });
+            h.progress.recomputeForTask.mockResolvedValue({ encounterBecameAwaitingReview: true });
 
-            await h.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001');
+            await h.service.signResult('res-001', { password: PASSWORD }, 'staff-001');
 
-            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith({ where: { resultId: 'res-001' }, data: expect.objectContaining({ resultStatus: 'final' }) });
-            expect(h.eventEmitter.emit).toHaveBeenCalledWith(LAB_RESULT_SUBMITTED_EVENT, expect.objectContaining({ labResultId: 'res-001', notifyCompletion: false }));
+            expect(h.tx.diagnosticResult.updateMany).toHaveBeenCalledWith({
+                where: expect.objectContaining({ resultId: 'res-001', signedAt: null }),
+                data: expect.objectContaining({ resultStatus: 'final', signedByUserId: 'staff-001', signedAt: expect.any(Date), signatureHash: expect.any(String) }),
+            });
+            expect(h.labTaskService.markCompleted).toHaveBeenCalledWith('task-001', h.tx);
+            expect(h.progress.recomputeForTask).toHaveBeenCalledWith('task-001', h.tx);
+            expect(h.eventEmitter.emit).toHaveBeenCalledWith(LAB_RESULT_SUBMITTED_EVENT, expect.objectContaining({ labResultId: 'res-001', notifyCompletion: true }));
         });
 
-        // ST-03.2: final + sửa nội dung -> corrected (lưu vết đính chính)
-        it("ST-03.2: should move a 'final' result to 'corrected' when its content is edited", async () => {
-            const h = makeHarness({ resultStatus: 'final' });
+        // ST-03.2: ký sai mật khẩu / chưa Complete / sai KTV -> không đổi trạng thái
+        it('ST-03.2: should refuse to sign with a wrong password, an un-completed result or a different technician', async () => {
+            const wrongPw = makeHarness({ completedAt: new Date(), completedByUserId: 'staff-001' });
+            await expect(wrongPw.service.signResult('res-001', { password: 'sai-mat-khau' }, 'staff-001')).rejects.toThrow(/Mật khẩu xác nhận không chính xác/);
+            expect(wrongPw.prisma.$transaction).not.toHaveBeenCalled();
 
-            await h.service.updateResult('res-001', { overallConclusion: 'Đính chính kết luận' } as any, 'doc-001');
+            const notCompleted = makeHarness();
+            await expect(notCompleted.service.signResult('res-001', { password: PASSWORD }, 'staff-001')).rejects.toThrow(/chưa được Complete/);
+            expect(notCompleted.prisma.$transaction).not.toHaveBeenCalled();
 
-            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith(
-                expect.objectContaining({ data: expect.objectContaining({ resultStatus: 'corrected', overallConclusion: 'Đính chính kết luận' }) }),
-            );
+            const otherStaff = makeHarness({ completedAt: new Date(), completedByUserId: 'staff-001' });
+            await expect(otherStaff.service.signResult('res-001', { password: PASSWORD }, 'staff-002')).rejects.toThrow(ForbiddenException);
+            expect(otherStaff.prisma.$transaction).not.toHaveBeenCalled();
+            expect(otherStaff.eventEmitter.emit).not.toHaveBeenCalled();
         });
 
-        // ST-03.3: preliminary + sửa nội dung -> vẫn preliminary
-        it("ST-03.3: should keep a 'preliminary' result 'preliminary' when only its content is edited", async () => {
-            const h = makeHarness({ resultStatus: 'preliminary' });
+        // ST-03.3: preliminary + sửa nội dung -> vẫn preliminary, và huỷ Complete (phải Complete lại)
+        it("ST-03.3: should keep a 'preliminary' result 'preliminary' and clear Complete when its content is edited", async () => {
+            const h = makeHarness({ completedAt: new Date(), completedByUserId: 'staff-001' });
 
             await h.service.updateResult('res-001', { findings: 'Bổ sung mô tả' } as any, 'staff-001');
 
-            expect(h.tx.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ resultStatus: 'preliminary' }) }));
+            const data = h.tx.diagnosticResult.update.mock.calls[0][0].data;
+            expect(data).toMatchObject({ findings: 'Bổ sung mô tả', completedAt: null, completedByUserId: null });
+            expect(data.resultStatus).toBeUndefined();
         });
 
-        // ST-03.4: chặn final khi panel máu chưa đủ chỉ số
-        it("ST-03.4: should refuse to finalize a blood-test result while the Full panel is incomplete", async () => {
-            const h = makeHarness({ resultStatus: 'preliminary', modality: 'blood_test' });
+        // ST-03.4: kết quả đã ký (final) bị KHOÁ, không còn đường 'final' -> 'corrected'; không thể tự đặt 'final' qua PATCH
+        it("ST-03.4: should lock a signed 'final' result and refuse setting 'final' through an update", async () => {
+            const signed = makeHarness({ resultStatus: 'final', signedAt: new Date(), taskStatus: 'completed' });
+            await expect(signed.service.updateResult('res-001', { overallConclusion: 'Đính chính' } as any, 'staff-001')).rejects.toThrow(ConflictException);
+            expect(signed.prisma.$transaction).not.toHaveBeenCalled();
+
+            const draft = makeHarness();
+            await expect(draft.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001')).rejects.toThrow(/do bước ký đặt/);
+            expect(draft.prisma.$transaction).not.toHaveBeenCalled();
+            expect(draft.eventEmitter.emit).not.toHaveBeenCalled();
+        });
+
+        // ST-03.5: chặn Complete khi panel máu chưa đủ chỉ số (bản nháp vẫn cho thiếu)
+        it('ST-03.5: should refuse to complete a blood-test result while the Full panel is incomplete', async () => {
+            const h = makeHarness({ modality: 'blood_test', resultKind: 'parametric', values: [{ resultValueId: 'v-hgb' }] });
             h.prisma.resultParameter.findMany.mockResolvedValue([
                 { parameterId: 'p-hgb', parameterCode: 'HGB' },
                 { parameterId: 'p-wbc', parameterCode: 'WBC' },
             ]);
             h.prisma.resultValue.findMany.mockResolvedValue([{ parameterId: 'p-hgb' }]);
 
-            await expect(h.service.updateResult('res-001', { resultStatus: 'final' } as any, 'staff-001')).rejects.toThrow(/WBC/);
+            await expect(h.service.completeResult('res-001', {}, 'staff-001')).rejects.toThrow(/WBC/);
 
-            expect(h.prisma.$transaction).not.toHaveBeenCalled();
+            expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
             expect(h.eventEmitter.emit).not.toHaveBeenCalled();
         });
 
-        // ST-03.5: bác sĩ duyệt + chốt final: ghi reviewedByUserId/reviewedAt (DS-05 expected)
-        it("ST-03.5: should record reviewer and time and move the result to 'final' when a doctor reviews with finalize", async () => {
-            const h = makeHarness({ resultStatus: 'preliminary' });
+        // ST-03.6: bác sĩ duyệt kết quả ĐÃ KÝ: ghi reviewedByUserId/reviewedAt, KHÔNG đổi resultStatus (đã 'final' do ký)
+        it("ST-03.6: should record reviewer and time on a signed result without touching its resultStatus", async () => {
+            const h = makeHarness({ resultStatus: 'final', signedAt: new Date(), taskStatus: 'completed' });
 
             await h.service.reviewResult('res-001', { finalize: true } as any, 'doc-001');
 
             expect(h.prisma.diagnosticResult.update).toHaveBeenCalledWith({
                 where: { resultId: 'res-001' },
-                data: expect.objectContaining({ reviewedByUserId: 'doc-001', reviewedAt: expect.any(Date), resultStatus: 'final' }),
+                data: expect.objectContaining({ reviewedByUserId: 'doc-001', reviewedAt: expect.any(Date) }),
             });
+            expect(h.prisma.diagnosticResult.update.mock.calls[0][0].data.resultStatus).toBeUndefined();
         });
 
-        // ST-03.6: kết quả đã 'cancelled' không thể duyệt
-        it("ST-03.6: should reject reviewing a 'cancelled' result", async () => {
+        // ST-03.7: bác sĩ chưa thể duyệt kết quả chưa được KTV ký
+        it('ST-03.7: should reject reviewing a result that the technician has not signed yet', async () => {
+            const h = makeHarness({ resultStatus: 'preliminary' });
+
+            await expect(h.service.reviewResult('res-001', { finalize: true } as any, 'doc-001')).rejects.toThrow(/chưa được kỹ thuật viên ký số/);
+
+            expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
+        });
+
+        // ST-03.8: kết quả đã 'cancelled' không thể duyệt
+        it("ST-03.8: should reject reviewing a 'cancelled' result", async () => {
             const h = makeHarness({ resultStatus: 'cancelled' });
 
             await expect(h.service.reviewResult('res-001', { finalize: true } as any, 'doc-001')).rejects.toThrow(/đã bị huỷ/);

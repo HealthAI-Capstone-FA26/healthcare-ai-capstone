@@ -1,5 +1,4 @@
-import { Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
-import { Body } from '@nestjs/common';
+import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
 import {
     ApiBearerAuth,
     ApiConflictResponse,
@@ -16,7 +15,6 @@ import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { LabTaskService } from './lab-task.service';
 import { ListLabTasksQueryDto } from './dtos/list-lab-tasks-query.dto';
 import { AssignLabTaskDto } from './dtos/assign-lab-task.dto';
-import { ReceiveLabTaskDto } from './dtos/receive-lab-task.dto';
 import { ReportLabTaskExceptionDto } from './dtos/report-lab-task-exception.dto';
 import { ResolveLabTaskExceptionDto } from './dtos/resolve-lab-task-exception.dto';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
@@ -92,24 +90,24 @@ export class LabTaskController {
 
     /**
      * POST /lab-tasks/:id/receive
-     * Kỹ thuật viên tiếp nhận chỉ định để bắt đầu thực hiện xét nghiệm — chính KTV đang gọi API
-     * (từ JWT) là người tiếp nhận, không còn field `receivingLabStaffId` trong body nữa.
+     * Kỹ thuật viên bắt đầu thực hiện xét nghiệm — chính KTV đang gọi API
+     * (từ JWT) là người bắt đầu, không còn field `receivingLabStaffId` trong body nữa.
      * Bị từ chối (403) nếu bệnh nhân chưa hoàn tất thanh toán — đây là điểm thực thi
      * chính của ràng buộc "chỉ tiến hành khi đã thanh toán".
      */
     @Post(':id/receive')
     @RequirePermissions(`${Resource.PROCEDURE}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
-        summary: 'Tiếp nhận nhiệm vụ cận lâm sàng để bắt đầu thực hiện',
+        summary: 'Bắt đầu thực hiện nhiệm vụ cận lâm sàng',
         description:
-            "Chuyển trạng thái 'ready' -> 'in_progress'. Người tiếp nhận là chính người gọi API " +
-            "(lấy từ JWT), phải có actorRole LAB_STAFF và thuộc phòng thực hiện của nhiệm vụ. Với xét nghiệm máu có thể gửi specimenCode/specimenCollectedAt. Cùng lúc cập nhật DiagnosticOrder và Encounter ('diagnostics_in_progress'). Bị từ chối " +
+            "Chuyển trạng thái 'ready' -> 'in_progress'. Người bắt đầu là chính người gọi API " +
+            "(lấy từ JWT), phải có actorRole LAB_STAFF và thuộc phòng thực hiện của nhiệm vụ. Cùng lúc cập nhật DiagnosticOrder và Encounter ('diagnostics_in_progress'). Bị từ chối " +
             "nếu bệnh nhân chưa thanh toán (paymentVerified = false / status = 'payment_pending'). " +
             'Việc chiếm task được thực hiện atomic ở tầng DB (compare-and-swap) — nếu 2 KTV cùng bấm ' +
             'nhận 1 task trống cùng lúc, chỉ 1 request thành công, request còn lại nhận 409 Conflict.',
     })
     @ApiParam({ name: 'id', description: 'ID nhiệm vụ cận lâm sàng (taskId)', format: 'uuid' })
-    @ApiOkResponse({ description: 'Nhiệm vụ sau khi tiếp nhận (status = in_progress).' })
+    @ApiOkResponse({ description: 'Nhiệm vụ sau khi bắt đầu thực hiện (status = in_progress).' })
     @ApiForbiddenResponse({
         description:
             'Bệnh nhân chưa hoàn tất thanh toán, người gọi không có actorRole LAB_STAFF, hoặc nhiệm vụ ' +
@@ -117,14 +115,13 @@ export class LabTaskController {
     })
     @ApiBadRequestResponse({ description: "Nhiệm vụ không ở trạng thái 'ready'." })
     @ApiConflictResponse({
-        description: 'Nhiệm vụ vừa được kỹ thuật viên khác tiếp nhận trước đó (race condition).',
+        description: 'Nhiệm vụ vừa được kỹ thuật viên khác bắt đầu trước đó (race condition).',
     })
     async receive(
         @Param('id') id: string,
-        @Body() dto: ReceiveLabTaskDto,
         @CurrentUser('userId') receivingUserId: string,
     ) {
-        return this.labTaskService.receive(id, receivingUserId, dto);
+        return this.labTaskService.receive(id, receivingUserId);
     }
 
     /**

@@ -59,6 +59,9 @@ describe('TestOrderService - Function 15: create', () => {
     beforeEach(() => {
         mockTx = {
             $executeRaw: jest.fn().mockResolvedValue(1),
+            clinicalExamination: {
+                findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+            },
             diagnosticOrderItem: {
                 findMany: jest.fn(),
                 createMany: jest.fn(),
@@ -188,6 +191,20 @@ describe('TestOrderService - Function 15: create', () => {
             data: { status: EncounterStatus.AWAITING_DIAGNOSTICS },
         });
         expect(result).toEqual(fullCreatedOrder);
+    });
+
+    it('should reject order creation until the clinical examination is completed', async () => {
+        const dto: CreateTestOrderDto = {
+            diagnosisId,
+            items: [{ serviceId: 'srv-ecg' }],
+        };
+        mockPrismaService.diagnosis.findUnique.mockResolvedValue(validInitialDiagnosis);
+        mockPrismaService.serviceCatalog.findMany.mockResolvedValue([activeServices[0]]);
+        mockPrismaService.diagnosticOrder.findUnique.mockResolvedValueOnce(null);
+        mockTx.clinicalExamination.findUnique.mockResolvedValue({ status: 'draft' });
+
+        await expect(service.create(encounterId, dto, currentUserId)).rejects.toThrow(BadRequestException);
+        expect(mockTx.diagnosticOrder.create).not.toHaveBeenCalled();
     });
 
     // UTCID02: Abnormal - Chẩn đoán được tham chiếu không tồn tại hoặc không thuộc lượt khám này -> BadRequestException

@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException } from '@nestjs/common';
 import { TreatmentConsultationService } from '../../src/modules/clinical/post-test-consultation/treatment-consultation/treatment-consultation.service';
 import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
 import { AppointmentStatus } from '../../src/common/utils/appointment-status.util';
+import { installFakeSlotSeat } from '../common/fake-slot-seat';
 
 describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () => {
     let service: TreatmentConsultationService;
@@ -9,6 +10,7 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
     let mockActorRoleService: any;
     let mockDoctorService: any;
     let mockTx: any;
+    let seats: Record<string, any>;
 
     const currentUserId = 'user-doc-01';
     const doctor = { doctorId: 'doc-01' };
@@ -34,8 +36,6 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
             },
             appointmentSlot: {
                 findUnique: jest.fn().mockResolvedValue(makeSlot()),
-                updateMany: jest.fn().mockResolvedValue({ count: 1 }),
-                update: jest.fn().mockResolvedValue({}),
             },
             treatmentConsultation: {
                 upsert: jest.fn().mockImplementation(async ({ create }: any) => ({
@@ -44,6 +44,9 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
                 })),
             },
         };
+
+        // reserveSlotSeat/releaseSlotSeat chạy $queryRaw trên tx: dựng "DB giả" cho slot-01 (capacity 2, còn trống)
+        seats = installFakeSlotSeat(mockTx, { 'slot-01': { capacity: 2, bookedCount: 0, status: 'free' } });
 
         mockPrisma = {
             encounter: {
@@ -83,10 +86,7 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
 
         const result = await service.upsert(encounterId, dto, currentUserId);
 
-        expect(mockTx.appointmentSlot.updateMany).toHaveBeenCalledWith({
-            where: { slotId: 'slot-01', bookedCount: { lt: 2 } },
-            data: { bookedCount: { increment: 1 } },
-        });
+        expect(seats['slot-01']).toMatchObject({ bookedCount: 1, status: 'free' });
         expect(mockTx.appointment.create).toHaveBeenCalledWith(
             expect.objectContaining({
                 data: expect.objectContaining({
@@ -97,6 +97,7 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
                     appointmentType: 'follow_up',
                     sourceEncounterId: encounterId,
                     status: AppointmentStatus.PENDING,
+                    seatCounted: true, // lịch tái khám của bác sĩ giữ chỗ ngay
                 }),
             }),
         );
@@ -146,7 +147,8 @@ describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () =
     });
 
     it('F-14 [Abnormal]: should throw ConflictException when target follow-up slot is concurrently filled', async () => {
-        mockTx.appointmentSlot.updateMany.mockResolvedValue({ count: 0 });
+        seats['slot-01'].bookedCount = 2;
+        seats['slot-01'].status = 'full'; // người khác lấy mất chỗ cuối giữa lúc đọc và lúc giữ chỗ
 
         await expect(
             service.upsert(

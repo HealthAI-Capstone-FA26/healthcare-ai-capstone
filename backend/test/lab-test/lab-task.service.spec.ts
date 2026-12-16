@@ -7,7 +7,7 @@ jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: ()
 
 /**
  * WF-03 · F-09 "Test execution" — acceptance: "An unpaid task cannot be received".
- * Function 17 (Report5, mở rộng cho F-09 – commitment gán TC-F17): LabTaskService.receive(taskId, receivingUserId, dto) -> UTCID14..21
+ * Function 17 (Report5, mở rộng cho F-09 – commitment gán TC-F17): LabTaskService.receive(taskId, receivingUserId) -> UTCID14..21
  *
  * Điểm chặn thanh toán: task chỉ được 'ready' -> 'in_progress' khi paymentVerified = true (hoặc hoá đơn đã paid).
  */
@@ -64,7 +64,7 @@ describe('LabTaskService - Function 17 (F-09): receive', () => {
     it('UTCID14 [N]: should move a paid ready task to in_progress and recompute order/encounter in the same transaction', async () => {
         const h = makeHarness(buildTask());
 
-        const result: any = await h.service.receive(TASK_ID, STAFF_ID, { specimenCode: 'SP-0001' } as any);
+        const result: any = await h.service.receive(TASK_ID, STAFF_ID);
 
         expect(h.actorRoleService.assertActorRole).toHaveBeenCalledWith(STAFF_ID, [ACTOR_ROLE.LAB_STAFF]);
         expect(h.paymentVerification.isOrderItemPaid).not.toHaveBeenCalled(); // cờ paymentVerified đã bật -> không cần tra hoá đơn
@@ -74,16 +74,17 @@ describe('LabTaskService - Function 17 (F-09): receive', () => {
                 status: 'in_progress',
                 paymentVerified: true,
                 assignedStaffUserId: STAFF_ID,
-                specimenCode: 'SP-0001',
                 receivedAt: expect.any(Date),
                 startedAt: expect.any(Date),
             }),
         });
+        expect(h.tx.diagnosticTask.updateMany.mock.calls[0][0].data).not.toHaveProperty('specimenCode');
+        expect(h.tx.diagnosticTask.updateMany.mock.calls[0][0].data).not.toHaveProperty('specimenCollectedAt');
         expect(h.progress.recomputeForTask).toHaveBeenCalledWith(TASK_ID, h.tx);
         expect(result.status).toBe('in_progress');
     });
 
-    // UTCID15: Abnormal - acceptance criterion F-09: task chưa thanh toán KHÔNG được tiếp nhận
+    // UTCID15: Abnormal - acceptance criterion F-09: task chưa thanh toán KHÔNG được bắt đầu
     it('UTCID15 [A]: should throw ForbiddenException when the task is unpaid (paymentVerified = false and invoice not paid)', async () => {
         const h = makeHarness(buildTask({ paymentVerified: false, status: 'payment_pending' }));
         h.paymentVerification.isOrderItemPaid.mockResolvedValue(false);
@@ -124,12 +125,12 @@ describe('LabTaskService - Function 17 (F-09): receive', () => {
         expect(h.prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    // UTCID18: Abnormal - task đã được tiếp nhận (in_progress) -> chỉ 'ready' mới được nhận
+    // UTCID18: Abnormal - task đã bắt đầu (in_progress) -> chỉ 'ready' mới được bắt đầu
     it("UTCID18 [A]: should throw BadRequestException when the task is not in 'ready' status", async () => {
         const h = makeHarness(buildTask({ status: 'in_progress' }));
 
         await expect(h.service.receive(TASK_ID, STAFF_ID)).rejects.toThrow(BadRequestException);
-        await expect(h.service.receive(TASK_ID, STAFF_ID)).rejects.toThrow(/chỉ có thể tiếp nhận khi ở trạng thái 'ready'/);
+        await expect(h.service.receive(TASK_ID, STAFF_ID)).rejects.toThrow(/chỉ có thể bắt đầu khi ở trạng thái 'ready'/);
 
         expect(h.prisma.$transaction).not.toHaveBeenCalled();
     });

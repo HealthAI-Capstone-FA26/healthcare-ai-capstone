@@ -6,6 +6,7 @@ import { PrescriptionService } from '../../src/modules/pharmacy/prescription/pre
 import { TestOrderService } from '../../src/modules/clinical/pre-doctor-examination/test-order/test-order.service';
 import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
 import { AppointmentStatus } from '../../src/common/utils/appointment-status.util';
+import { installFakeSlotSeat } from '../common/fake-slot-seat';
 
 // @nestjs/event-emitter phát hành ESM — Jest (CJS) không nạp được; mock rỗng cho TestOrderService.
 jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: () => () => undefined }));
@@ -102,6 +103,9 @@ describe('WF-04 state transitions & E2E scenarios', () => {
         it('ST-02 [Normal]: ordering an additional test when awaiting_review transitions Encounter back to awaiting_diagnostics', async () => {
             const tx = {
                 $executeRaw: jest.fn().mockResolvedValue(1),
+                clinicalExamination: {
+                    findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+                },
                 diagnosticOrderItem: {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -201,9 +205,10 @@ describe('WF-04 state transitions & E2E scenarios', () => {
             // In-memory state tracking across WF-04 steps
             let encounterStatus = EncounterStatus.AWAITING_REVIEW;
             const slotFuture = new Date(Date.now() + 14 * 24 * 60 * 60 * 1000);
-            let slotBooked = 0;
+            const slotBooked = 0;
 
             const sharedTx: any = {
+                $executeRaw: jest.fn().mockResolvedValue(1),
                 diagnosis: {
                     findFirst: jest.fn().mockResolvedValue(null),
                     count: jest.fn().mockResolvedValue(0),
@@ -233,11 +238,6 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                         slotStartTime: slotFuture,
                         schedule: { doctorId: doctor.doctorId, status: 'active' },
                     }),
-                    updateMany: jest.fn().mockImplementation(async () => {
-                        slotBooked += 1;
-                        return { count: 1 };
-                    }),
-                    update: jest.fn(),
                 },
                 treatmentConsultation: {
                     upsert: jest.fn().mockResolvedValue({ consultationId: 'cons-ds07', followUpRequired: true }),
@@ -252,6 +252,9 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                     update: jest.fn().mockResolvedValue({ encounterId, status: 'done' }),
                 },
             };
+
+            // reserveSlotSeat chạy $queryRaw: "DB giả" cho slot tái khám 14 ngày
+            const seats = installFakeSlotSeat(sharedTx, { 'slot-14d': { capacity: 2, bookedCount: 0, status: 'free' } });
 
             const sharedPrisma: any = {
                 encounter: {
@@ -328,7 +331,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                 doctorUser.userId,
             );
             expect(cons.followUpRequired).toBe(true);
-            expect(slotBooked).toBe(1);
+            expect(seats['slot-14d'].bookedCount).toBe(1);
 
             // Step 4: Close encounter
             const closed = await encSvc.finishEncounter(encounterId, doctorUser);
@@ -341,6 +344,9 @@ describe('WF-04 state transitions & E2E scenarios', () => {
 
             const tx = {
                 $executeRaw: jest.fn().mockResolvedValue(1),
+                clinicalExamination: {
+                    findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+                },
                 diagnosticOrderItem: {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),

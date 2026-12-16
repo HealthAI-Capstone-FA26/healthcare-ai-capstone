@@ -185,7 +185,7 @@ describe('Function21 - F-15 (Notification, Statistics, Audit) across WF01..WF05 
   // WF01: TC-F21-04..06 (Booking, Reception Queue ETA & Triage/Vitals Stage Logging)
   // =========================================================================
   describe('WF01: TC-F21-04..06 — Reception Queue ETA & Stage Wait-Time Logging', () => {
-    it('TC-F21-04 (UTCID04) [N]: estimateForQueueTicket calculates accurate wait time prioritizing Online (Type A) before Walk-in (Type B)', async () => {
+    it('TC-F21-04 (UTCID04) [N]: estimateForQueueTicket calculates wait time in pure FIFO order (no Online priority): an earlier Walk-in (B) is ahead of a later legacy Online (A)', async () => {
       const ticketDate = new Date('2026-11-12T00:00:00.000Z');
       const walkInTicket = {
         ticketId: 't-walkin-B001',
@@ -217,15 +217,15 @@ describe('Function21 - F-15 (Notification, Statistics, Audit) across WF01..WF05 
 
       const eta = await statisticsService.estimateForQueueTicket('t-walkin-B001');
 
-      // Online ticket A001 is sorted ahead of Walk-in ticket B001 -> ahead = 1, wait = 120s
+      // FIFO: B001 vào hàng lúc 01:00, trước A001 (01:05) -> không còn ai đứng trước B001: ahead = 0
       expect(eta).toEqual(
         expect.objectContaining({
           ticketId: 't-walkin-B001',
           ticketLabel: 'B001',
-          ahead: 1,
+          ahead: 0,
           basis: 'hourly',
           avgServiceSec: 120,
-          estimatedWaitSec: 120,
+          estimatedWaitSec: 0,
         }),
       );
     });

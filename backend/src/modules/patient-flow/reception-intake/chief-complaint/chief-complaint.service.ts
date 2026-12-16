@@ -1,4 +1,5 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { ChiefComplaintInputChannel, UpsertChiefComplaintDto } from './dto/upsert-chief-complaint.dto';
@@ -18,14 +19,28 @@ export class ChiefComplaintService {
   // chief_complaints (1 encounter chỉ có đúng 1 lý do khám, có thể sửa lại nếu nhập nhầm).
   async upsert(encounterId: string, dto: UpsertChiefComplaintDto, currentUser: RequestUser) {
     await this.assertEncounterExists(encounterId);
+    return this.upsertWith(this.prisma, encounterId, dto, currentUser.userId);
+  }
 
+  // Biến thể nhận `tx` (check-in online, phase 5): ghi lý do khám cùng transaction với tạo Encounter,
+  // không cần kiểm tra encounter tồn tại vì vừa được tạo trong chính transaction đó.
+  upsertInTx(tx: Prisma.TransactionClient, encounterId: string, dto: UpsertChiefComplaintDto, userId: string) {
+    return this.upsertWith(tx, encounterId, dto, userId);
+  }
+
+  private upsertWith(
+    db: Prisma.TransactionClient | PrismaService,
+    encounterId: string,
+    dto: UpsertChiefComplaintDto,
+    userId: string,
+  ) {
     // self_kiosk: bệnh nhân tự khai qua kiosk/app, không có nhân viên nào đứng ra ghi hộ ->
     // recordedByUserId phải null (đúng comment trong schema, đã vá cột thành nullable ở Phase 2).
     // Các kênh còn lại đều có người chịu trách nhiệm nhập liệu -> lấy từ CurrentUser.
     const recordedByUserId =
-      dto.inputChannel === ChiefComplaintInputChannel.SELF_KIOSK ? null : currentUser.userId;
+      dto.inputChannel === ChiefComplaintInputChannel.SELF_KIOSK ? null : userId;
 
-    return this.prisma.chiefComplaint.upsert({
+    return db.chiefComplaint.upsert({
       where: { encounterId },
       create: {
         encounterId,

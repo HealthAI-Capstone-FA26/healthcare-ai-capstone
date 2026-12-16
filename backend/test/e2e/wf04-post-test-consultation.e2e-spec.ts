@@ -7,6 +7,7 @@ import { FlowContext } from './helpers/flow';
 import {
   ageAt,
   buildBloodValues,
+  completeAndSignResult,
   ControllableEcgProvider,
   ECG_ANOMALY_PROVIDER,
   OrderedEncounter,
@@ -22,7 +23,7 @@ import {
  * E2E automation cho 2 demo scenario trong Commitment Section 6.4: DS-07 (main) và DS-08 (exception).
  *
  * Tiền điều kiện (WF-01 -> WF-03) được dựng bằng CHÍNH các API thật:
- *   đăng ký -> sinh hiệu -> điều phối bác sĩ -> chẩn đoán ban đầu -> chỉ định & thanh toán CLS -> KTV nhập kết quả máu
+ *   đăng ký -> sinh hiệu -> điều phối bác sĩ -> chẩn đoán ban đầu -> chỉ định & thanh toán CLS -> KTV nhập nháp, Complete và ký kết quả máu
  *   -> Encounter tự chuyển sang 'awaiting_review'.
  *
  * Lưu ý sự khác biệt giữa Report và Code thực tế:
@@ -58,14 +59,15 @@ describe('Workflow 4: post-test consultation, e-prescription & follow-up', () =>
       { parameterCode: /^(HGB|HB)$/i },
     );
 
-    expectSuccess(
+    // Vòng đời chốt kết quả: nộp NHÁP -> Complete -> KTV ký bằng mật khẩu (final); chỉ khi đó task completed -> awaiting_review.
+    const draft = expectSuccess(
       await labStaff().post(`/lab-tasks/${taskId}/results`, {
         values,
         overallConclusion: 'Chỉ số trong giới hạn bình thường (E2E WF-04)',
-        resultStatus: 'final',
       }),
       'submit blood result',
     );
+    await completeAndSignResult(app, labActors.labStaff, draft.resultId);
 
     await waitFor(
       async () => {

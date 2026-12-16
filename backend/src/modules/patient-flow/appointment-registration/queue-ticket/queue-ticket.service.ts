@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  ConflictException,
   HttpException,
   HttpStatus,
   Injectable,
@@ -25,16 +26,33 @@ import {
 import { combineDateWithTimeOfDay } from '../../../../common/utils/schedule-time.util';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
+import { reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
+import { combineDateAndTime, getDaySlotWindows } from '../../../../common/constants/schedule-session.constants';
+import { AuditLogService } from '../../../platform/audit-log/audit-log.service';
+import { AUDIT_ACTION } from '../../../platform/audit-log/audit-log.constants';
 import { InvoiceService } from '../../../payment/invoice/invoice.service';
 import { NotificationService } from '../../../platform/notification/notification.service';
 import { QUEUE_TICKET_EVENT, QueueTicketEventName, QueueTicketEventPayload } from './queue-ticket.events';
 import { PatientService } from '../patient/patient.service';
 import { CallQueueTicketDto } from './dto/call-queue-ticket.dto';
 import { ServeQueueTicketDto } from './dto/serve-queue-ticket.dto';
+import { CancelQueueTicketDto } from './dto/cancel-queue-ticket.dto';
 import { FindQueueTicketsQueryDto } from './dto/find-queue-tickets-query.dto';
 
 const WALK_IN_TICKET_RATE_LIMIT = 30;
 const WALK_IN_TICKET_RATE_WINDOW_SECONDS = 60;
+
+// Khung hiện tại đã đầy mà chỉ còn tối đa chừng này phút tới khung sau thì được bốc số của khung sau.
+const NEXT_WINDOW_LOOKAHEAD_MS = 15 * 60_000;
+// Vé còn "giữ chỗ" của khung: đang chờ hoặc đã được gọi nhưng chưa tiếp nhận xong (done).
+const SEAT_HOLDING_TICKET_STATUSES = [QueueTicketStatus.WAITING, QueueTicketStatus.CALLED];
+
+export interface AvailableDoctorSlot {
+  doctorId: string;
+  slotId: string;
+  remainingSeats: number;
+  doctor: { doctorCode: string; fullName: string; title: string | null };
+}
 
 @Injectable()
 export class QueueTicketService {
@@ -47,6 +65,7 @@ export class QueueTicketService {
     private readonly eventEmitter: EventEmitter2, // đẩy realtime tới màn hình hiển thị hàng đợi (QueueTicketGateway)
     private readonly notificationService: NotificationService, // thông báo 'queue_called' đa kênh cho bệnh nhân
     @Optional() private readonly redis?: RedisService, // rate-limit endpoint public kiosk bốc số
+    @Optional() private readonly auditLogService?: AuditLogService, // ghi lý do huỷ/bỏ số vé
   ) { }
 
   private ticketLabel(ticket: Pick<QueueTicket, 'ticketPrefix' | 'ticketNumber'>): string {
@@ -86,34 +105,132 @@ export class QueueTicketService {
     });
   }
 
-  /**
-   * Sinh ticketNumber tiếp theo theo (prefix, date) và tạo QueueTicket cho 1
-   * appointment vừa tạo. PHẢI chạy trong cùng transaction với bước tạo Appointment (nhận `tx`
-   * từ nơi gọi — xem AppointmentService.createAtHospital), 1 appointment at_hospital luôn đi
-   * kèm đúng 1 ticket, không tách rời 2 bước (Phase 5).
-   *
-   * Chống race condition 2 lớp: (1) advisory lock theo key (prefix, date) để
-   * serialize các transaction cùng sinh số cho cùng 1 ngày/kênh; (2) bắt lỗi vi phạm unique
-   * constraint DB ([ticketPrefix, ticketDate, ticketNumber]) và retry 1 lần, phòng
-   * trường hợp advisory lock không khả dụng (ví dụ chạy trên connection pooler không hỗ trợ).
-   */
-  async issueTicketForAppointment(
-    tx: Prisma.TransactionClient,
-    appointment: Appointment,
-    prefix: QueueTicketPrefix,
-  ): Promise<QueueTicket> {
-    return this.createTicket(tx, prefix, appointment.appointmentId);
+  // [MỚI] Bốc số at-hospital (prefix B): bệnh nhân chưa có hồ sơ/appointment gì cả, ticket giữ chỗ trong
+  // KHUNG GIỜ (slot 120 phút) và trong hàng đợi (appointmentId = null). Appointment walk_in + patient được tạo
+  // ngầm ở done().
+  //
+  // Quyết định theo khung giờ bệnh viện lúc bốc (so sánh bằng getHospitalWallClockNow, KHÔNG dùng new Date()):
+  //  1. Khung hiện tại còn chỗ                                   -> cấp số của khung hiện tại.
+  //  2. Khung hiện tại đầy, còn <= 15 phút tới khung sau, khung sau còn chỗ -> cấp số của khung sau.
+  //  3. Còn lại (đầy, ngoài giờ làm việc, khung sau cũng đầy, quá 15 phút...) -> từ chối.
+  // Chỗ còn của khung = tổng (capacity - bookedCount) các slot active - số vé đang chờ/đã gọi của khung đó.
+  async issueWalkInTicket(clientIp?: string): Promise<QueueTicket & { slotEndTime: Date }> {
+    await this.enforceWalkInRateLimit(clientIp);
+    const { ticket, slotEndTime } = await this.prisma.$transaction(async (tx) => {
+      const now = getHospitalWallClockNow();
+      const ticketDate = toDateOnlyUTC(now);
+
+      // Khoá theo NGÀY để quyết định + cấp số là một bước nguyên tử: nhiều người bốc đồng thời khi chỉ còn
+      // 1 chỗ thì chỉ 1 người được cấp, người sau thấy khung đã đầy (pg_advisory_xact_lock tự nhả khi kết thúc tx).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`queue-walk-in-slot:${ticketDate.toISOString().slice(0, 10)}`}))`;
+
+      const windows = getDaySlotWindows().map((w) => ({
+        start: combineDateAndTime(ticketDate, w.startTime),
+        end: combineDateAndTime(ticketDate, w.endTime),
+      }));
+      const nowMs = now.getTime();
+      const currentIndex = windows.findIndex((w) => nowMs >= w.start.getTime() && nowMs < w.end.getTime());
+      if (currentIndex < 0) {
+        throw new BadRequestException(
+          'Hiện ngoài giờ khám (07:30–19:30) nên không thể bốc số, vui lòng quay lại trong giờ làm việc',
+        );
+      }
+
+      const current = windows[currentIndex];
+      let chosen = current;
+      if ((await this.countSeatsLeftInWindow(tx, ticketDate, current.start)) <= 0) {
+        const next = windows[currentIndex + 1];
+        const closeToNext = next && next.start.getTime() - nowMs <= NEXT_WINDOW_LOOKAHEAD_MS;
+        if (
+          !next ||
+          !closeToNext ||
+          (await this.countSeatsLeftInWindow(tx, ticketDate, next.start)) <= 0
+        ) {
+          throw new ConflictException(
+            'Khung giờ hiện tại đã hết chỗ và chưa thể nhận số của khung giờ kế tiếp, vui lòng liên hệ quầy tiếp đón',
+          );
+        }
+        chosen = next;
+      }
+
+      const created = await this.createTicket(tx, QueueTicketPrefix.AT_HOSPITAL, null, chosen.start);
+      return { ticket: created, slotEndTime: chosen.end };
+    });
+    await this.emitQueueEvent(QUEUE_TICKET_EVENT.ISSUED, ticket);
+    return { ...ticket, slotEndTime };
   }
 
-  // [MỚI] Bốc số at-hospital (prefix B): bệnh nhân chưa có hồ sơ/appointment gì cả, ticket chỉ giữ chỗ
-  // trong hàng đợi (appointmentId = null). Appointment walk_in + patient được tạo ngầm ở done().
-  async issueWalkInTicket(clientIp?: string): Promise<QueueTicket> {
-    await this.enforceWalkInRateLimit(clientIp);
-    const ticket = await this.prisma.$transaction((tx) =>
-      this.createTicket(tx, QueueTicketPrefix.AT_HOSPITAL, null),
-    );
-    await this.emitQueueEvent(QUEUE_TICKET_EVENT.ISSUED, ticket);
-    return ticket;
+  // Slot "hoạt động" của 1 khung giờ: schedule chưa huỷ, slot không blocked/cancelled.
+  private activeSlotWhere(slotStartTime: Date): Prisma.AppointmentSlotWhereInput {
+    return {
+      slotStartTime,
+      status: { notIn: ['blocked', 'cancelled'] },
+      schedule: { status: { not: 'cancelled' } },
+    };
+  }
+
+  // Số chỗ còn của 1 khung = tổng (capacity - bookedCount) các slot active - vé đang giữ chỗ của khung đó.
+  private async countSeatsLeftInWindow(
+    tx: Prisma.TransactionClient,
+    ticketDate: Date,
+    slotStartTime: Date,
+  ): Promise<number> {
+    const [slots, holdingTickets] = await Promise.all([
+      tx.appointmentSlot.findMany({
+        where: this.activeSlotWhere(slotStartTime),
+        select: { capacity: true, bookedCount: true },
+      }),
+      tx.queueTicket.count({
+        where: { ticketDate, slotStartTime, status: { in: SEAT_HOLDING_TICKET_STATUSES } },
+      }),
+    ]);
+    const freeSeats = slots.reduce((sum, s) => sum + Math.max(0, s.capacity - s.bookedCount), 0);
+    return freeSeats - holdingTickets;
+  }
+
+  // Slot còn chỗ đúng khung giờ của vé: bác sĩ active, schedule chưa huỷ, slot free và bookedCount < capacity.
+  private async listAvailableSlotsForWindow(
+    client: Prisma.TransactionClient | PrismaService,
+    slotStartTime: Date,
+  ): Promise<AvailableDoctorSlot[]> {
+    const slots = await client.appointmentSlot.findMany({
+      where: {
+        ...this.activeSlotWhere(slotStartTime),
+        status: 'free',
+        schedule: { status: 'active', doctor: { isActive: true } },
+      },
+      include: {
+        schedule: {
+          select: {
+            doctorId: true,
+            doctor: { select: { doctorCode: true, fullName: true, title: true } },
+          },
+        },
+      },
+    });
+    return slots
+      .filter((s) => s.bookedCount < s.capacity)
+      .map((s) => ({
+        doctorId: s.schedule.doctorId,
+        slotId: s.slotId,
+        remainingSeats: s.capacity - s.bookedCount,
+        doctor: s.schedule.doctor,
+      }))
+      .sort((a, b) => a.doctor.doctorCode.localeCompare(b.doctor.doctorCode));
+  }
+
+  // GET /queue-tickets/:id/available-doctors — bác sĩ còn chỗ đúng khung giờ trên vé. Vé cũ (không có
+  // slotStartTime) hoặc không có bác sĩ nào còn chỗ thì trả [].
+  async getAvailableDoctors(ticketId: string): Promise<AvailableDoctorSlot[]> {
+    const ticket = await this.prisma.queueTicket.findUnique({
+      where: { ticketId },
+      select: { slotStartTime: true },
+    });
+    if (!ticket) {
+      throw new NotFoundException('Không tìm thấy số thứ tự');
+    }
+    if (!ticket.slotStartTime) return [];
+    return this.listAvailableSlotsForWindow(this.prisma, ticket.slotStartTime);
   }
 
   private async enforceWalkInRateLimit(clientIp?: string): Promise<void> {
@@ -142,6 +259,7 @@ export class QueueTicketService {
     tx: Prisma.TransactionClient,
     prefix: QueueTicketPrefix,
     appointmentId: string | null,
+    slotStartTime: Date | null = null,
   ): Promise<QueueTicket> {
     // Ticket luôn đại diện cho hàng đợi CỦA NGÀY BỆNH NHÂN THẬT SỰ CÓ MẶT tại khoa, không phải
     // ngày tạo appointment. Với at_hospital 2 mốc này trùng nhau (tạo lúc nào đến lúc đó) nên
@@ -165,6 +283,7 @@ export class QueueTicketService {
             ticketDate,
             ticketNumber,
             status: QueueTicketStatus.WAITING,
+            slotStartTime,
           },
         });
       } catch (error) {
@@ -314,19 +433,19 @@ export class QueueTicketService {
       patient: ticket.appointment?.patient ?? null,
       triageAssignment: triageEntry
         ? {
-            queueEntryId: triageEntry.queueEntryId,
-            queueOrder: triageEntry.queueOrder,
-            status: triageEntry.status,
-            priority: triageEntry.priority,
-            triageQueueDate: triageEntry.triageQueueDate,
-            nurse: triageEntry.assignedNurseUser
-              ? {
-                  userId: triageEntry.assignedNurseUser.userId,
-                  email: triageEntry.assignedNurseUser.email,
-                  fullName: triageEntry.assignedNurseUser.profile?.fullName ?? null,
-                }
-              : null,
-          }
+          queueEntryId: triageEntry.queueEntryId,
+          queueOrder: triageEntry.queueOrder,
+          status: triageEntry.status,
+          priority: triageEntry.priority,
+          triageQueueDate: triageEntry.triageQueueDate,
+          nurse: triageEntry.assignedNurseUser
+            ? {
+              userId: triageEntry.assignedNurseUser.userId,
+              email: triageEntry.assignedNurseUser.email,
+              fullName: triageEntry.assignedNurseUser.profile?.fullName ?? null,
+            }
+            : null,
+        }
         : null,
     };
   }
@@ -386,24 +505,24 @@ export class QueueTicketService {
       patient: appointment?.patient ?? null,
       doctorAssignment: doctorEntry
         ? {
-            queueEntryId: doctorEntry.queueEntryId,
-            queueOrder: doctorEntry.queueOrder,
-            status: doctorEntry.status,
-            priority: doctorEntry.priority,
-            intakeChannel: doctorEntry.intakeChannel,
-            doctorQueueDate: doctorEntry.doctorQueueDate,
-            doctor: doctorEntry.doctor,
-          }
+          queueEntryId: doctorEntry.queueEntryId,
+          queueOrder: doctorEntry.queueOrder,
+          status: doctorEntry.status,
+          priority: doctorEntry.priority,
+          intakeChannel: doctorEntry.intakeChannel,
+          doctorQueueDate: doctorEntry.doctorQueueDate,
+          doctor: doctorEntry.doctor,
+        }
         : fallbackDoctor
           ? {
-              queueEntryId: null,
-              queueOrder: null,
-              status: null,
-              priority: appointment?.priority ?? null,
-              intakeChannel: appointment?.bookingChannel === 'walk_in' ? 'walk_in' : 'online',
-              doctorQueueDate: null,
-              doctor: fallbackDoctor,
-            }
+            queueEntryId: null,
+            queueOrder: null,
+            status: null,
+            priority: appointment?.priority ?? null,
+            intakeChannel: appointment?.bookingChannel === 'walk_in' ? 'walk_in' : 'online',
+            doctorQueueDate: null,
+            doctor: fallbackDoctor,
+          }
           : null,
     };
   }
@@ -515,45 +634,86 @@ export class QueueTicketService {
     }
   }
 
+  // PATCH /queue-tickets/:id/cancel — lễ tân huỷ vé (bắt buộc lý do). Chỉ vé waiting/called.
+  async cancel(ticketId: string, dto: CancelQueueTicketDto, currentUser: RequestUser) {
+    return this.leaveQueue(ticketId, QueueTicketStatus.CANCELLED, currentUser, dto.reason);
+  }
+
+  // PATCH /queue-tickets/:id/skip — lễ tân bỏ số (người được gọi không đến...). Chỉ vé waiting/called.
+  async skip(ticketId: string, currentUser: RequestUser) {
+    return this.leaveQueue(ticketId, QueueTicketStatus.SKIPPED, currentUser);
+  }
+
+  // Vé rời khỏi trạng thái giữ chỗ (waiting/called) -> chỗ của khung tự được trả vì chỗ walk-in được đếm theo
+  // vé đang chờ, KHÔNG cộng vào bookedCount (vé chưa từng tăng bookedCount) nên không cần sửa slot.
+  private async leaveQueue(
+    ticketId: string,
+    target: QueueTicketStatus.CANCELLED | QueueTicketStatus.SKIPPED,
+    currentUser: RequestUser,
+    reason?: string,
+  ) {
+    const ticket = await this.prisma.queueTicket.findUnique({ where: { ticketId } });
+    if (!ticket) {
+      throw new NotFoundException('Không tìm thấy số thứ tự');
+    }
+    if (!SEAT_HOLDING_TICKET_STATUSES.includes(ticket.status as QueueTicketStatus)) {
+      throw new BadRequestException(
+        `Chỉ huỷ/bỏ số được với số đang chờ hoặc đã gọi, số này đang ở trạng thái '${ticket.status}'`,
+      );
+    }
+
+    // Guard trạng thái ngay trong where: thao tác đồng thời (gọi/done/huỷ) khiến request đến sau không ghi được.
+    const updated = await this.prisma.queueTicket.updateMany({
+      where: { ticketId, status: { in: SEAT_HOLDING_TICKET_STATUSES } },
+      data: { status: target },
+    });
+    if (updated.count === 0) {
+      throw new BadRequestException('Số thứ tự vừa được xử lý bởi thao tác khác, vui lòng tải lại danh sách');
+    }
+
+    const after = await this.prisma.queueTicket.findUniqueOrThrow({ where: { ticketId } });
+    await this.auditLogService?.record({
+      actorUserId: currentUser.userId,
+      action: AUDIT_ACTION.UPDATE,
+      resourceType: 'queue_ticket',
+      resourceId: ticketId,
+      accessReason: reason ?? null,
+      changes: { status: { from: ticket.status, to: target } },
+    });
+    await this.emitQueueEvent(
+      target === QueueTicketStatus.CANCELLED ? QUEUE_TICKET_EVENT.CANCELLED : QUEUE_TICKET_EVENT.SKIPPED,
+      after,
+    );
+    return after;
+  }
+
   // PATCH /queue-tickets/:id/done — kết thúc lượt gọi số (called -> done), tạo Appointment
   // walk_in nếu cần và lập invoice phí khám pending. Encounter chỉ được tạo sau khi invoice
   // examination fee đã paid qua API riêng.
   //
   // 2 nhánh:
-  //  - ONLINE (ticket đã gắn appointment): như cũ.
-  //  - AT-HOSPITAL (ticket bốc trước, appointmentId = null): lễ tân nhập thông tin bệnh nhân
-  //    (patientId có sẵn HOẶC patient mới) -> tạo ngầm patient (nếu mới) + appointment walk_in, gắn vào
-  //    ticket, rồi lập invoice phí khám pending.
+  //  - Ticket đã gắn appointment (vé prefix A cũ do AppointmentService.checkIn cấp, còn tới phase 5): như cũ.
+  //  - AT-HOSPITAL (ticket bốc trước, appointmentId = null): lễ tân chọn bác sĩ trong danh sách
+  //    available-doctors của KHUNG GIỜ trên vé, nhập thông tin bệnh nhân (patientId có sẵn HOẶC patient mới)
+  //    -> trong 1 transaction: giữ chỗ slot của bác sĩ, tạo ngầm patient (nếu mới) + appointment walk_in
+  //    (có slotId, seatCounted = true), gắn vào ticket, rồi lập invoice phí khám pending.
+  //    Vé cũ không có slotStartTime (tạo trước migration) đi đường cũ: không giữ chỗ, kiểm tra ca theo giờ hiện tại.
   async done(ticketId: string, dto: ServeQueueTicketDto, currentUser: RequestUser) {
     const ticket = await this.findById(ticketId);
     if (ticket.status !== QueueTicketStatus.CALLED) {
       throw new BadRequestException(`Không thể chuyển sang khám khi đang ở trạng thái '${ticket.status}'`);
     }
 
-    let appointment = ticket.appointment;
-    if (!appointment && dto.appointmentId) {
-      const existingAppt = await this.prisma.appointment.findUnique({
-        where: { appointmentId: dto.appointmentId },
-        include: {
-          patient: true,
-          // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
-          doctor: true,
-          slot: true,
-        },
-      });
-      if (!existingAppt) {
-        throw new NotFoundException('Không tìm thấy lịch hẹn đã chọn');
-      }
-      appointment = existingAppt;
-    }
-
+    const appointment = ticket.appointment;
     const isWalkIn = !appointment; // ticket at-hospital chưa gắn appointment
+    // Vé walk-in mới có khung giờ -> giữ chỗ theo slot; vé cũ thì không.
+    const windowStart = isWalkIn ? ticket.slotStartTime : null;
 
     if (isWalkIn) {
       // Nhánh at-hospital: bắt buộc có thông tin bệnh nhân để tạo appointment ngầm.
       if (!dto.patientId && !dto.patient) {
         throw new BadRequestException(
-          'Cần cung cấp appointmentId (lịch hẹn online đã đặt) hoặc patientId / patient để tiếp nhận số thứ tự',
+          'Cần cung cấp patientId (BN đã có hồ sơ) hoặc patient (BN mới) để tiếp nhận số thứ tự',
         );
       }
       if (dto.patientId && dto.patient) {
@@ -561,18 +721,18 @@ export class QueueTicketService {
       }
     } else if (appointment && !appointment.patientId) {
       // Appointment ở case "matched nhưng chưa xác nhận" (guest booking) có patientId = null cho tới
-      // khi lễ tân đối chiếu qua POST /appointment/sync-patient. Chặn sớm ở đây.
+      // khi lễ tân tạo hồ sơ qua POST /appointments/:id/create-patient. Chặn sớm ở đây.
       throw new BadRequestException(
-        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng đồng bộ (sync-patient) trước khi check-in',
+        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng tạo/gắn hồ sơ bệnh nhân trước khi check-in',
       );
     }
 
-    // Online đã chọn bác sĩ từ lúc đặt lịch -> LUÔN ƯU TIÊN doctorId trên appointment. Walk-in chưa có
-    // appointment nên bắt buộc lễ tân cung cấp qua dto.doctorId.
+    // Walk-in: lễ tân bắt buộc chọn bác sĩ (dto.doctorId). Ticket đã gắn appointment (đường cũ) dùng bác sĩ
+    // trên appointment.
     const doctorId = appointment?.doctorId ?? dto.doctorId;
     if (!doctorId) {
       throw new BadRequestException(
-        'Lịch hẹn này chưa gán bác sĩ, cần cung cấp doctorId khi tiếp nhận',
+        'Cần cung cấp doctorId (bác sĩ trong danh sách available-doctors của vé) khi tiếp nhận',
       );
     }
 
@@ -581,8 +741,11 @@ export class QueueTicketService {
       throw new NotFoundException('Không tìm thấy bác sĩ');
     }
 
-    // Bác sĩ bắt buộc đang có DoctorSchedule active đúng khung giờ hiện tại (Câu hỏi mở #1 Phase 5).
-    await this.assertDoctorOnActiveShift(doctorId);
+    // Đường cũ (vé không có khung giờ): bác sĩ phải đang có DoctorSchedule active đúng khung giờ hiện tại.
+    // Vé walk-in mới thì bác sĩ được kiểm tra theo khung giờ trên vé ở trong transaction bên dưới.
+    if (!windowStart) {
+      await this.assertDoctorOnActiveShift(doctorId);
+    }
 
     // Sinh mã ngoài transaction (giống cách AppointmentService làm), chỉ cần cho nhánh walk-in.
     const appointmentCode = isWalkIn ? await this.generateAppointmentCode() : null;
@@ -591,6 +754,26 @@ export class QueueTicketService {
       let currentAppointment: Appointment | null = appointment;
 
       if (!currentAppointment) {
+        // Walk-in có khung giờ: bác sĩ phải nằm trong available-doctors của khung đó, rồi giữ chỗ NGUYÊN TỬ
+        // trước khi tạo gì khác (hết chỗ -> ném lỗi và rollback toàn bộ transaction).
+        let reservedSlot: { slotId: string; slotStartTime: Date } | null = null;
+        if (windowStart) {
+          const available = await this.listAvailableSlotsForWindow(tx, windowStart);
+          const target = available.find((a) => a.doctorId === doctorId);
+          if (!target) {
+            throw new ConflictException(
+              'Bác sĩ này không còn chỗ trong khung giờ của số thứ tự, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
+            );
+          }
+          const reserved = await reserveSlotSeat(tx, target.slotId);
+          if (!reserved) {
+            throw new ConflictException(
+              'Slot của bác sĩ vừa hết chỗ, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
+            );
+          }
+          reservedSlot = { slotId: target.slotId, slotStartTime: windowStart };
+        }
+
         // [MỚI] Tạo ngầm patient (nếu là BN mới) + appointment walk_in trong cùng transaction với done.
         let patientId = dto.patientId;
         if (patientId) {
@@ -611,21 +794,18 @@ export class QueueTicketService {
             status: AppointmentStatus.PENDING,
             patientId,
             doctorId,
-            slotId: null,
+            slotId: reservedSlot ? reservedSlot.slotId : null,
             bookedByUserId: currentUser.userId,
-            appointmentDate: toDateOnlyUTC(getHospitalWallClockNow()),
-            appointmentTime: null,
+            // Có slot: ngày/giờ hẹn theo slot (giờ bệnh viện "UTC giả", giống lịch online); vé cũ: ngày hôm nay, chưa có giờ.
+            appointmentDate: reservedSlot
+              ? toDateOnlyUTC(reservedSlot.slotStartTime)
+              : toDateOnlyUTC(getHospitalWallClockNow()),
+            appointmentTime: reservedSlot ? reservedSlot.slotStartTime : null,
             reasonForVisit: dto.reasonForVisit ?? dto.symptoms,
             priority: dto.priority,
+            // Chỗ đã được giữ ở trên nên đánh dấu đã tính chỗ (chỉ khi thực sự có slot).
+            seatCounted: Boolean(reservedSlot),
           },
-        });
-      }
-
-      if (dto.appointmentId) {
-        // Hủy liên kết của vé cũ (nếu có) để tránh vi phạm unique constraint trên appointmentId
-        await tx.queueTicket.updateMany({
-          where: { appointmentId: currentAppointment.appointmentId, ticketId: { not: ticketId } },
-          data: { appointmentId: null, status: QueueTicketStatus.CANCELLED },
         });
       }
 

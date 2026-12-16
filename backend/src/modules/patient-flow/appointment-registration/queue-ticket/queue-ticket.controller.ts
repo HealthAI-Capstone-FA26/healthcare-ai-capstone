@@ -10,6 +10,7 @@ import { QueueTicketService } from './queue-ticket.service';
 import { FindQueueTicketsQueryDto } from './dto/find-queue-tickets-query.dto';
 import { CallQueueTicketDto } from './dto/call-queue-ticket.dto';
 import { ServeQueueTicketDto } from './dto/serve-queue-ticket.dto';
+import { CancelQueueTicketDto } from './dto/cancel-queue-ticket.dto';
 
 @ApiTags('Queue Ticket')
 @Controller('queue-tickets')
@@ -47,16 +48,29 @@ export class QueueTicketController {
     return this.queueTicketService.getAssignedDoctor(id);
   }
 
+  @Get(':id/available-doctors')
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.READ}:${Scope.GROUP}`)
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @ApiOperation({
+    summary:
+      'Bác sĩ còn chỗ đúng khung giờ trên số thứ tự (để lễ tân chọn khi tiếp nhận); vé cũ không có khung giờ trả []',
+  })
+  getAvailableDoctors(@Param('id') id: string) {
+    return this.queueTicketService.getAvailableDoctors(id);
+  }
+
   // [MỚI] Bước 1 luồng at-hospital: bốc số trước tại Kiosk public, chưa cần thông tin bệnh nhân / appointment.
   @Post('at-hospital')
   @ApiOperation({
-    summary: 'Bốc số at-hospital (prefix B): chỉ đưa vào hàng đợi, chưa tạo patient/appointment/encounter',
+    summary:
+      'Bốc số at-hospital (prefix B): giữ chỗ theo khung giờ hiện tại (hoặc khung sau nếu còn <= 15 phút), hết chỗ thì từ chối; chưa tạo patient/appointment/encounter',
   })
   issueAtHospital(@Ip() clientIp: string) {
     return this.queueTicketService.issueWalkInTicket(clientIp);
   }
 
-  // [MỚI] Quầy bấm "Gọi số tiếp theo": server tự chọn vé đầu hàng (online ưu tiên, FIFO).
+  // [MỚI] Quầy bấm "Gọi số tiếp theo": server tự chọn vé đầu hàng (FIFO theo giờ cấp số).
   @Patch('call-next')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, PermissionsGuard)
@@ -75,15 +89,33 @@ export class QueueTicketController {
     return this.queueTicketService.call(id, dto);
   }
 
+  @Patch(':id/cancel')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({ summary: 'Huỷ số thứ tự đang chờ/đã gọi, bắt buộc lý do (chỉ reception staff); chỗ của khung tự được trả' })
+  cancel(@Param('id') id: string, @Body() dto: CancelQueueTicketDto, @CurrentUser() user: RequestUser) {
+    return this.queueTicketService.cancel(id, dto, user);
+  }
+
+  @Patch(':id/skip')
+  @ApiBearerAuth()
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({ summary: 'Bỏ số (người được gọi không đến) với số đang chờ/đã gọi (chỉ reception staff); chỗ của khung tự được trả' })
+  skip(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.queueTicketService.skip(id, user);
+  }
+
   @Patch(':id/done')
   @ApiBearerAuth()
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions(`${Resource.QUEUE_TICKET}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({
     summary:
-      'Kết thúc lượt gọi số: tạo/gắn Appointment, tạo ReceptionCheckin và lập invoice phí khám pending. Encounter chỉ tạo sau khi invoice examination fee được thanh toán',
+      'Kết thúc lượt gọi số: chọn bác sĩ trong available-doctors, giữ chỗ slot, tạo Appointment walk-in, tạo ReceptionCheckin và lập invoice phí khám pending. Encounter chỉ tạo sau khi invoice examination fee được thanh toán',
   })
   done(@Param('id') id: string, @Body() dto: ServeQueueTicketDto, @CurrentUser() user: RequestUser) {
     return this.queueTicketService.done(id, dto, user);
   }
-}
+}

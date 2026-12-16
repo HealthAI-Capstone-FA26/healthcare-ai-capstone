@@ -10,8 +10,8 @@ import { buildMatrixApp, Cell, meetsThreshold, mustDenyViolations, runMatrix, sc
 import { ResultCollector } from './helpers/results';
 
 const rc = new ResultCollector('ac-rbac');
-const EXPECTED_ENDPOINTS = 210; // 54 controller, 210 endpoint (gồm GET /doctor-queue & GET /doctor-queue/my)
-const EXPECTED_CELLS = 1470; // 7 principal x 210
+const EXPECTED_ENDPOINTS = 215; // 54 controller, 215 endpoint (thêm 5 endpoint Phase 4 xử lý thanh toán kẹt)
+const EXPECTED_CELLS = 1505; // 7 principal x 215
 
 /** AC-03: hàm thuần — endpoint có metadata bảo mật nhưng thiếu guard tương ứng. */
 export function decoratorWithoutGuard(eps: EndpointInfo[]): string[] {
@@ -143,9 +143,9 @@ describe('NFR-3 / M1 Access control (RBAC)', () => {
     expect(h).toEqual([]);
   });
 
-  it('TC-NFR3-AC-04e Kiểm tra chéo duyệt tay: endpoint PKI/audit/role-admin không lọt cho role bị cấm', () => {
+  it('TC-NFR3-AC-04e Kiểm tra chéo duyệt tay: endpoint audit/role-admin không lọt cho role bị cấm', () => {
     const md = mustDenyViolations(cells).map((c) => `${c.principal} ${c.endpoint} -> ${c.status}`);
-    rc.detail(`must-deny violations (PKI / audit-log / role-admin endpoints reached by forbidden roles): ${md.length}${md.length ? ' → ' + md.slice(0, 20).join(' ; ') : ''}`);
+    rc.detail(`must-deny violations (audit-log / role-admin endpoints reached by forbidden roles): ${md.length}${md.length ? ' → ' + md.slice(0, 20).join(' ; ') : ''}`);
     expect(md).toEqual([]);
   });
 

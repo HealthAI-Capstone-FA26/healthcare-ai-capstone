@@ -1,10 +1,8 @@
 import { QueueTicket } from '@prisma/client';
 
-// prefix = 'A' cho appointment online (ticket được tạo lúc bệnh nhân TỚI department, không phải
-// lúc đặt online). prefix = 'B' cho at_hospital (bốc số TRƯỚC, chưa có appointment; appointment walk_in
-// được tạo ngầm lúc lễ tân done() — xem QueueTicketService.done).
+// prefix = 'B' cho at_hospital (bốc số TRƯỚC, chưa có appointment; appointment walk_in được tạo ngầm lúc
+// lễ tân done() — xem QueueTicketService.done). Các vé cũ prefix 'A' trong DB vẫn đọc/xếp FIFO bình thường.
 export enum QueueTicketPrefix {
-  ONLINE = 'A',
   AT_HOSPITAL = 'B',
 }
 
@@ -19,39 +17,25 @@ export enum QueueTicketStatus {
   CANCELLED = 'cancelled',
 }
 
-// Ưu tiên online KHÔNG tuyệt đối: vé online (prefix A) được tính như thể đã vào hàng sớm hơn thực tế
-// ONLINE_PRIORITY_BONUS_MS. Hệ quả: A đến sau B tối đa 15 phút vẫn được gọi trước B, còn B đã chờ
-// lâu hơn 15 phút thì A mới đến không chen lên được (chống bỏ đói vé at_hospital).
-// Muốn FIFO thuần: đặt = 0. Muốn ưu tiên online mạnh hơn: tăng giá trị này.
-// urgent/emergency nằm ngoài phạm vi nên KHÔNG có rank theo priority ở đây.
-export const ONLINE_PRIORITY_BONUS_MS = 15 * 60_000;
-
 // Chuẩn hoá 1 Date về mốc 00:00 UTC để so khớp với cột ticket_date (@db.Date).
 export function toDateOnlyUTC(date: Date): Date {
   return new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
 }
 
-type QueueTicketOrderable = Pick<QueueTicket, 'ticketPrefix' | 'ticketNumber' | 'issuedAt'>;
+type QueueTicketOrderable = Pick<QueueTicket, 'ticketNumber' | 'issuedAt'>;
 
-// "Giờ vào hàng hiệu lực" dùng để xếp thứ tự — nhỏ hơn = đứng trước. Một nguồn duy nhất cho mọi nơi
+// "Giờ vào hàng" dùng để xếp thứ tự — nhỏ hơn = đứng trước. Một nguồn duy nhất cho mọi nơi
 // cần thứ tự hàng đợi (màn hình, gọi số, ước lượng thời gian chờ ở StatisticsService).
+// FIFO thuần: không còn ưu tiên online, vé cũ prefix 'A' xếp theo giờ cấp như mọi vé khác.
 export function queueSortTime(ticket: QueueTicketOrderable): number {
-  const issued = ticket.issuedAt ? new Date(ticket.issuedAt).getTime() : 0;
-  return ticket.ticketPrefix === QueueTicketPrefix.ONLINE ? issued - ONLINE_PRIORITY_BONUS_MS : issued;
+  return ticket.issuedAt ? new Date(ticket.issuedAt).getTime() : 0;
 }
 
-// Thứ tự hiển thị/gọi số:
-//  1. Giờ vào hàng hiệu lực (queueSortTime): online được cộng bonus, at_hospital giữ nguyên giờ thật.
-//  2. Bằng nhau: prefix `A` (online) trước `B`.
-//  3. Vẫn bằng: `ticketNumber`.
-// Không còn gom theo phút (Math.floor) — cách cũ khiến kết quả phụ thuộc ranh giới phút trên đồng hồ.
+// Thứ tự hiển thị/gọi số: FIFO theo `issuedAt`, bằng nhau thì theo `ticketNumber`.
+// Không gom theo phút (Math.floor) — cách đó khiến kết quả phụ thuộc ranh giới phút trên đồng hồ.
 export function compareQueueTickets(a: QueueTicketOrderable, b: QueueTicketOrderable): number {
   const diff = queueSortTime(a) - queueSortTime(b);
   if (diff !== 0) return diff;
-
-  if (a.ticketPrefix !== b.ticketPrefix) {
-    return a.ticketPrefix === QueueTicketPrefix.ONLINE ? -1 : 1;
-  }
 
   return a.ticketNumber - b.ticketNumber;
 }

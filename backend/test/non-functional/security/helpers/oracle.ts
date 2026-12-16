@@ -84,21 +84,15 @@ export const ACTOR_ROLE_ORACLE: Record<string, RoleName[] | '*'> = {
   'GET /api/v1/doctor-examination/encounters/:encounterId/test-orders': CLINICAL_READ,
   'GET /api/v1/doctor-examination/services': CLINICAL_READ,
   'GET /api/v1/doctor-examination/test-orders/:orderId': CLINICAL_READ,
-  'GET /api/v1/pki/authorities': ADMIN_ONLY,
-  'GET /api/v1/pki/ca-certificate': '*',
-  'GET /api/v1/pki/certificates': ADMIN_ONLY,
-  'GET /api/v1/pki/crl': '*',
   'PATCH /api/v1/doctor-examination/encounters/:encounterId/diagnoses/:diagnosisId': DOCTOR_ONLY,
   'PATCH /api/v1/doctor-examination/test-order-items/:orderItemId/cancel': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/clinical-examination': DOCTOR_ONLY,
+  'POST /api/v1/doctor-examination/encounters/:encounterId/clinical-examination/complete': DOCTOR_ONLY,
+  'PUT /api/v1/doctor-examination/encounters/:encounterId/diagnoses': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/diagnoses': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/start': DOCTOR_ONLY,
   'POST /api/v1/doctor-examination/encounters/:encounterId/test-orders': DOCTOR_ONLY,
   'POST /api/v1/lab-results/encounters/:encounterId/send-zalo-test': ['ADMIN', 'LAB_STAFF', 'DOCTOR'],
-  'POST /api/v1/pki/authorities/trust': ADMIN_ONLY,
-  'POST /api/v1/pki/certificates/:certificateId/revoke': ADMIN_ONLY,
-  'POST /api/v1/pki/doctors/:doctorId/certificates': ADMIN_ONLY,
-  'POST /api/v1/pki/doctors/:doctorId/certificates/import': ADMIN_ONLY,
 };
 
 /**
@@ -117,8 +111,9 @@ export const PUBLIC_ALLOW_LIST: readonly string[] = [
   'GET /api/v1/doctors',
   'GET /api/v1/doctors/:id',
   'GET /api/v1/doctors/:id/slots',
-  'POST /api/v1/appointments/guest/request-otp',
-  'POST /api/v1/appointments/guest/verify-otp',
+  'POST /api/v1/appointments/guest',
+  'POST /api/v1/appointments/guest/payment-qr',
+  'POST /api/v1/appointments/guest/payment-proof',
   'POST /api/v1/payments/bank-transfer/webhook',
   'POST /api/v1/zalo-bot/webhook',
   'GET /api/v1/zalo-bot/pdf/:token',
@@ -126,11 +121,10 @@ export const PUBLIC_ALLOW_LIST: readonly string[] = [
 ];
 
 /**
- * Danh sách "PHẢI BỊ TỪ CHỐI" duyệt tay cho endpoint PHI/PKI nhạy cảm (kiểm tra chéo độc lập với cả metadata lẫn seed).
+ * Danh sách "PHẢI BỊ TỪ CHỐI" duyệt tay cho endpoint PHI nhạy cảm (kiểm tra chéo độc lập với cả metadata lẫn seed).
  * [method+path-regex, vai trò bị cấm]. CẦN OWNER XÁC NHẬN.
  */
 export const MUST_DENY: { id: string; re: RegExp; roles: RoleName[] }[] = [
-  { id: 'pki-admin-only', re: /^(GET|POST|PATCH|PUT|DELETE) \/api\/v1\/pki\/(authorities|certificates|doctors)/, roles: ['PATIENT', 'RECEPTIONIST', 'NURSE', 'DOCTOR', 'LAB_STAFF'] },
   { id: 'audit-admin-only', re: /^GET \/api\/v1\/audit-logs/, roles: ['PATIENT', 'RECEPTIONIST', 'NURSE', 'DOCTOR', 'LAB_STAFF'] },
   { id: 'prescription-create-no-patient', re: /^POST \/api\/v1\/prescriptions$/, roles: ['PATIENT', 'RECEPTIONIST', 'NURSE', 'LAB_STAFF'] },
   { id: 'role-admin-only', re: /^(POST|PUT|PATCH|DELETE) \/api\/v1\/admin\/roles/, roles: ['PATIENT', 'RECEPTIONIST', 'NURSE', 'DOCTOR', 'LAB_STAFF'] },

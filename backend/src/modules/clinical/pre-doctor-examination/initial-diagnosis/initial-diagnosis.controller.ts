@@ -7,6 +7,7 @@ import {
     ParseUUIDPipe,
     Patch,
     Post,
+    Put,
     Query,
     UseGuards,
 } from '@nestjs/common';
@@ -20,6 +21,7 @@ import { InitialDiagnosisService } from './initial-diagnosis.service';
 import { CreateInitialDiagnosisDto } from './dto/create-initial-diagnosis.dto';
 import { UpdateInitialDiagnosisDto } from './dto/update-initial-diagnosis.dto';
 import { FindDiagnosesQueryDto } from './dto/find-diagnoses-query.dto';
+import { ReplaceInitialDiagnosesDto } from './dto/replace-initial-diagnoses.dto';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../../common/decorators/permissions.decorator';
 import { Action, Resource, Scope } from '../../../../common/constants/permissions.dictionary';
@@ -51,6 +53,22 @@ export class InitialDiagnosisController {
         @CurrentUser('userId') currentUserId: string,
     ) {
         return this.initialDiagnosisService.create(encounterId, dto, currentUserId);
+    }
+
+    @Put()
+    @RequirePermissions(`${Resource.CONDITION}:${Action.UPDATE}:${Scope.GROUP}`)
+    @AllowActorRoles(ACTOR_ROLE.DOCTOR)
+    @ApiOperation({
+        summary: 'Lưu 1 ICD chính + các ICD phụ của chẩn đoán ban đầu (ghi đè trọn bộ)',
+        description: '409 nếu phiếu khám đã hoàn tất, hoặc bỏ mã đã dùng cho chỉ định/đơn thuốc.',
+    })
+    @ApiParam({ name: 'encounterId', format: 'uuid' })
+    replace(
+        @Param('encounterId', ParseUUIDPipe) encounterId: string,
+        @Body() dto: ReplaceInitialDiagnosesDto,
+        @CurrentUser('userId') currentUserId: string,
+    ) {
+        return this.initialDiagnosisService.replace(encounterId, dto, currentUserId);
     }
 
     @Get()
