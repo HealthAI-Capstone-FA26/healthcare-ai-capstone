@@ -32,6 +32,14 @@ export class GuestAppointmentController {
     return this.guestAppointmentService.regeneratePaymentQr(dto.token);
   }
 
+  @Post('payment-status')
+  @ApiOperation({
+    summary: 'Kiểm tra & đồng bộ chủ động trạng thái thanh toán từ PayOS cho Guest bằng accessToken',
+  })
+  paymentStatus(@Body() dto: GuestPaymentQrDto) {
+    return this.guestAppointmentService.getPaymentStatus(dto.token);
+  }
+
   @Post('payment-proof')
   @UseInterceptors(FileInterceptor('file', paymentProofUploadConfig))
   @ApiConsumes('multipart/form-data')
