@@ -14,6 +14,13 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY app.py step1_preprocess.py step2_redact.py step2_redact_image.py ./
 
+# Tải model vào image ngay lúc build
+ENV PADDLE_PDX_MODEL_SOURCE=huggingface
+RUN python -c "import app"
+
+# Model đã có sẵn, không cần kiểm tra mạng khi chạy
+ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK=True
+
 EXPOSE 8100
 
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8100"]
