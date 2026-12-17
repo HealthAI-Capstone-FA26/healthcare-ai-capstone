@@ -503,7 +503,23 @@ export class AppointmentService {
       );
     }
 
+    // Best-effort huỷ link PayOS đang mở (khi Payment vẫn còn 'pending') trước khi đóng invoice/payment trong tx,
+    // tránh bệnh nhân quét QR cũ sau khi đã huỷ lịch.
+    if (typeof this.paymentService?.cancelPendingLinksForAppointment === 'function') {
+      await this.paymentService.cancelPendingLinksForAppointment(appointmentId).catch(() => undefined);
+    }
+
     return this.prisma.$transaction(async (tx) => {
+      const currentInTx =
+        typeof tx.appointment?.findUnique === 'function'
+          ? await tx.appointment.findUnique({
+              where: { appointmentId },
+              select: { slotId: true, seatCounted: true },
+            })
+          : null;
+      const effectiveSlotId = currentInTx ? currentInTx.slotId : appointment.slotId;
+      const effectiveSeatCounted = currentInTx ? currentInTx.seatCounted : appointment.seatCounted;
+
       const cancelledAppointment = await tx.appointment.update({
         where: { appointmentId },
         data: {
@@ -517,8 +533,36 @@ export class AppointmentService {
 
       // Chỉ trả chỗ khi lịch hẹn THỰC SỰ đã được tính vào slot (seatCounted = true): giảm bookedCount
       // và mở lại 'full' -> 'free'; slot 'blocked'/'cancelled' giữ nguyên (xem releaseSlotSeat).
-      if (appointment.slotId && appointment.seatCounted) {
-        await releaseSlotSeat(tx, appointment.slotId);
+      if (effectiveSlotId && effectiveSeatCounted) {
+        await releaseSlotSeat(tx, effectiveSlotId);
+      }
+
+      // Huỷ các payment/invoice còn 'pending' của lịch hẹn (giữ nguyên invoice 'paid' / payment 'success'
+      // để bảo toàn đối soát tài chính nếu đã thu tiền).
+      if (tx.payment?.updateMany) {
+        await tx.payment.updateMany({
+          where: { invoice: { appointmentId }, status: 'pending' },
+          data: { status: 'failed' },
+        });
+      }
+      if (tx.paymentGatewayTransaction?.updateMany) {
+        await tx.paymentGatewayTransaction.updateMany({
+          where: {
+            payment: { invoice: { appointmentId } },
+            status: { in: ['initiated', 'pending'] },
+          },
+          data: { status: 'failed', completedAt: new Date() },
+        });
+      }
+      if (tx.invoice?.updateMany) {
+        await tx.invoice.updateMany({
+          where: {
+            appointmentId,
+            status: 'pending',
+            payments: { none: { status: 'success' } },
+          },
+          data: { status: 'cancelled' },
+        });
       }
 
       return cancelledAppointment;

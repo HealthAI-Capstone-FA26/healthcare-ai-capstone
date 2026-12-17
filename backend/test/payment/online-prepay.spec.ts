@@ -1,5 +1,6 @@
 import { BadRequestException } from '@nestjs/common';
 import { PaymentService } from '../../src/modules/payment/payment/payment.service';
+import { AppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
 import { confirmPrepaidAppointment } from '../../src/common/utils/online-prepay.util';
 import { crc16Ccitt } from '../../src/common/utils/vietqr.util';
 import { signGuestToken, verifyGuestToken } from '../../src/common/utils/guest-token.util';
@@ -144,5 +145,134 @@ describe('VietQR CRC và token guest', () => {
     expect(verifyGuestToken(token, new Date(1000), 's')).toBe('apt-01');
     expect(verifyGuestToken(token, new Date(1001), 's')).toBeNull();
     expect(verifyGuestToken(token, new Date(0), 'khac')).toBeNull();
+  });
+});
+
+describe('Polling trạng thái thanh toán cho Guest (syncAppointmentPaymentStatus)', () => {
+  it('khi PayOS trả PAID -> gọi getById chốt thanh toán, confirm appointment và trả paid=true, confirmed=true', async () => {
+    const appt = { appointmentId: 'apt-01', appointmentCode: 'LH123456', status: 'pending', seatCounted: false };
+    const inv = {
+      invoiceId: 'inv-01',
+      invoiceCode: 'HD001',
+      status: 'pending',
+      payments: [{ paymentId: 'pay-01', paymentMethod: 'bank_transfer', status: 'pending', paidAt: null }],
+    };
+    const prisma: any = {
+      appointment: { findUnique: jest.fn(async () => ({ ...appt })) },
+      invoice: { findFirst: jest.fn(async () => ({ ...inv, payments: inv.payments.map((p) => ({ ...p })) })) },
+    };
+    const service = new PaymentService(prisma, {} as any, {} as any, { get: () => undefined } as any, {} as any);
+    const getByIdSpy = jest.spyOn(service, 'getById').mockImplementation(async () => {
+      appt.status = 'confirmed';
+      appt.seatCounted = true;
+      inv.status = 'paid';
+      inv.payments[0] = { ...inv.payments[0], status: 'success', paidAt: new Date('2026-12-17T04:00:00Z') as any };
+      return inv.payments[0] as any;
+    });
+
+    const status = await service.syncAppointmentPaymentStatus('apt-01');
+
+    expect(getByIdSpy).toHaveBeenCalledWith('pay-01');
+    expect(status).toMatchObject({
+      appointmentId: 'apt-01',
+      appointmentStatus: 'confirmed',
+      seatCounted: true,
+      invoiceStatus: 'paid',
+      paymentStatus: 'success',
+      paid: true,
+      confirmed: true,
+    });
+  });
+
+  it('khi chưa thanh toán -> trả paid=false, confirmed=false', async () => {
+    const prisma: any = {
+      appointment: {
+        findUnique: jest.fn().mockResolvedValue({
+          appointmentId: 'apt-01',
+          appointmentCode: 'LH123456',
+          status: 'pending',
+          seatCounted: false,
+        }),
+      },
+      invoice: {
+        findFirst: jest.fn().mockResolvedValue({
+          invoiceId: 'inv-01',
+          invoiceCode: 'HD001',
+          status: 'pending',
+          payments: [{ paymentId: 'pay-01', paymentMethod: 'bank_transfer', status: 'pending', paidAt: null }],
+        }),
+      },
+    };
+    const service = new PaymentService(prisma, {} as any, {} as any, { get: () => undefined } as any, {} as any);
+    jest.spyOn(service, 'getById').mockResolvedValue({ paymentId: 'pay-01', status: 'pending' } as any);
+
+    const status = await service.syncAppointmentPaymentStatus('apt-01');
+
+    expect(status).toMatchObject({
+      appointmentStatus: 'pending',
+      invoiceStatus: 'pending',
+      paymentStatus: 'pending',
+      paid: false,
+      confirmed: false,
+    });
+  });
+});
+
+describe('Huỷ lịch hẹn (AppointmentService.cancel) -> huỷ payment & invoice pending', () => {
+  it('huỷ link PayOS best-effort, đặt Payment pending -> failed, PaymentGatewayTransaction -> failed và Invoice pending -> cancelled', async () => {
+    const appt = {
+      appointmentId: 'apt-01',
+      status: 'pending',
+      slotId: 'slot-01',
+      seatCounted: false,
+      bookedByUserId: 'user-01',
+    };
+    const prisma: any = {
+      $transaction: jest.fn(async (cb: any) => cb(prisma)),
+      appointment: {
+        findUnique: jest.fn().mockResolvedValue(appt),
+        update: jest.fn().mockResolvedValue({ ...appt, status: 'cancelled' }),
+      },
+      payment: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      paymentGatewayTransaction: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+      invoice: { updateMany: jest.fn().mockResolvedValue({ count: 1 }) },
+    };
+    const paymentService: any = {
+      cancelPendingLinksForAppointment: jest.fn().mockResolvedValue(undefined),
+    };
+    const service = new AppointmentService(
+      prisma,
+      {} as any,
+      paymentService,
+      { get: () => 'secret' } as any,
+    );
+
+    const res = await service.cancel(
+      'apt-01',
+      { cancelReason: 'Bệnh nhân bận' } as any,
+      { userId: 'user-01', permissions: [] } as any,
+    );
+
+    expect(res.status).toBe('cancelled');
+    expect(paymentService.cancelPendingLinksForAppointment).toHaveBeenCalledWith('apt-01');
+    expect(prisma.payment.updateMany).toHaveBeenCalledWith({
+      where: { invoice: { appointmentId: 'apt-01' }, status: 'pending' },
+      data: { status: 'failed' },
+    });
+    expect(prisma.paymentGatewayTransaction.updateMany).toHaveBeenCalledWith({
+      where: {
+        payment: { invoice: { appointmentId: 'apt-01' } },
+        status: { in: ['initiated', 'pending'] },
+      },
+      data: { status: 'failed', completedAt: expect.any(Date) },
+    });
+    expect(prisma.invoice.updateMany).toHaveBeenCalledWith({
+      where: {
+        appointmentId: 'apt-01',
+        status: 'pending',
+        payments: { none: { status: 'success' } },
+      },
+      data: { status: 'cancelled' },
+    });
   });
 });
