@@ -112,6 +112,7 @@ function nameMatches(sheetNameNorm: string, patientName: string): boolean {
 
 export function checkPatient(sheet: Pick<ParsedSheet, 'patient'>, ctx: Pick<ValidationContext, 'patient'>, issues: ScanIssue[]): ValidationResult['patientCheck'] & { mismatch: boolean } {
     const { patient } = ctx;
+    // Missing or unreadable fields are unverified; compare each field that is actually available.
     let verifiedAny = false;
     let mismatch = false;
 

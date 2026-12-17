@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, Injectable, Logger, UnprocessableEntityException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, Logger, ServiceUnavailableException, UnprocessableEntityException } from '@nestjs/common';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
@@ -6,7 +6,8 @@ import { LabTaskService } from '../lab-task-intake/lab-task.service';
 import { deleteFileFromS3 } from '../../../common/configs/upload.config';
 import { presignDiagnosticFile, uploadDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
 import { LabOcrEngine } from './ocr-engine.port';
-import { ChestXrayClassifier } from './chest-xray-classifier.port';
+import { ChestXrayClassification, ChestXrayClassifier } from './chest-xray-classifier.port';
+import { ImageClassificationDto } from './dtos/image-classification.dto';
 import { runChestXrayPipeline } from './chest-xray.pipeline';
 
 /**
@@ -24,6 +25,23 @@ export class LabXrayScanService {
         private readonly engine: LabOcrEngine,
         private readonly classifier: ChestXrayClassifier,
     ) { }
+
+    /** Chỉ phân loại ảnh để FE đối chiếu: không heuristic, không OCR, không lưu ảnh. */
+    async classify(file: Express.Multer.File | undefined, userId: string): Promise<ImageClassificationDto> {
+        await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
+        if (!file?.buffer?.length) throw new BadRequestException('Thiếu ảnh (field "file").');
+
+        const result = await this.classifier.classify(file.buffer);
+        // Không kiểm tra được KHÁC với ảnh không hợp lệ -> báo lỗi, không trả INVALID.
+        if (!result?.imageType) {
+            throw new ServiceUnavailableException({
+                statusCode: 503,
+                code: 'CLASSIFIER_UNAVAILABLE',
+                message: 'Chưa phân loại được ảnh, vui lòng thử lại hoặc kiểm tra bằng mắt.',
+            });
+        }
+        return { category: result.imageType, confidence: result.confidence };
+    }
 
     async scan(taskId: string, file: Express.Multer.File | undefined, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
@@ -65,7 +83,7 @@ export class LabXrayScanService {
         const { verdict, orientation, prep, doc, rotationDeg } = result;
 
         // 2) mô hình phân loại (nếu có) — có quyền phủ quyết
-        let classifierVerdict: { isChestXray: boolean; confidence: number } | null = null;
+        let classifierVerdict: ChestXrayClassification | null = null;
         if (verdict.accepted) {
             classifierVerdict = await this.classifier.classify(file.buffer).catch((e) => {
                 this.logger.warn(`Classifier lỗi, bỏ qua: ${(e as Error).message}`);
@@ -74,7 +92,10 @@ export class LabXrayScanService {
             if (classifierVerdict && !classifierVerdict.isChestXray && classifierVerdict.confidence >= 0.5) {
                 verdict.accepted = false;
                 verdict.rejectCode = null;
-                verdict.rejectMessage = `Mô hình phân loại ảnh cho rằng đây KHÔNG phải X-quang ngực thẳng (độ tin cậy ${Math.round(classifierVerdict.confidence * 100)}%).`;
+                verdict.rejectMessage = `${this.describeModelRejection(classifierVerdict)} (độ tin cậy ${Math.round(classifierVerdict.confidence * 100)}%).`;
+            } else if (!classifierVerdict && this.classifier.enabled) {
+                // Mô hình đang bật nhưng không kiểm tra được (che PII thất bại / VLM lỗi) — ảnh KHÔNG bị gửi đi; KTV phải tự đối chiếu.
+                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh bằng mô hình (ảnh không được gửi đi) — KTV xác nhận bằng mắt đây là X-quang ngực thẳng.' });
             }
         }
 
@@ -124,6 +145,8 @@ export class LabXrayScanService {
             orderBy: { displayOrder: 'asc' },
         });
         const imageUrl = await presignDiagnosticFile(stored.objectName);
+        const structureConfidence: 'high' | 'medium' | 'low' = verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low';
+        const identityVerified = verdict.patientCheck.status === 'match';
         this.logger.log(`X-quang đạt cho task ${taskId} (score ${verdict.score}, view ${verdict.view}) -> ${stored.objectName}`);
 
         return {
@@ -132,11 +155,17 @@ export class LabXrayScanService {
             image: { url: imageUrl, expiresInSeconds: 900, width: prep.originalWidth, height: prep.originalHeight, sha256: prep.sha256, suggestedRotationDegrees: rotationDeg, wasColor: orientation.wasColor },
             validation: {
                 score: verdict.score,
-                confidence: verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low',
+                // `confidence` CHỈ phản ánh mức giống cấu trúc phim ngực thẳng, KHÔNG nói gì về việc ảnh có đúng bệnh nhân hay không.
+                // Khi chưa xác minh được danh tính từ chữ cháy trên phim thì không để hiện 'high' (tránh KTV ỷ lại) — xem identityVerified.
+                confidence: identityVerified ? structureConfidence : structureConfidence === 'high' ? 'medium' : structureConfidence,
+                structureConfidence,
+                identityVerified,
+                ...(identityVerified ? {} : { advisory: 'Chưa xác minh được danh tính từ ảnh — BẮT BUỘC đối chiếu họ tên/mã bệnh nhân với phim bằng mắt trước khi lưu.' }),
                 view: verdict.view,
                 evidence: verdict.evidence,
                 studyDate: verdict.studyDate,
                 modelChecked: !!classifierVerdict,
+                modelImageType: classifierVerdict?.imageType ?? null,
                 note: 'Kiểm tra bằng heuristic ảnh + OCR chữ cháy, KHÔNG phải chẩn đoán; KTV đối chiếu bằng mắt trước khi lưu.',
             },
             patientCheck: verdict.patientCheck,
@@ -148,5 +177,11 @@ export class LabXrayScanService {
                 narrative: ['findings', 'overallConclusion'],
             },
         };
+    }
+
+    private describeModelRejection(c: ChestXrayClassification): string {
+        if (c.imageType === 'ECHOCARDIOGRAM') return 'Mô hình phân loại ảnh cho rằng đây là ảnh SIÊU ÂM TIM, không phải X-quang ngực';
+        if (c.imageType === 'CHEST_XRAY' && c.view === 'LATERAL') return 'Mô hình phân loại ảnh cho rằng đây là phim NGHIÊNG, cần phim ngực thẳng (PA/AP)';
+        return 'Mô hình phân loại ảnh cho rằng đây KHÔNG phải X-quang ngực thẳng';
     }
 }

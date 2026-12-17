@@ -1,7 +1,7 @@
-import { Controller, Param, ParseUUIDPipe, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Controller, HttpCode, Param, ParseUUIDPipe, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
-    ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConsumes, ApiCreatedResponse, ApiForbiddenResponse, ApiOperation, ApiParam, ApiServiceUnavailableResponse,
+    ApiBadRequestResponse, ApiBearerAuth, ApiBody, ApiConsumes, ApiCreatedResponse, ApiForbiddenResponse, ApiOkResponse, ApiOperation, ApiParam, ApiServiceUnavailableResponse,
     ApiTags, ApiUnprocessableEntityResponse,
 } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
@@ -12,6 +12,7 @@ import { Action, Resource, Scope } from '../../../common/constants/permissions.d
 import { LabOcrService } from './lab-ocr.service';
 import { LabXrayScanService } from './lab-xray-scan.service';
 import { labOcrUploadConfig, xrayUploadConfig } from './lab-ocr.config';
+import { ImageClassificationDto } from './dtos/image-classification.dto';
 
 @ApiTags('Lab OCR (phiếu xét nghiệm máu)')
 @ApiBearerAuth()
@@ -45,6 +46,19 @@ export class LabOcrController {
     @ApiServiceUnavailableResponse({ description: 'OCR bận hoặc quá thời gian.' })
     async scan(@Param('id', new ParseUUIDPipe()) taskId: string, @UploadedFile() file: Express.Multer.File, @CurrentUser('userId') userId: string) {
         return this.labOcrService.scan(taskId, file, userId);
+    }
+
+    @Post('lab-images/classify')
+    @HttpCode(200)
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.CREATE}:${Scope.GROUP}`)
+    @UseInterceptors(FileInterceptor('file', xrayUploadConfig))
+    @ApiConsumes('multipart/form-data')
+    @ApiOperation({ summary: 'Phân loại ảnh: CHEST_XRAY | ECHOCARDIOGRAM | INVALID (không lưu ảnh)' })
+    @ApiBody({ schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary', description: 'Ảnh JPEG/PNG/WebP ≤ 20MB' } } } })
+    @ApiOkResponse({ type: ImageClassificationDto })
+    @ApiServiceUnavailableResponse({ description: 'CLASSIFIER_UNAVAILABLE: mô hình tắt/lỗi hoặc không che được PII.' })
+    async classify(@UploadedFile() file: Express.Multer.File, @CurrentUser('userId') userId: string) {
+        return this.labXrayScanService.classify(file, userId);
     }
 
     @Post('lab-tasks/:id/xray-scan')
