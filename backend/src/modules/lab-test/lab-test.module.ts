@@ -22,7 +22,8 @@ import { LabOcrController } from './lab-ocr/lab-ocr.controller';
 import { LabOcrService } from './lab-ocr/lab-ocr.service';
 import { LabOcrEngine } from './lab-ocr/ocr-engine.port';
 import { LabXrayScanService } from './lab-ocr/lab-xray-scan.service';
-import { ChestXrayClassifier, NoopChestXrayClassifier } from './lab-ocr/chest-xray-classifier.port';
+import { ChestXrayClassifier } from './lab-ocr/chest-xray-classifier.port';
+import { VlmChestXrayClassifier } from './lab-ocr/vlm/vlm-chest-xray.classifier';
 import { TesseractOcrEngine } from './lab-ocr/tesseract-ocr.engine';
 
 import { LabResultAlertController } from './lab-anomaly/lab-result-alert.controller';
@@ -128,7 +129,7 @@ installBigIntJsonSerializer();
         LabResultService,
         LabOcrService,
         LabXrayScanService,
-        { provide: ChestXrayClassifier, useClass: NoopChestXrayClassifier },
+        { provide: ChestXrayClassifier, useClass: VlmChestXrayClassifier }, // tắt (LAB_VLM_ENABLED != true) -> hành xử như Noop
         { provide: LabOcrEngine, useClass: TesseractOcrEngine }, // còn dùng cho X-ray
         ResultThresholdResolver,
         RuleBasedLabDetector,

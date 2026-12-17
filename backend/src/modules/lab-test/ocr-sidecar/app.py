@@ -2,6 +2,7 @@
 
 Chạy: uvicorn app:app --host 127.0.0.1 --port 8100
 """
+import base64
 import hmac
 import logging
 import os
@@ -18,6 +19,7 @@ from paddleocr import DocImgOrientationClassification, PaddleOCR
 
 from step1_preprocess import preprocess
 from step2_redact import NoTableError, find_table
+from step2_redact_image import PiiRemainsError, TooMuchMaskedError, redact_medical_image
 
 # Engine suy luận: "onnxruntime" (mặc định, nhanh hơn trên CPU) hoặc "paddle" (đường lui nếu cần so sánh/rollback).
 ENGINE = os.environ.get("LAB_OCR_ENGINE", "onnxruntime")
@@ -239,3 +241,43 @@ def table(req: TableRequest):
         "tableLines": [l for l in lines if top <= center(l) <= bottom],
         "toOriginal": sess["to_original"].tolist(),
     }
+
+
+# ───────────── Che PII cho ảnh X-quang / siêu âm tim trước khi gửi VLM ngoài ─────────────
+# Dò khung chữ ở độ phân giải thấp hơn (chữ cháy trên phim thường to); đặt 0 = không thu nhỏ.
+REDACT_DET_MAX_HEIGHT = int(os.environ.get("LAB_IMG_REDACT_DET_MAX_HEIGHT", "1600"))
+EDGE_TOP = float(os.environ.get("LAB_IMG_EDGE_TOP", "0.12"))
+EDGE_BOTTOM = float(os.environ.get("LAB_IMG_EDGE_BOTTOM", "0.10"))
+EDGE_SIDE = float(os.environ.get("LAB_IMG_EDGE_SIDE", "0.05"))
+REDACT_OUT_SIDE = int(os.environ.get("LAB_IMG_REDACT_OUT_SIDE", "1024"))
+
+
+def _detect_bboxes(img):
+    return [bbox_of(p) for p in detect_polys(img, REDACT_DET_MAX_HEIGHT)]
+
+
+def _read_lines(img):
+    # xác minh: dò + nhận dạng ở độ phân giải đầy đủ (ảnh làm việc đã <= 2048px)
+    return recognize(img, detect_boxes(img))
+
+
+@app.post("/redact-image", dependencies=[Depends(require_internal_token)])
+def redact_image(file: UploadFile = File(...)):
+    """Trả ảnh JPEG xám đã che PII (base64). 422 PII_REDACTION_FAILED = còn chữ đọc được -> backend KHÔNG được gửi ảnh ra ngoài."""
+    data = file.file.read()
+    started = time.perf_counter()
+    logger.info("Image redact received: %d bytes", len(data))
+    try:
+        with lock:
+            jpeg, stats = redact_medical_image(data, _detect_bboxes, _read_lines, top=EDGE_TOP, bottom=EDGE_BOTTOM,
+                                               side=EDGE_SIDE, out_side=REDACT_OUT_SIDE)
+    except ValueError:
+        raise HTTPException(400, "IMAGE_INVALID")
+    except PiiRemainsError:
+        logger.warning("Image redact: còn chữ đọc được sau khi che -> từ chối (%.2fs)", time.perf_counter() - started)
+        raise HTTPException(422, "PII_REDACTION_FAILED")
+    except TooMuchMaskedError:
+        logger.warning("Image redact: che quá nhiều (> 60%% ảnh) -> từ chối (%.2fs)", time.perf_counter() - started)
+        raise HTTPException(422, "IMAGE_TOO_REDACTED")
+    logger.info("Image redact completed: %.2fs, stats=%s", time.perf_counter() - started, stats)
+    return {"imageBase64": base64.b64encode(jpeg).decode("ascii"), "mime": "image/jpeg", "stats": stats}
