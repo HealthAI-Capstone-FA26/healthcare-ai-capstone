@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsString, MaxLength, MinLength } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsOptional, IsString, IsUUID, MaxLength, MinLength } from 'class-validator';
 
 // Schema v2: dị ứng lưu dạng 1 chuỗi text theo nhóm — nhóm ngăn cách bằng ';', mục trong nhóm ngăn cách bằng ',':
 //   "[DRUG] drugA, drugB; [FOOD] foodA, foodB; [ENVIRONMENT] envA, envB"
@@ -14,4 +14,12 @@ export class CreatePatientAllergyDto {
   @MinLength(1)
   @MaxLength(5000)
   allergyText: string;
+
+  @ApiPropertyOptional({
+    description: 'ID lượt khám hiện tại (dùng để kiểm tra khóa sinh hiệu/trạng thái lượt khám).',
+    format: 'uuid',
+  })
+  @IsOptional()
+  @IsUUID()
+  encounterId?: string;
 }

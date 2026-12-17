@@ -21,15 +21,20 @@ describe('VitalInputService (F-05 record vital signs)', () => {
 
   beforeEach(() => {
     prisma = {
-      encounter: { findFirst: jest.fn().mockResolvedValue({ encounterId: ENC_ID, patientId: PAT_ID }) },
+      encounter: {
+        findFirst: jest.fn().mockResolvedValue({ encounterId: ENC_ID, patientId: PAT_ID, status: 'registered' }),
+        findUnique: jest.fn().mockResolvedValue({ encounterId: ENC_ID, patientId: PAT_ID, status: 'registered' }),
+      },
       patient: { findFirst: jest.fn() },
       vitalSignItem: { findMany: jest.fn().mockResolvedValue(catalog) },
       vitalSignSession: {
         create: jest.fn(async ({ data }: any) => ({ vitalSessionId: 'vs-01', ...data })),
+        findFirst: jest.fn().mockResolvedValue(null),
         findUnique: jest.fn(),
         update: jest.fn(),
         findUniqueOrThrow: jest.fn().mockResolvedValue({ vitalSessionId: 'vs-01' }),
       },
+      triageQueueEntry: { findFirst: jest.fn().mockResolvedValue(null) },
       vitalSignObservation: { update: jest.fn(), create: jest.fn() },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
