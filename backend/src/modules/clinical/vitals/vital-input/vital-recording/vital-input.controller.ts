@@ -12,6 +12,7 @@ import { VitalInputService } from './vital-input.service';
 import { VitalSessionQueryService } from '../vital-session-history/vital-session-query.service';
 import { RecordVitalSignsDto } from '../dtos/record-vital-signs.dto';
 import { UpdateVitalSignsDto } from '../dtos/update-vital-signs.dto';
+import { ConfirmVitalSessionDto } from '../dtos/confirm-vital-session.dto';
 import { ListVitalSessionsQueryDto } from '../dtos/list-vital-sessions-query.dto';
 import { LatestVitalSessionQueryDto } from '../dtos/latest-vital-session-query.dto';
 import { JwtAuthGuard } from '../../../../../common/guards/jwt-auth.guard';
@@ -131,5 +132,28 @@ export class VitalInputController {
     @ApiNotFoundResponse({ description: 'Không tìm thấy phiên ghi nhận sinh hiệu.' })
     async update(@Param('id') id: string, @Body() dto: UpdateVitalSignsDto) {
         return this.vitalInputService.updateVitalSigns(id, dto);
+    }
+
+    /**
+     * POST /vital-sessions/:id/confirm
+     * Điều dưỡng xác nhận hoàn tất đo sinh hiệu, khóa chỉnh sửa sinh hiệu (và dị ứng/tiền sử bệnh phía điều dưỡng),
+     * đồng thời hoàn tất hàng đợi triage và chuyển lượt khám sang 'waiting_for_doctor'.
+     */
+    @Post(':id/confirm')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
+    @ApiOperation({
+        summary: 'Xác nhận hoàn tất & khóa phiên sinh hiệu',
+        description:
+            'Khóa phiên sinh hiệu (không cho sửa/tạo mới cho lượt khám nữa), hoàn tất triage queue và chuyển encounter sang waiting_for_doctor.',
+    })
+    @ApiParam({ name: 'id', description: 'ID phiên ghi nhận sinh hiệu (vitalSessionId)', format: 'uuid' })
+    @ApiOkResponse({ description: 'Phiên ghi nhận sinh hiệu sau khi xác nhận và khóa.' })
+    @ApiNotFoundResponse({ description: 'Không tìm thấy phiên ghi nhận sinh hiệu.' })
+    async confirm(
+        @Param('id') id: string,
+        @Body() dto: ConfirmVitalSessionDto,
+        @CurrentUser() user: RequestUser,
+    ) {
+        return this.vitalInputService.confirmVitalSession(id, user.userId, dto?.queueEntryId);
     }
 }

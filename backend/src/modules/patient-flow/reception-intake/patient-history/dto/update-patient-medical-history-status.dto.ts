@@ -1,5 +1,5 @@
-import { ApiProperty } from '@nestjs/swagger';
-import { IsEnum } from 'class-validator';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
+import { IsEnum, IsOptional, IsUUID } from 'class-validator';
 
 export enum MedicalHistoryStatus {
   ACTIVE = 'active',
@@ -13,4 +13,12 @@ export class UpdatePatientMedicalHistoryStatusDto {
   @ApiProperty({ enum: MedicalHistoryStatus })
   @IsEnum(MedicalHistoryStatus)
   status: MedicalHistoryStatus;
+
+  @ApiPropertyOptional({
+    description: 'ID lượt khám hiện tại (dùng để kiểm tra khóa sinh hiệu/trạng thái lượt khám).',
+    format: 'uuid',
+  })
+  @IsOptional()
+  @IsUUID()
+  encounterId?: string;
 }

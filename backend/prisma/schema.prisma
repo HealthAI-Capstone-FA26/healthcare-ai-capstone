@@ -55,6 +55,7 @@ model User {
   allergiesRecorded          PatientAllergy[]        @relation("AllergyRecordedByUser")
   medicalHistoriesRecorded   PatientMedicalHistory[] @relation("MedicalHistoryRecordedByUser")
   vitalSignSessionsRecorded  VitalSignSession[]      @relation("VitalSessionRecordedByUser")
+  vitalSignSessionsConfirmed VitalSignSession[]      @relation("VitalSessionConfirmedByUser")
   triageQueueEntriesAssigned TriageQueueEntry[]      @relation("TriageAssignedNurse")
 
   // SE03
@@ -576,11 +577,15 @@ model VitalSignSession {
   encounterId      String   @map("encounter_id") @db.Char(36)
   recordedByUserId String   @map("recorded_by_user_id") @db.Char(36)
   measuredAt       DateTime @map("measured_at")
-  notes            String?  @db.VarChar(255)
-  createdAt        DateTime @default(now()) @map("created_at")
+  notes            String?   @db.VarChar(255)
+  isLocked         Boolean   @default(false) @map("is_locked")
+  confirmedAt      DateTime? @map("confirmed_at")
+  confirmedByUserId String?  @map("confirmed_by_user_id") @db.Char(36)
+  createdAt        DateTime  @default(now()) @map("created_at")
 
-  encounter      Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  recordedByUser User      @relation("VitalSessionRecordedByUser", fields: [recordedByUserId], references: [userId])
+  encounter       Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
+  recordedByUser  User      @relation("VitalSessionRecordedByUser", fields: [recordedByUserId], references: [userId])
+  confirmedByUser User?     @relation("VitalSessionConfirmedByUser", fields: [confirmedByUserId], references: [userId])
 
   observations VitalSignObservation[]
 

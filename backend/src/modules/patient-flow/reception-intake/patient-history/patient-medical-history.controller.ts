@@ -42,7 +42,11 @@ export class PatientMedicalHistoryController {
   @Patch('medical-history/:id/status')
   @RequirePermissions(`${Resource.CONDITION}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({ summary: 'Đổi trạng thái tiền sử bệnh (active/resolved/inactive) — không sửa nội dung khác' })
-  updateStatus(@Param('id') id: string, @Body() dto: UpdatePatientMedicalHistoryStatusDto) {
-    return this.patientMedicalHistoryService.updateStatus(id, dto);
+  updateStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdatePatientMedicalHistoryStatusDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.patientMedicalHistoryService.updateStatus(id, dto, user);
   }
 }
