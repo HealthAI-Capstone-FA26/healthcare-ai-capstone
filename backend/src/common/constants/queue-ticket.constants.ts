@@ -10,7 +10,6 @@ export enum QueueTicketPrefix {
 // waiting -> called -> done, hết. Bước khám (Encounter) là một quy trình riêng, bắt đầu SAU
 // khi ticket đạt done (xem QueueTicketService.done()), không còn trạng thái `serving` trung gian.
 export enum QueueTicketStatus {
-  1
   WAITING = 'waiting',
   CALLED = 'called',
   DONE = 'done',
