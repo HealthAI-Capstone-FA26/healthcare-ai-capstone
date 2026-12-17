@@ -40,7 +40,7 @@ export class ResultThresholdResolver {
                               { OR: [{ ageMax: null }, { ageMax: { gte: age } }] },
                           ],
                       }
-                    : {}),
+                    : { ageMin: null, ageMax: null }),
                 OR: [{ gender: null }, ...(gender ? [{ gender }] : [])],
             },
             orderBy: { effectiveFrom: 'desc' },
