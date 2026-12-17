@@ -78,6 +78,17 @@ export class GuestAppointmentService {
 
   // POST /appointments/guest/payment-qr — tạo lại QR bằng accessToken.
   async regeneratePaymentQr(token: string) {
+    const appointmentId = await this.resolveTokenAppointmentId(token);
+    return this.paymentService.createOnlinePrepayQr(appointmentId);
+  }
+
+  // POST /appointments/guest/payment-status — Guest polling trạng thái thanh toán bằng accessToken.
+  async getPaymentStatus(token: string) {
+    const appointmentId = await this.resolveTokenAppointmentId(token);
+    return this.paymentService.syncAppointmentPaymentStatus(appointmentId);
+  }
+
+  private async resolveTokenAppointmentId(token: string): Promise<string> {
     const appointmentId = verifyGuestToken(
       token,
       getHospitalWallClockNow(),
@@ -93,7 +104,7 @@ export class GuestAppointmentService {
     if (!exists) {
       throw new NotFoundException('Không tìm thấy lịch hẹn');
     }
-    return this.paymentService.createOnlinePrepayQr(appointmentId);
+    return appointmentId;
   }
 
   // Khớp hồ sơ theo CCCD + họ tên (KHÔNG ghi đè field nào); chưa có thì tạo hồ sơ 'draft'.

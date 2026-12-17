@@ -113,6 +113,7 @@ export const PUBLIC_ALLOW_LIST: readonly string[] = [
   'GET /api/v1/doctors/:id/slots',
   'POST /api/v1/appointments/guest',
   'POST /api/v1/appointments/guest/payment-qr',
+  'POST /api/v1/appointments/guest/payment-status',
   'POST /api/v1/appointments/guest/payment-proof',
   'POST /api/v1/payments/bank-transfer/webhook',
   'POST /api/v1/zalo-bot/webhook',

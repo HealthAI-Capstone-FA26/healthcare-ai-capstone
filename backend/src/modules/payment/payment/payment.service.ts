@@ -694,6 +694,58 @@ export class PaymentService {
   }
 
   /**
+   * Tra cứu + đồng bộ chủ động trạng thái thanh toán của 1 lịch hẹn online (dùng cho Guest polling
+   * bằng accessToken khi chạy local không nhận được webhook PayOS).
+   */
+  async syncAppointmentPaymentStatus(appointmentId: string) {
+    const loadSnapshot = async () => {
+      const appointment = await this.prisma.appointment.findUnique({
+        where: { appointmentId },
+        select: { appointmentId: true, appointmentCode: true, status: true, seatCounted: true },
+      });
+      if (!appointment) {
+        throw new NotFoundException('Không tìm thấy lịch hẹn');
+      }
+      const invoice = await this.prisma.invoice.findFirst({
+        where: { appointmentId, status: { not: 'cancelled' } },
+        include: {
+          payments: { orderBy: { createdAt: 'desc' } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      return { appointment, invoice };
+    };
+
+    let snapshot = await loadSnapshot();
+    const pendingTransfer = snapshot.invoice?.payments.find(
+      (p) => p.paymentMethod === 'bank_transfer' && p.status === 'pending',
+    );
+    if (pendingTransfer) {
+      await this.getById(pendingTransfer.paymentId);
+      snapshot = await loadSnapshot();
+    }
+
+    const { appointment, invoice } = snapshot;
+    const latestPayment =
+      invoice?.payments.find((p) => p.status === 'success') ?? invoice?.payments[0] ?? null;
+
+    return {
+      appointmentId: appointment.appointmentId,
+      appointmentCode: appointment.appointmentCode,
+      appointmentStatus: appointment.status,
+      seatCounted: appointment.seatCounted,
+      invoiceId: invoice?.invoiceId ?? null,
+      invoiceCode: invoice?.invoiceCode ?? null,
+      invoiceStatus: invoice?.status ?? null,
+      paymentId: latestPayment?.paymentId ?? null,
+      paymentStatus: latestPayment?.status ?? null,
+      paidAt: latestPayment?.paidAt ?? null,
+      paid: latestPayment?.status === 'success' || invoice?.status === 'paid',
+      confirmed: appointment.status === AppointmentStatus.CONFIRMED && appointment.seatCounted,
+    };
+  }
+
+  /**
    * Đối soát định kỳ (chạy từ PaymentReconciliationCron):
    * 1. Quét các Payment bank_transfer còn 'pending' trong 24h qua -> hỏi trực tiếp PayOS để đồng bộ
    *    khi webhook bị mất/trễ, hoặc đánh dấu 'failed'/'expired' khi link đã huỷ/hết hạn.
