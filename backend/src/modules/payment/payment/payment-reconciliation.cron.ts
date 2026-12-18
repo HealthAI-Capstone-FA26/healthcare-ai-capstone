@@ -7,8 +7,11 @@ const RECONCILE_LOCK_KEY = 'payment-reconciliation:payos';
 const RECONCILE_LOCK_TTL_SECONDS = 4 * 60;
 
 /**
- * Chạy định kỳ mỗi 5 phút để đối soát các giao dịch PayOS còn 'pending' (phòng webhook bị mất/trễ)
- * và tự phục hồi các hoá đơn bị kẹt 'pending' dù đã có Payment 'success'.
+ * Chạy định kỳ mỗi 5 phút để:
+ *  - Đối soát các giao dịch PayOS còn 'pending' (hết hạn sau 10 phút nếu chưa PAID),
+ *  - Tự phục hồi các hoá đơn bị kẹt 'pending' dù đã có Payment 'success',
+ *  - Xoá Invoice + Payment + Appointment (+ Patient nếu 'draft') cho đơn online chưa thanh toán
+ *    và không có ảnh chứng từ sau 30 phút.
  */
 @Injectable()
 export class PaymentReconciliationCron {

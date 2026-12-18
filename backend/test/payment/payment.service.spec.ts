@@ -452,8 +452,8 @@ describe('PaymentService (F-08 Cash & PayOS Payment)', () => {
 
   // ------------------------------------------------------------------ reconcilePendingPayments
   describe('reconcilePendingPayments', () => {
-    it('đồng bộ Payment pending đã PAID, đánh dấu EXPIRED thành failed, cảnh báo pending > 15 phút và phục hồi Invoice bị kẹt', async () => {
-      const twentyMinsAgo = new Date(Date.now() - 20 * 60 * 1000);
+    it('đồng bộ Payment PAID, huỷ Payment quá 10 phút, giữ pending khi PayOS lỗi, phục hồi Invoice kẹt và xoá đơn online quá 30 phút không có chứng từ', async () => {
+      const fifteenMinsAgo = new Date(Date.now() - 15 * 60 * 1000);
       prisma.payment.findMany.mockResolvedValue([
         {
           paymentId: 'pay-paid',
@@ -480,37 +480,173 @@ describe('PaymentService (F-08 Cash & PayOS Payment)', () => {
           },
         },
         {
-          paymentId: 'pay-stale',
-          invoiceId: 'inv-stale',
-          amount: 300000,
+          paymentId: 'pay-over10m',
+          invoiceId: 'inv-over10m',
+          amount: 200000,
           status: 'pending',
-          createdAt: twentyMinsAgo,
-          invoice: { invoiceId: 'inv-stale', status: 'pending' },
+          createdAt: fifteenMinsAgo,
+          invoice: { invoiceId: 'inv-over10m', status: 'pending' },
           gatewayTransaction: {
-            gatewayTransactionId: 'gtx-stale',
+            gatewayTransactionId: 'gtx-over10m',
             requestPayload: { orderCode: 333 },
           },
         },
+        {
+          paymentId: 'pay-unreachable',
+          invoiceId: 'inv-unreachable',
+          amount: 300000,
+          status: 'pending',
+          createdAt: fifteenMinsAgo,
+          invoice: { invoiceId: 'inv-unreachable', status: 'pending' },
+          gatewayTransaction: {
+            gatewayTransactionId: 'gtx-unreachable',
+            requestPayload: { orderCode: 444 },
+          },
+        },
       ]);
+      paymentGateway.cancelPaymentLink = jest.fn().mockResolvedValue(true);
       paymentGateway.getPaymentLinkInformation
         .mockResolvedValueOnce({ status: 'PAID', amountPaid: 250000 })
         .mockResolvedValueOnce({ status: 'EXPIRED' })
-        .mockResolvedValueOnce({ status: 'PENDING' });
+        .mockResolvedValueOnce({ status: 'PENDING' })
+        .mockResolvedValueOnce(null);
       prisma.paymentGatewayTransaction.update.mockResolvedValue({});
       prisma.paymentGatewayTransaction.updateMany.mockResolvedValue({ count: 1 });
       prisma.payment.updateMany.mockResolvedValue({ count: 1 });
-      prisma.invoice.findMany.mockResolvedValue([{ invoiceId: 'inv-stuck' }]);
+      prisma.invoice.findMany
+        .mockResolvedValueOnce([{ invoiceId: 'inv-stuck' }])
+        .mockResolvedValueOnce([]);
 
       const res = await service.reconcilePendingPayments();
 
       expect(res).toEqual({
         settledCount: 1,
-        failedCount: 1,
+        failedCount: 2,
         healedInvoices: 1,
         stalePendingCount: 1,
+        deletedInvoices: 0,
+        deletedAppointments: 0,
+        deletedDraftPatients: 0,
       });
+      expect(paymentGateway.cancelPaymentLink).toHaveBeenCalledWith(333, expect.any(String));
       expect(invoiceService.markPaidIfSettled).toHaveBeenCalledWith('inv-paid');
       expect(invoiceService.markPaidIfSettled).toHaveBeenCalledWith('inv-stuck');
+    });
+
+    it('cleanupExpiredOnlineUnpaid: xoá Payment+Invoice+Appointment+Patient(draft), giữ Patient(main), và bỏ qua khi PayOS lỗi', async () => {
+      const fortyMinsAgo = new Date(Date.now() - 40 * 60 * 1000);
+      prisma.invoice.findMany
+        .mockResolvedValueOnce([
+          {
+            invoiceId: 'inv-draft',
+            status: 'pending',
+            createdAt: fortyMinsAgo,
+            appointment: {
+              appointmentId: 'apt-draft',
+              appointmentCode: 'LH-DRAFT',
+              patientId: 'pat-draft',
+              status: 'pending',
+              seatCounted: false,
+              paymentProofUrl: null,
+              cancelReason: null,
+            },
+            payments: [],
+          },
+          {
+            invoiceId: 'inv-main',
+            status: 'pending',
+            createdAt: fortyMinsAgo,
+            appointment: {
+              appointmentId: 'apt-main',
+              appointmentCode: 'LH-MAIN',
+              patientId: 'pat-main',
+              status: 'pending',
+              seatCounted: false,
+              paymentProofUrl: null,
+              cancelReason: null,
+            },
+            payments: [],
+          },
+          {
+            invoiceId: 'inv-payos-err',
+            status: 'pending',
+            createdAt: fortyMinsAgo,
+            appointment: {
+              appointmentId: 'apt-payos-err',
+              appointmentCode: 'LH-ERR',
+              patientId: 'pat-err',
+              status: 'pending',
+              seatCounted: false,
+              paymentProofUrl: null,
+              cancelReason: null,
+            },
+            payments: [
+              {
+                paymentId: 'pay-err',
+                amount: 200000,
+                status: 'pending',
+                gatewayTransaction: { gatewayTransactionId: 'gtx-err', requestPayload: { orderCode: 999 } },
+              },
+            ],
+          },
+        ])
+        .mockResolvedValueOnce([{ invoiceId: 'inv-draft' }])
+        .mockResolvedValueOnce([{ invoiceId: 'inv-main' }]);
+
+      paymentGateway.getPaymentLinkInformation.mockResolvedValueOnce(null);
+
+      prisma.appointment = {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({
+            appointmentId: 'apt-draft',
+            patientId: 'pat-draft',
+            status: 'pending',
+            seatCounted: false,
+            paymentProofUrl: null,
+            cancelReason: null,
+            encounter: null,
+          })
+          .mockResolvedValueOnce({
+            appointmentId: 'apt-main',
+            patientId: 'pat-main',
+            status: 'pending',
+            seatCounted: false,
+            paymentProofUrl: null,
+            cancelReason: null,
+            encounter: null,
+          }),
+        delete: jest.fn().mockResolvedValue({}),
+        count: jest.fn().mockResolvedValue(0),
+      };
+      prisma.payment.count = jest.fn().mockResolvedValue(0);
+      prisma.payment.deleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      prisma.invoiceItem = { deleteMany: jest.fn().mockResolvedValue({ count: 1 }) };
+      prisma.invoice.deleteMany = jest.fn().mockResolvedValue({ count: 1 });
+      prisma.invoice.count = jest.fn().mockResolvedValue(0);
+      prisma.encounter = { count: jest.fn().mockResolvedValue(0) };
+      prisma.notification = { updateMany: jest.fn().mockResolvedValue({ count: 0 }) };
+      prisma.patient = {
+        findUnique: jest
+          .fn()
+          .mockResolvedValueOnce({ patientId: 'pat-draft', status: 'draft' })
+          .mockResolvedValueOnce({ patientId: 'pat-main', status: 'main' }),
+        delete: jest.fn().mockResolvedValue({}),
+      };
+
+      const res = await service.cleanupExpiredOnlineUnpaid();
+
+      expect(res).toEqual({
+        deletedInvoices: 2,
+        deletedAppointments: 2,
+        deletedDraftPatients: 1,
+        settledDuringCleanup: 0,
+      });
+      expect(prisma.appointment.delete).toHaveBeenCalledWith({ where: { appointmentId: 'apt-draft' } });
+      expect(prisma.appointment.delete).toHaveBeenCalledWith({ where: { appointmentId: 'apt-main' } });
+      expect(prisma.appointment.delete).not.toHaveBeenCalledWith({ where: { appointmentId: 'apt-payos-err' } });
+      expect(prisma.patient.delete).toHaveBeenCalledTimes(1);
+      expect(prisma.patient.delete).toHaveBeenCalledWith({ where: { patientId: 'pat-draft' } });
     });
   });
 });
