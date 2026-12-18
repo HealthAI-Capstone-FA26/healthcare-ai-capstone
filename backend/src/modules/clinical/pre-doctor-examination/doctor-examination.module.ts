@@ -3,6 +3,7 @@ import { PrismaModule } from '../../../../prisma/prisma.module';
 import { UserModule } from '../../identity-access/user/user.module';
 import { DoctorModule } from '../../identity-access/doctor/doctor.module';
 import { Icd10CatalogModule } from '../icd10-catalog/icd10-catalog.module';
+import { PaymentModule } from '../../payment/payment.module';
 
 import { DoctorEncounterAccessService } from './common/doctor-encounter-access.service';
 import { CaseOverviewController } from './case-overview/case-overview.controller';
@@ -33,7 +34,7 @@ import { TestOrderService } from './test-order/test-order.service';
  * (ORDER_ITEM_CANCELLED_EVENT), giữ các module độc lập.
  */
 @Module({
-    imports: [PrismaModule, UserModule, DoctorModule, Icd10CatalogModule],
+    imports: [PrismaModule, UserModule, DoctorModule, Icd10CatalogModule, PaymentModule],
     controllers: [
         CaseOverviewController,
         ClinicalExaminationController,

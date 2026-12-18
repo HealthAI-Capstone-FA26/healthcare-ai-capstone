@@ -67,7 +67,9 @@ describe('TestOrderService - Function 15: create', () => {
                 createMany: jest.fn(),
             },
             diagnosticOrder: {
+                findFirst: jest.fn().mockResolvedValue(null),
                 create: jest.fn(),
+                update: jest.fn(),
             },
             diagnosticTask: {
                 createMany: jest.fn(),
@@ -86,6 +88,9 @@ describe('TestOrderService - Function 15: create', () => {
             },
             diagnosticOrder: {
                 findUnique: jest.fn(),
+            },
+            invoice: {
+                findMany: jest.fn().mockResolvedValue([]),
             },
             $transaction: jest.fn((callback: (tx: any) => Promise<unknown>) =>
                 callback(mockTx),

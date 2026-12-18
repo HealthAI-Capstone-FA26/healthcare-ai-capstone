@@ -51,6 +51,12 @@ const TASK_INCLUDE = {
         },
     },
     result: { include: { values: { include: { parameter: true } }, attachments: true } },
+    ecgRecordings: {
+        where: { status: { not: 'cancelled' } },
+        select: { ecgRecordingId: true, status: true, signalFileUrl: true },
+        orderBy: { createdAt: 'desc' },
+        take: 1,
+    },
 } satisfies Prisma.DiagnosticTaskInclude;
 
 /**
