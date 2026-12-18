@@ -166,6 +166,7 @@ export class LabXrayScanService {
                 studyDate: verdict.studyDate,
                 modelChecked: !!classifierVerdict,
                 modelImageType: classifierVerdict?.imageType ?? null,
+                modelConfidence: classifierVerdict?.confidence ?? null,
                 note: 'Kiểm tra bằng heuristic ảnh + OCR chữ cháy, KHÔNG phải chẩn đoán; KTV đối chiếu bằng mắt trước khi lưu.',
             },
             patientCheck: verdict.patientCheck,
