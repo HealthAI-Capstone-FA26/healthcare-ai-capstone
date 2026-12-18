@@ -51,12 +51,17 @@ describe('TestOrderService - Function 16: cancelItem', () => {
             diagnosticOrderItem: {
                 updateMany: jest.fn(),
                 count: jest.fn(),
+                delete: jest.fn(),
                 findUniqueOrThrow: jest.fn(),
             },
             diagnosticTask: {
                 updateMany: jest.fn(),
             },
             diagnosticOrder: {
+                update: jest.fn(),
+                delete: jest.fn(),
+            },
+            encounter: {
                 update: jest.fn(),
             },
             invoiceItem: {
@@ -71,6 +76,10 @@ describe('TestOrderService - Function 16: cancelItem', () => {
         mockPrismaService = {
             diagnosticOrderItem: {
                 findUnique: jest.fn(),
+                count: jest.fn().mockResolvedValue(0),
+            },
+            invoice: {
+                findMany: jest.fn().mockResolvedValue([]),
             },
             $transaction: jest.fn((callback: (tx: any) => Promise<unknown>) =>
                 callback(mockTx),
@@ -109,63 +118,37 @@ describe('TestOrderService - Function 16: cancelItem', () => {
         };
 
         mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue(mockOrderItemBase);
-        mockTx.diagnosticOrderItem.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticTask.updateMany.mockResolvedValue({ count: 1 });
+        mockTx.diagnosticOrderItem.delete.mockResolvedValue(mockOrderItemBase);
         mockTx.diagnosticOrderItem.count.mockResolvedValue(1); // 1 item still remaining
-
-        const cancelledItem = {
-            ...mockOrderItemBase,
-            status: 'cancelled',
-            task: { ...mockOrderItemBase.task, status: 'cancelled' },
-        };
-        mockTx.diagnosticOrderItem.findUniqueOrThrow.mockResolvedValue(cancelledItem);
 
         const result = await service.cancelItem(orderItemId, dto, currentUserId);
 
         expect(mockActorRoleService.assertActorRole).toHaveBeenCalledWith(currentUserId, ['DOCTOR']);
         expect(mockDoctorService.findByUserId).toHaveBeenCalledWith(currentUserId);
         expect(mockAccessService.assertOwnedBy).toHaveBeenCalledWith(mockEncounter, mockDoctor.doctorId);
-        expect(mockTx.diagnosticOrderItem.updateMany).toHaveBeenCalledWith({
-            where: { orderItemId, status: 'ordered' },
-            data: { status: 'cancelled' },
+        expect(mockTx.diagnosticOrderItem.delete).toHaveBeenCalledWith({
+            where: { orderItemId },
         });
-        expect(mockTx.diagnosticTask.updateMany).toHaveBeenCalledWith({
-            where: { orderItemId, status: { in: ['payment_pending', 'on_hold'] } },
-            data: { status: 'cancelled' },
-        });
-        expect(mockTx.diagnosticOrder.update).not.toHaveBeenCalled(); // Order not cancelled because items remain
-        expect(mockEventEmitter.emit).toHaveBeenCalledWith(
-            ORDER_ITEM_CANCELLED_EVENT,
-            expect.objectContaining({ orderItemId, cancelledByUserId: currentUserId, reason: dto.reason }),
-        );
-        expect(result).toEqual(cancelledItem);
+        expect(mockTx.diagnosticOrder.delete).not.toHaveBeenCalled(); // Order not deleted because items remain
+        expect(result).toEqual({ deleted: true, orderItemId, orderId });
     });
 
-    // UTCID02 [Normal]: Exists, status = "ordered", task.status = "payment_pending", remaining items = 0 -> Cancels entire order
-    it('UTCID02 [Normal]: should cancel unpaid diagnostic order item and mark entire diagnostic order as cancelled when 0 remaining items', async () => {
+    // UTCID02 [Normal]: Exists, status = "ordered", task.status = "payment_pending", remaining items = 0 -> Deletes entire order
+    it('UTCID02 [Normal]: should delete unpaid diagnostic order item and delete entire diagnostic order when 0 remaining items', async () => {
         const dto: CancelTestOrderItemDto = {
             reason: 'Hủy hạng mục duy nhất chưa thanh toán của đơn',
         };
 
         mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue(mockOrderItemBase);
-        mockTx.diagnosticOrderItem.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticTask.updateMany.mockResolvedValue({ count: 1 });
+        mockTx.diagnosticOrderItem.delete.mockResolvedValue(mockOrderItemBase);
         mockTx.diagnosticOrderItem.count.mockResolvedValue(0); // 0 remaining
-
-        const cancelledItem = {
-            ...mockOrderItemBase,
-            status: 'cancelled',
-            task: { ...mockOrderItemBase.task, status: 'cancelled' },
-        };
-        mockTx.diagnosticOrderItem.findUniqueOrThrow.mockResolvedValue(cancelledItem);
 
         const result = await service.cancelItem(orderItemId, dto, currentUserId);
 
-        expect(mockTx.diagnosticOrder.update).toHaveBeenCalledWith({
+        expect(mockTx.diagnosticOrder.delete).toHaveBeenCalledWith({
             where: { orderId },
-            data: { status: 'cancelled' },
         });
-        expect(result).toEqual(cancelledItem);
+        expect(result).toEqual({ deleted: true, orderItemId, orderId });
     });
 
     // UTCID03 [Abnormal]: Not found or belongs to different encounter
@@ -197,7 +180,7 @@ describe('TestOrderService - Function 16: cancelItem', () => {
             BadRequestException,
         );
         await expect(service.cancelItem(orderItemId, dto, currentUserId)).rejects.toThrow(
-            "Không thể huỷ hạng mục đang ở trạng thái 'cancelled'.",
+            "Không thể xóa hạng mục đang ở trạng thái 'cancelled'.",
         );
         expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
@@ -222,7 +205,7 @@ describe('TestOrderService - Function 16: cancelItem', () => {
             ConflictException,
         );
         await expect(service.cancelItem(orderItemId, dto, currentUserId)).rejects.toThrow(
-            /Hạng mục đã được thanh toán hoặc đang\/đã được thực hiện, không thể huỷ chỉ định/i,
+            /Hóa đơn đã thanh toán hoặc hạng mục đang\/đã được thực hiện, không thể xóa chỉ định/i,
         );
         expect(mockEventEmitter.emit).not.toHaveBeenCalled();
     });
@@ -240,24 +223,15 @@ describe('TestOrderService - Function 16: cancelItem', () => {
             },
         };
         mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue(onHoldOrderItem);
-        mockTx.diagnosticOrderItem.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticTask.updateMany.mockResolvedValue({ count: 1 });
+        mockTx.diagnosticOrderItem.delete.mockResolvedValue(onHoldOrderItem);
         mockTx.diagnosticOrderItem.count.mockResolvedValue(1);
-
-        const cancelledItem = {
-            ...onHoldOrderItem,
-            status: 'cancelled',
-            task: { ...onHoldOrderItem.task, status: 'cancelled' },
-        };
-        mockTx.diagnosticOrderItem.findUniqueOrThrow.mockResolvedValue(cancelledItem);
 
         const result = await service.cancelItem(orderItemId, dto, currentUserId);
 
-        expect(mockTx.diagnosticTask.updateMany).toHaveBeenCalledWith({
-            where: { orderItemId, status: { in: ['payment_pending', 'on_hold'] } },
-            data: { status: 'cancelled' },
+        expect(mockTx.diagnosticOrderItem.delete).toHaveBeenCalledWith({
+            where: { orderItemId },
         });
-        expect(result).toEqual(cancelledItem);
+        expect(result).toEqual({ deleted: true, orderItemId, orderId });
     });
 
     // UTCID07 [Normal]: Linked invoice is pending (unpaid) -> cancels invoice and releases its diagnostic invoiceItems

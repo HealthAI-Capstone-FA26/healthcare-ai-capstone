@@ -1,9 +1,10 @@
-import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomUUID } from 'crypto';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../../identity-access/user/actor-role.service';
 import { DoctorService } from '../../../identity-access/doctor/doctor.service';
+import { InvoiceService } from '../../../payment/invoice/invoice.service';
 import { ACTOR_ROLE } from '../../../../common/constants/actor-role.constant';
 import { EncounterStatus } from '../../../../common/utils/encounter-status.util';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
@@ -18,8 +19,8 @@ const TASK_INITIAL_STATUS = 'payment_pending';
 const DIAGNOSIS_TYPE_INITIAL = 'initial';
 /** Task còn có thể huỷ chỉ định (chỉ huỷ khi chưa thanh toán 'payment_pending' hoặc tạm hoãn 'on_hold'; 'ready' đã thanh toán hoặc 'in_progress'/'completed' đã/đang thực hiện không thể huỷ). */
 const TASK_CANCELLABLE_STATUSES = ['payment_pending', 'on_hold'];
-/** Task đã huỷ -> dịch vụ đó có thể chỉ định lại. Còn lại (kể cả đang thực hiện hoặc đã hoàn tất) -> chặn chỉ định trùng trong cùng lượt khám. */
-const TASK_CANCELLED_STATUS = 'cancelled';
+/** Task đã xong/huỷ -> dịch vụ đó có thể chỉ định lại. Còn lại = đang "sống", chặn chỉ định trùng. */
+const TASK_FINISHED_STATUSES = ['cancelled', 'completed'];
 
 /**
  * SE02 — Bác sĩ chốt chỉ định cận lâm sàng: DiagnosticOrder + DiagnosticOrderItem (+ DiagnosticTask).
@@ -40,6 +41,7 @@ export class TestOrderService {
         private readonly doctorService: DoctorService,
         private readonly access: DoctorEncounterAccessService,
         private readonly eventEmitter: EventEmitter2,
+        @Optional() private readonly invoiceService?: InvoiceService,
     ) { }
 
     async create(encounterId: string, dto: CreateTestOrderDto, currentUserId: string) {
@@ -95,43 +97,84 @@ export class TestOrderService {
                 throw new BadRequestException('Cần hoàn tất khám lâm sàng trước khi lập chỉ định cận lâm sàng.');
             }
 
-            const alreadyOrdered = await tx.diagnosticOrderItem.findMany({
+            const alreadyActive = await tx.diagnosticOrderItem.findMany({
                 where: {
                     serviceId: { in: serviceIds },
                     status: 'ordered',
                     order: { encounterId },
-                    OR: [{ task: { is: null } }, { task: { is: { status: { not: TASK_CANCELLED_STATUS } } } }],
+                    OR: [{ task: { is: null } }, { task: { is: { status: { notIn: TASK_FINISHED_STATUSES } } } }],
                 },
                 select: { service: { select: { serviceName: true } } },
             });
-            if (alreadyOrdered.length > 0) {
+            if (alreadyActive.length > 0) {
                 throw new ConflictException(
-                    `Dịch vụ đã được chỉ định trong lượt khám này (không thể chỉ định trùng lặp): ${alreadyOrdered
+                    `Dịch vụ đã được chỉ định và chưa hoàn tất trong lượt khám này: ${alreadyActive
                         .map((i) => i.service.serviceName)
                         .join(', ')}.`,
                 );
             }
 
-            const order = await tx.diagnosticOrder.create({
-                data: {
-                    orderCode,
+            const existingUnpaidOrder = await tx.diagnosticOrder.findFirst({
+                where: {
                     encounterId,
-                    doctorId: doctor.doctorId,
-                    diagnosisId: dto.diagnosisId,
-                    priority,
-                    clinicalIndication: dto.clinicalIndication,
-                    notes: dto.notes,
-                    status: 'ordered',
-                    orderedAt: new Date(),
+                    status: { notIn: ['cancelled', 'completed'] },
+                    items: {
+                        some: { status: 'ordered' },
+                        none: {
+                            OR: [
+                                { invoiceItem: { is: { invoice: { status: 'paid' } } } },
+                                {
+                                    task: {
+                                        is: {
+                                            OR: [
+                                                { paymentVerified: true },
+                                                { status: { in: ['ready', 'sample_collected', 'in_progress', 'completed'] } },
+                                            ],
+                                        },
+                                    },
+                                },
+                            ],
+                        },
+                    },
                 },
+                orderBy: { orderedAt: 'desc' },
             });
+
+            let targetOrderId: string;
+            if (existingUnpaidOrder) {
+                targetOrderId = existingUnpaidOrder.orderId;
+                if (dto.notes?.trim() || dto.clinicalIndication?.trim()) {
+                    await tx.diagnosticOrder.update({
+                        where: { orderId: targetOrderId },
+                        data: {
+                            ...(dto.notes?.trim() ? { notes: dto.notes.trim() } : {}),
+                            ...(dto.clinicalIndication?.trim() ? { clinicalIndication: dto.clinicalIndication.trim() } : {}),
+                        },
+                    });
+                }
+            } else {
+                const order = await tx.diagnosticOrder.create({
+                    data: {
+                        orderCode,
+                        encounterId,
+                        doctorId: doctor.doctorId,
+                        diagnosisId: dto.diagnosisId,
+                        priority,
+                        clinicalIndication: dto.clinicalIndication,
+                        notes: dto.notes,
+                        status: 'ordered',
+                        orderedAt: new Date(),
+                    },
+                });
+                targetOrderId = order.orderId;
+            }
 
             // 3 câu lệnh cố định (order + createMany items + createMany tasks) thay vì 2N câu lệnh tuần tự.
             const rows = serviceIds.map((serviceId) => ({ orderItemId: randomUUID(), service: serviceMap.get(serviceId)! }));
             await tx.diagnosticOrderItem.createMany({
                 data: rows.map(({ orderItemId, service }) => ({
                     orderItemId,
-                    orderId: order.orderId,
+                    orderId: targetOrderId,
                     serviceId: service.serviceId,
                     unitPrice: service.price, // snapshot giá tại thời điểm chỉ định
                 })),
@@ -155,8 +198,14 @@ export class TestOrderService {
                 data: { status: EncounterStatus.AWAITING_DIAGNOSTICS },
             });
 
-            return order.orderId;
+            return targetOrderId;
         });
+
+        await this.rebuildPendingDiagnosticsInvoices(
+            encounterId,
+            'Tự động hủy để lập lại do bác sĩ thêm hạng mục chỉ định cận lâm sàng',
+            true,
+        );
 
         return this.findById(orderId);
     }
@@ -166,7 +215,17 @@ export class TestOrderService {
             where: { orderId },
             include: {
                 diagnosis: { include: { icd10: true } },
-                items: { include: { service: true, task: true } },
+                items: {
+                    include: {
+                        service: true,
+                        task: true,
+                        invoiceItem: {
+                            include: {
+                                invoice: { select: { invoiceId: true, invoiceCode: true, status: true } },
+                            },
+                        },
+                    },
+                },
             },
         });
 
@@ -180,8 +239,60 @@ export class TestOrderService {
         return this.prisma.diagnosticOrder.findMany({
             where: { encounterId },
             orderBy: { orderedAt: 'desc' },
-            include: { items: { include: { service: true, task: true } } },
+            include: {
+                items: {
+                    include: {
+                        service: true,
+                        task: true,
+                        invoiceItem: {
+                            include: {
+                                invoice: { select: { invoiceId: true, invoiceCode: true, status: true } },
+                            },
+                        },
+                    },
+                },
+            },
         });
+    }
+
+    /**
+     * Nếu encounter đang có hoá đơn CLS ở trạng thái 'pending', huỷ hoá đơn cũ (giải phóng orderItemId)
+     * và tuỳ chọn lập lại hoá đơn mới với các hạng mục hiện còn trong order.
+     */
+    private async rebuildPendingDiagnosticsInvoices(
+        encounterId: string,
+        cancelReason: string,
+        regenerateIfItemsRemain: boolean,
+    ): Promise<boolean> {
+        if (!this.invoiceService) return false;
+
+        const pendingInvoices = await this.prisma.invoice.findMany({
+            where: {
+                encounterId,
+                status: 'pending',
+                items: { some: { orderItemId: { not: null } } },
+            },
+            select: { invoiceId: true },
+        });
+        if (pendingInvoices.length === 0) return false;
+
+        for (const inv of pendingInvoices) {
+            await this.invoiceService.cancel(inv.invoiceId, { cancelReason });
+        }
+
+        if (regenerateIfItemsRemain) {
+            const uninvoicedCount = await this.prisma.diagnosticOrderItem.count({
+                where: {
+                    order: { encounterId },
+                    status: 'ordered',
+                    invoiceItem: { is: null },
+                },
+            });
+            if (uninvoicedCount > 0) {
+                await this.invoiceService.generate({ encounterId });
+            }
+        }
+        return true;
     }
 
     async cancelItem(orderItemId: string, dto: CancelTestOrderItemDto, currentUserId: string) {
@@ -192,6 +303,7 @@ export class TestOrderService {
             where: { orderItemId },
             include: {
                 task: true,
+                invoiceItem: { include: { invoice: { select: { invoiceId: true, status: true } } } },
                 order: { select: { orderId: true, encounterId: true, encounter: { select: { encounterId: true, status: true, doctorId: true } } } },
             },
         });
@@ -200,89 +312,67 @@ export class TestOrderService {
         }
         const { encounter } = item.order;
         this.access.assertOwnedBy(encounter, doctor.doctorId);
-        assertEncounterStatusIn(encounter.status, ORDERABLE_STATUSES, 'huỷ chỉ định');
+        assertEncounterStatusIn(encounter.status, ORDERABLE_STATUSES, 'xóa chỉ định');
 
         if (item.status !== 'ordered') {
-            throw new BadRequestException(`Không thể huỷ hạng mục đang ở trạng thái '${item.status}'.`);
+            throw new BadRequestException(`Không thể xóa hạng mục đang ở trạng thái '${item.status}'.`);
         }
 
-        const updated = await this.prisma.$transaction(async (tx) => {
-            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`test-order:${encounter.encounterId}`}))`;
+        const isPaid = item.invoiceItem?.invoice?.status === 'paid' || Boolean(item.task?.paymentVerified);
+        const isTaskStarted = Boolean(item.task && !TASK_CANCELLABLE_STATUSES.includes(item.task.status));
+        if (isPaid || isTaskStarted) {
+            throw new ConflictException(
+                'Hóa đơn đã thanh toán hoặc hạng mục đang/đã được thực hiện, không thể xóa chỉ định.',
+            );
+        }
 
-            // "Giành quyền huỷ" nguyên tử: chỉ huỷ khi item còn 'ordered' VÀ task chưa được phòng thực hiện bắt đầu.
-            // Kiểm tra rồi mới ghi (check-then-act) sẽ hở: phòng Lab nhận task đúng lúc bác sĩ bấm huỷ.
-            const claimed = await tx.diagnosticOrderItem.updateMany({
-                where: { orderItemId, status: 'ordered' },
-                data: { status: 'cancelled' },
-            });
-            if (claimed.count === 0) {
-                throw new BadRequestException('Hạng mục đã được huỷ trước đó.');
-            }
-
-            if (item.task) {
-                const taskCancelled = await tx.diagnosticTask.updateMany({
-                    where: { orderItemId, status: { in: TASK_CANCELLABLE_STATUSES } },
-                    data: { status: 'cancelled' },
-                });
-                if (taskCancelled.count === 0) {
-                    // Ném lỗi trong transaction -> rollback luôn việc huỷ item ở trên.
-                    throw new ConflictException(
-                        'Hạng mục đã được thanh toán hoặc đang/đã được thực hiện, không thể huỷ chỉ định. Nếu kết quả sai, dùng luồng đính chính kết quả.',
-                    );
-                }
-            }
-
-            // Kiểm tra & đồng bộ hoá đơn gắn với hạng mục: chặn huỷ nếu hoá đơn đã thanh toán, ngược lại huỷ hoá đơn pending.
-            const linkedInvoiceItem = await tx.invoiceItem.findUnique({
-                where: { orderItemId },
-                include: {
-                    invoice: {
-                        include: {
-                            payments: { where: { status: 'success' }, select: { paymentId: true } },
-                        },
-                    },
-                },
-            });
-            if (linkedInvoiceItem?.invoice) {
-                const inv = linkedInvoiceItem.invoice;
-                if (inv.status === 'paid' || inv.payments.length > 0) {
-                    throw new ConflictException('Hạng mục thuộc hoá đơn đã thanh toán, không thể huỷ chỉ định.');
-                }
-                if (inv.status === 'pending') {
-                    const invCancelled = await tx.invoice.updateMany({
-                        where: {
-                            invoiceId: inv.invoiceId,
-                            status: 'pending',
-                            payments: { none: { status: 'success' } },
-                        },
-                        data: { status: 'cancelled' },
-                    });
-                    if (invCancelled.count === 0) {
-                        throw new ConflictException('Hoá đơn của hạng mục này vừa được thanh toán, không thể huỷ chỉ định.');
-                    }
-                    // Giải phóng các dòng CLS khác (nếu có) trên hoá đơn vừa huỷ để lễ tân lập lại hoá đơn mới.
-                    await tx.invoiceItem.deleteMany({
-                        where: { invoiceId: inv.invoiceId, orderItemId: { not: null } },
-                    });
-                }
-            }
-
-            const remaining = await tx.diagnosticOrderItem.count({
-                where: { orderId: item.orderId, status: 'ordered' },
-            });
-            if (remaining === 0) {
-                await tx.diagnosticOrder.update({ where: { orderId: item.orderId }, data: { status: 'cancelled' } });
-            }
-
-            return tx.diagnosticOrderItem.findUniqueOrThrow({ where: { orderItemId }, include: { task: true } });
-        });
-
-        // Phát SAU khi commit. Lab-test nhận event để tính lại trạng thái Order/Encounter (idempotent) — không gọi trực tiếp.
-        this.eventEmitter.emit(
-            ORDER_ITEM_CANCELLED_EVENT,
-            new OrderItemCancelledEvent(orderItemId, currentUserId, dto.reason),
+        // Hủy hóa đơn pending (nếu có) trước khi xóa item để giải phóng ràng buộc FK Restrict của InvoiceItem.orderItemId
+        const hadPendingInvoice = await this.rebuildPendingDiagnosticsInvoices(
+            encounter.encounterId,
+            dto.reason || 'Tự động hủy để lập lại do bác sĩ xóa hạng mục chỉ định cận lâm sàng',
+            false,
         );
 
-        return updated;
+        await this.prisma.$transaction(async (tx) => {
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`test-order:${encounter.encounterId}`}))`;
+
+            await tx.diagnosticOrderItem.delete({ where: { orderItemId } });
+
+            const remainingInOrder = await tx.diagnosticOrderItem.count({
+                where: { orderId: item.orderId, status: 'ordered' },
+            });
+            if (remainingInOrder === 0) {
+                await tx.diagnosticOrder.delete({ where: { orderId: item.orderId } });
+            }
+
+            const remainingInEncounter = await tx.diagnosticOrderItem.count({
+                where: { order: { encounterId: encounter.encounterId }, status: 'ordered' },
+            });
+            if (remainingInEncounter === 0 && encounter.status === EncounterStatus.AWAITING_DIAGNOSTICS) {
+                await tx.encounter.update({
+                    where: { encounterId: encounter.encounterId },
+                    data: { status: EncounterStatus.IN_PROGRESS },
+                });
+            }
+        });
+
+        if (hadPendingInvoice && this.invoiceService) {
+            const uninvoicedCount = await this.prisma.diagnosticOrderItem.count({
+                where: {
+                    order: { encounterId: encounter.encounterId },
+                    status: 'ordered',
+                    invoiceItem: { is: null },
+                },
+            });
+            if (uninvoicedCount > 0) {
+                await this.invoiceService.generate({ encounterId: encounter.encounterId });
+            }
+        }
+
+        return {
+            deleted: true,
+            orderItemId,
+            orderId: item.orderId,
+        };
     }
 }

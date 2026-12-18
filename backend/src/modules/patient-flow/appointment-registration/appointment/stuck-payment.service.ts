@@ -34,7 +34,15 @@ import { RejectStuckPaymentDto } from './dto/reject-stuck-payment.dto';
 
 export const UNPAID_EXPIRED_CANCEL_REASON = 'unpaid_expired';
 export const PAYMENT_PROOF_REJECTED_PREFIX = 'payment_proof_rejected';
-const PROOF_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+export const PROOF_RETENTION_MS = 30 * 60 * 1000;
+export const STUCK_PAYMENT_REJECTED_EVENT = 'appointment.stuck_payment_rejected';
+
+export class StuckPaymentRejectedEvent {
+  constructor(
+    public readonly appointmentId: string,
+    public readonly reason: string,
+  ) {}
+}
 
 @Injectable()
 export class StuckPaymentService {
@@ -62,7 +70,7 @@ export class StuckPaymentService {
   }
 
   // Lịch hợp lệ để upload chứng từ / xử lý kẹt: online, chưa giữ chỗ, đang 'pending' HOẶC
-  // bị cron huỷ vì chưa trả ('unpaid_expired') trong vòng 7 ngày sau giờ kết thúc slot.
+  // bị cron huỷ vì chưa trả ('unpaid_expired') trong vòng 30 phút sau giờ kết thúc slot.
   private isWithinUnpaidCancelledWindow(
     appointment: { status: string; cancelReason: string | null; slot?: { slotEndTime: Date } | null },
     now: Date,
@@ -101,7 +109,7 @@ export class StuckPaymentService {
   /**
    * POST /appointments/guest/payment-proof — endpoint công khai bảo vệ bằng accessToken của phase 3.
    * Bệnh nhân upload ảnh chứng từ chuyển khoản (JPEG/PNG/WebP) + lý do; cho upload lại tới khi lễ tân xử lý xong,
-   * kể cả lịch bị cron huỷ vì chưa trả trong vòng 7 ngày sau giờ kết thúc slot.
+   * kể cả lịch bị cron huỷ vì chưa trả trong vòng 30 phút sau giờ kết thúc slot.
    */
   async uploadPaymentProof(dto: UploadPaymentProofDto, file?: Express.Multer.File) {
     if (!file) {
@@ -554,11 +562,38 @@ export class StuckPaymentService {
         throw new ConflictException('Lịch hẹn đã được xử lý bởi thao tác khác');
       }
 
+      // Chuyển các hoá đơn còn 'pending' (chưa có Payment 'success') sang 'cancelled'.
+      if (tx.invoice?.updateMany) {
+        await tx.invoice.updateMany({
+          where: {
+            appointmentId,
+            status: 'pending',
+            payments: { none: { status: 'success' } },
+          },
+          data: { status: 'cancelled' },
+        });
+      }
+
       return tx.appointment.findUniqueOrThrow({
         where: { appointmentId },
         include: { patient: true, doctor: true, slot: true },
       });
     });
+
+    // Best-effort huỷ các link PayOS còn 'pending' và đánh Payment pending -> 'failed'.
+    if (this.paymentService?.cancelPendingLinksForAppointment) {
+      await this.paymentService.cancelPendingLinksForAppointment(appointmentId).catch((err) =>
+        this.logger.warn(
+          `Không huỷ được link PayOS khi từ chối chứng từ cho lịch ${appointmentId}: ${(err as Error).message}`,
+        ),
+      );
+    }
+
+    // Gửi sự kiện để listener gửi email thông báo từ chối tới email mà guest/bệnh nhân đã nhập.
+    this.eventEmitter?.emit(
+      STUCK_PAYMENT_REJECTED_EVENT,
+      new StuckPaymentRejectedEvent(appointmentId, reason),
+    );
 
     await this.auditLog?.record({
       actorType: 'user',

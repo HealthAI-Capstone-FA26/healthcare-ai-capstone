@@ -8,6 +8,10 @@ import {
   PREPAID_APPOINTMENT_CONFIRMED_EVENT,
   PrepaidAppointmentConfirmedEvent,
 } from '../../../payment/payment/events/prepaid-appointment-confirmed.event';
+import {
+  STUCK_PAYMENT_REJECTED_EVENT,
+  StuckPaymentRejectedEvent,
+} from './stuck-payment.service';
 import { bookingEmailKey } from './booking-access.util';
 
 /** Sau khi lịch online được trả trước và 'confirmed': gửi mail bill (PDF) + giấy hẹn. Lỗi chỉ ghi log. */
@@ -31,18 +35,11 @@ export class BookingConfirmationListener {
       });
       if (!appointment?.slot || !appointment.patient) return;
 
-      const bookingEmail = await this.redis
-        .getClient()
-        .get(bookingEmailKey(event.appointmentId))
-        .catch(() => null);
-      let to = bookingEmail || appointment.patient.email?.trim();
-      if (!to && appointment.bookedByUserId) {
-        const booker = await this.prisma.user.findUnique({
-          where: { userId: appointment.bookedByUserId },
-          select: { email: true },
-        });
-        to = booker?.email;
-      }
+      const to = await this.resolveRecipientEmail(
+        event.appointmentId,
+        appointment.patient.email,
+        appointment.bookedByUserId,
+      );
       if (!to) return;
 
       const invoice = await this.invoiceService.findById(event.invoiceId);
@@ -67,6 +64,60 @@ export class BookingConfirmationListener {
         `Không gửi được mail giấy hẹn cho lịch ${event.appointmentId}: ${(err as Error).message}`,
       );
     }
+  }
+
+  @OnEvent(STUCK_PAYMENT_REJECTED_EVENT)
+  async handleRejected(event: StuckPaymentRejectedEvent): Promise<void> {
+    try {
+      const appointment = await this.prisma.appointment.findUnique({
+        where: { appointmentId: event.appointmentId },
+        include: { patient: true, doctor: true, slot: true },
+      });
+      if (!appointment) return;
+
+      const to = await this.resolveRecipientEmail(
+        event.appointmentId,
+        appointment.patient?.email,
+        appointment.bookedByUserId,
+      );
+      if (!to) return;
+
+      await this.mailService.sendStuckPaymentRejectedMail({
+        to,
+        appointmentCode: appointment.appointmentCode,
+        patientName: appointment.patient?.fullName || 'Quý khách',
+        doctorName:
+          [appointment.doctor?.title, appointment.doctor?.fullName].filter(Boolean).join(' ') ||
+          'Bác sĩ chuyên khoa Tim mạch',
+        slotStartTime: appointment.slot?.slotStartTime ?? appointment.appointmentDate,
+        slotEndTime: appointment.slot?.slotEndTime ?? null,
+        reason: event.reason,
+      });
+    } catch (err) {
+      this.logger.warn(
+        `Không gửi được mail từ chối chứng từ cho lịch ${event.appointmentId}: ${(err as Error).message}`,
+      );
+    }
+  }
+
+  private async resolveRecipientEmail(
+    appointmentId: string,
+    patientEmail?: string | null,
+    bookedByUserId?: string | null,
+  ): Promise<string | null> {
+    const bookingEmail = await this.redis
+      .getClient()
+      .get(bookingEmailKey(appointmentId))
+      .catch(() => null);
+    let to = bookingEmail?.trim() || patientEmail?.trim() || null;
+    if (!to && bookedByUserId) {
+      const booker = await this.prisma.user.findUnique({
+        where: { userId: bookedByUserId },
+        select: { email: true },
+      });
+      to = booker?.email?.trim() || null;
+    }
+    return to;
   }
 
   // Không lấy được PDF thì vẫn gửi giấy hẹn (không đính kèm).

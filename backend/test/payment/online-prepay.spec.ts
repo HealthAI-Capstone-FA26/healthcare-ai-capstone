@@ -133,6 +133,36 @@ describe('QR cho lịch online', () => {
     await expect(service.createOnlinePrepayQr('apt-01')).rejects.toThrow(BadRequestException);
     expect(gateway.createPaymentLink).not.toHaveBeenCalled();
   });
+
+  it('hoá đơn đã quá 30 phút -> không cho tạo lại QR', async () => {
+    db.prisma.invoice.findFirst.mockResolvedValue({
+      invoiceId: 'inv-01',
+      invoiceCode: 'HD001',
+      totalAmount: 250000,
+      createdAt: new Date(Date.now() - 31 * 60 * 1000),
+      payments: [],
+    });
+
+    await expect(service.createOnlinePrepayQr('apt-01')).rejects.toThrow(BadRequestException);
+    expect(gateway.createPaymentLink).not.toHaveBeenCalled();
+  });
+
+  it('hoá đơn còn 5 phút -> QR mới bị giới hạn theo thời hạn 30 phút của hoá đơn', async () => {
+    const createdAt = new Date(Date.now() - 25 * 60 * 1000);
+    const expectedMaxExpire = Math.floor((createdAt.getTime() + 30 * 60 * 1000) / 1000);
+    db.prisma.invoice.findFirst.mockResolvedValue({
+      invoiceId: 'inv-01',
+      invoiceCode: 'HD001',
+      totalAmount: 250000,
+      createdAt,
+      payments: [],
+    });
+
+    await service.createOnlinePrepayQr('apt-01');
+
+    const { expiredAt } = gateway.createPaymentLink.mock.calls[0][0];
+    expect(expiredAt).toBeLessThanOrEqual(expectedMaxExpire);
+  });
 });
 
 describe('VietQR CRC và token guest', () => {
