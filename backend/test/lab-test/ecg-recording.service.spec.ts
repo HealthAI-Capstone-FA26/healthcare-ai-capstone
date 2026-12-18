@@ -33,6 +33,7 @@ describe('EcgRecordingService - Function 18 (F-11): createFromFile', () => {
         const prisma = {
             diagnosticTask: { findUnique: jest.fn().mockResolvedValue(task) },
             ecgRecording: {
+                count: jest.fn().mockResolvedValue(0),
                 findFirst: jest.fn().mockResolvedValue(null),
                 create: jest.fn().mockResolvedValue({ ecgRecordingId: 'rec-001' }),
                 update: jest.fn().mockResolvedValue({}),
