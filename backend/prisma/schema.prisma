@@ -240,7 +240,6 @@ model DoctorSchedule {
   endTime            DateTime @map("end_time") @db.Time
   slotDurationMins   Int      @map("slot_duration_mins")
   maxPatientsPerSlot Int      @map("max_patients_per_slot")
-  roomLocation       String?  @map("room_location") @db.VarChar(100) // phòng khám tim mạch
   status             String   @default("active") @db.VarChar(20) // active | cancelled
   createdAt          DateTime @default(now()) @map("created_at")
 
@@ -274,7 +273,6 @@ model Appointment {
   appointmentCode        String    @unique @map("appointment_code") @db.VarChar(20)
   patientId              String?   @map("patient_id") @db.Char(36) // null khi guest booking chờ lễ tân xác nhận
   suggestedPatientId     String?   @map("suggested_patient_id") @db.Char(36)
-  suggestedReason        String?   @map("suggested_reason") @db.VarChar(255)
   doctorId               String?   @map("doctor_id") @db.Char(36) // walk-in có thể chưa chọn bác sĩ
   slotId                 String?   @map("slot_id") @db.Char(36)
   bookedByUserId         String?   @map("booked_by_user_id") @db.Char(36) // patient | receptionist | bác sĩ (follow_up)
@@ -1125,16 +1123,11 @@ model EcgRecording {
   numLeads        Int       @map("num_leads")
   leadNames       String[]  @default([]) @map("lead_names") // ['I','II','III','aVR','aVL','aVF','V1'..'V6']
   durationMs      Int?      @map("duration_ms")
-  startedAt       DateTime? @map("started_at")
-  endedAt         DateTime? @map("ended_at")
   signalFileUrl   String?   @map("signal_file_url") @db.VarChar(255)
   signalFormat    String?   @map("signal_format") @db.VarChar(20) // wfdb | edf | csv | json | dicom_ecg | scp_ecg
   signalSizeBytes BigInt?   @map("signal_size_bytes")
   signalChecksum  String?   @map("signal_checksum") @db.VarChar(64) // sha256
-  previewImageUrl String?   @map("preview_image_url") @db.VarChar(255) // ảnh render dải ECG cho UI
   signalQuality   Decimal?  @map("signal_quality") @db.Decimal(5, 4) // SQI 0..1
-  deviceModel     String?   @map("device_model") @db.VarChar(100)
-  deviceSerial    String?   @map("device_serial") @db.VarChar(100)
   acquisitionMeta Json?     @map("acquisition_meta") @db.JsonB // gain, filter, units, ADC resolution...
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")

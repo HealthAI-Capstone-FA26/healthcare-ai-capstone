@@ -134,13 +134,9 @@ export class EcgRecordingService {
             numLeads: 2,
             leadNames: ['I', 'II'],
             durationMs: dto.durationMs,
-            startedAt: undefined,
-            endedAt: undefined,
             signalFormat: inferEcgSignalFormat(file.originalname) ?? 'csv',
             signalSizeBytes: BigInt(file.size),
             signalChecksum: checksum,
-            deviceModel: undefined,
-            deviceSerial: undefined,
             acquisitionMeta,
         };
     }
