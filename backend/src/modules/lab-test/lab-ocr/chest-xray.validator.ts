@@ -12,7 +12,8 @@ import { normalizeText } from './text-normalize.util';
  *   2. OCR chữ in cháy trên phim (Tesseract): marker/từ khoá chiếu PA/AP, "CHEST/NGỰC"; từ khoá BỘ PHẬN KHÁC (knee, spine…) hoặc
  *      PHƯƠNG THỨC KHÁC (CT: WW/WL/kV/mAs/axial…) -> loại; nhiều dòng chữ -> là tài liệu/báo cáo -> loại.
  *   3. Định danh: họ tên/năm sinh cháy trên phim (nếu đọc được) phải khớp bệnh nhân; ảnh không được trùng với task khác.
- *      (Không kiểm tra ngày chụp: đã bỏ có chủ đích — phim/phiếu có thể là của lần chụp trước.)
+ *      Ngày chụp cháy trên phim KHÔNG làm từ chối (phim có thể là của lần chụp trước) nhưng nếu quá cũ/ở tương lai thì cảnh báo mềm
+ *      (STUDY_DATE_OLD / STUDY_DATE_FUTURE) để KTV xác nhận không phải phim cũ bị dùng lại.
  * GIỚI HẠN (nói rõ): đây là bộ lọc heuristic, KHÔNG phải mô hình phân loại ảnh y khoa. Nó chặn ảnh không phải phim ngực (tài liệu, ảnh màu,
  * phim nghiêng, phần cơ thể khác có chữ chú thích) nhưng CT lát cắt ngực không có chữ chú thích có thể lọt vì cấu trúc 2 phổi kẹp trung thất
  * giống phim thẳng. Khi có mô hình thật, bind vào cổng ChestXrayClassifier (chest-xray-classifier.port) — nó có quyền phủ quyết sau các lớp trên.
@@ -34,6 +35,19 @@ export interface XrayContext {
     rotationDeg?: number;
     /** Ảnh gốc là ảnh màu (đã chuyển xám trước khi phân tích/OCR). */
     wasColor?: boolean;
+    /** Mốc thời gian để so ngày chụp cháy trên phim (mặc định: bây giờ) — chủ yếu để test. */
+    now?: Date;
+    /** Phim cũ hơn số ngày này (so với `now`) thì cảnh báo mềm. Mặc định 30. */
+    studyDateMaxAgeDays?: number;
+}
+
+/** Số ngày giữa ngày chụp 'yyyy-mm-dd' và `now` (dương = ngày chụp ở quá khứ). null nếu không parse được. */
+export function daysSinceStudy(studyDate: string, now: Date): number | null {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(studyDate);
+    if (!m) return null;
+    const t = Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    if (Number.isNaN(t)) return null;
+    return Math.floor((now.getTime() - t) / 86_400_000);
 }
 
 export interface XrayValidation {
@@ -53,7 +67,17 @@ const WRONG_BODY_PART = [
     'knee', 'hand', 'wrist', 'foot', 'ankle', 'spine', 'lumbar', 'cervical', 'pelvis', 'abdomen', 'skull', 'head', 'shoulder', 'elbow', 'femur', 'hip', 'mammo',
     'cot song', 'that lung', 'bung', 'khop goi', 'ban tay', 'co tay', 'ban chan', 'xuong chau', 'khung chau', 'vai', 'so nao', 'xuong dui',
 ];
-const WRONG_MODALITY = ['mri', 'ultrasound', 'echo', 'ecg', 'siêu âm', 'sieu am', 'axial', 'coronal', 'sagittal', 'slice', 'ww', 'wl', 'kv', 'mas', 'hu', 'ct scan', 'chup ct', 'cat lop'];
+/**
+ * Chữ gợi ý PHƯƠNG THỨC KHÁC. Tách làm hai nhóm:
+ *  - STRONG: chỉ có ở CT/MRI/siêu âm/ECG (axial, slice, MRI...) — một từ là đủ nghi.
+ *  - EXPOSURE_PARAM: thông số phơi sáng/cửa sổ hiển thị (kV, mAs, WW, WL, HU) — xuất hiện cả trên phim X-quang số (DR/CR) xuất từ máy/PACS,
+ *    nên KHÔNG được dùng một mình để từ chối (trước đây "kV"/"mAs" làm từ chối nhầm phim X-quang hợp lệ). Chỉ từ chối khi có từ 3 loại
+ *    trở lên (kiểu lớp phủ CT: WW/WL/kV/mAs/HU) hoặc đi kèm một từ STRONG; ít hơn thì chỉ cảnh báo để KTV xác nhận.
+ */
+const STRONG_WRONG_MODALITY = ['mri', 'ultrasound', 'echo', 'ecg', 'siêu âm', 'sieu am', 'axial', 'coronal', 'sagittal', 'slice', 'ct scan', 'chup ct', 'cat lop'];
+const STRONG_SINGLE_REJECT = /axial|coronal|sagittal|slice|mri|echo|ecg/;
+const EXPOSURE_PARAM_TOKENS = ['ww', 'wl', 'kv', 'mas', 'hu'];
+const EXPOSURE_PARAM_REJECT_COUNT = 3;
 const CHEST_KEYWORDS = ['chest', 'thorax', 'lung', 'lungs', 'cxr', 'xquang', 'x-quang', 'x quang', 'nguc', 'phoi', 'tim phoi', 'heart', 'cardiac'];
 
 const wordRe = (w: string) => new RegExp(`(?<![a-z0-9])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![a-z0-9])`);
@@ -96,6 +120,17 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
         accepted: false, rejectCode: code, rejectMessage: message, score, issues: [...issues, ...infoPatient, { severity: 'error', code, message }], ...base,
     });
 
+    // Ngày chụp cháy trên phim: chỉ cảnh báo mềm (không từ chối) — phim có thể là của lần chụp trước, nhưng cũng là đường dùng lại phim cũ.
+    if (header.sheetDate) {
+        const age = daysSinceStudy(header.sheetDate, ctx.now ?? new Date());
+        const maxAge = ctx.studyDateMaxAgeDays ?? 30;
+        if (age !== null && age > maxAge) {
+            issues.push({ severity: 'warning', code: 'STUDY_DATE_OLD', message: `Ngày chụp cháy trên phim (${header.sheetDate}) cách hôm nay ${age} ngày — xác nhận đây là phim của lần chụp theo chỉ định này, không phải phim cũ.` });
+        } else if (age !== null && age < -1) {
+            issues.push({ severity: 'warning', code: 'STUDY_DATE_FUTURE', message: `Ngày chụp cháy trên phim (${header.sheetDate}) nằm ở tương lai — kiểm tra lại ảnh (có thể OCR đọc sai ngày).` });
+        }
+    }
+
     // ── Lớp 1: ảnh ──
     if (ctx.wasColor ?? f.chromaFraction > 0.5) {
         issues.push({ severity: 'info', code: 'COLOR_CONVERTED', message: 'Ảnh là ảnh màu — đã chuyển sang xám để phân tích. Nên xuất ảnh xám trực tiếp từ máy/PACS để có chất lượng tốt nhất.' });
@@ -108,9 +143,20 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
     // ── Lớp 2: OCR chữ cháy trên phim ──
     const wrongPart = WRONG_BODY_PART.find((k) => wordRe(k).test(norm));
     if (wrongPart && ocrChestKeywords.length === 0) return reject('WRONG_BODY_PART', `Chữ trên phim cho thấy bộ phận khác ("${wrongPart}"), không phải X-quang ngực.`);
-    const wrongModality = WRONG_MODALITY.filter((k) => wordRe(k).test(norm) || (k.length <= 3 && new RegExp(`(?<![A-Za-z])${k.toUpperCase()}(?![A-Za-z])`).test(rawUpper)));
-    if (wrongModality.length >= 2 || (wrongModality.length === 1 && /axial|coronal|sagittal|ww|wl|kv|mas|slice|mri|echo|ecg/.test(wrongModality[0]))) {
+    const tokenPresent = (k: string) => wordRe(k).test(norm) || (k.length <= 3 && new RegExp(`(?<![A-Za-z])${k.toUpperCase()}(?![A-Za-z])`).test(rawUpper));
+    const strongModality = STRONG_WRONG_MODALITY.filter(tokenPresent);
+    const exposureParams = EXPOSURE_PARAM_TOKENS.filter(tokenPresent);
+    const strongReject = strongModality.length >= 2 || (strongModality.length === 1 && STRONG_SINGLE_REJECT.test(strongModality[0]));
+    const paramReject = exposureParams.length >= EXPOSURE_PARAM_REJECT_COUNT || (strongModality.length >= 1 && exposureParams.length >= 1);
+    if (strongReject || paramReject) {
+        const wrongModality = [...strongModality, ...exposureParams];
         return reject('WRONG_MODALITY', `Chữ trên ảnh gợi ý không phải X-quang ngực thẳng (${wrongModality.join(', ')}) — ví dụ CT/MRI/siêu âm.`);
+    }
+    if (exposureParams.length > 0) {
+        issues.push({
+            severity: 'warning', code: 'EXPOSURE_PARAM_TEXT',
+            message: `Có chữ thông số (${exposureParams.join(', ')}) trên ảnh — gặp ở cả phim X-quang số lẫn CT. KTV xác nhận đúng là phim X-quang ngực thẳng.`,
+        });
     }
     if (hasLat && !hasPA && !hasAP) return reject('LATERAL_VIEW', 'Phim ghi tư thế nghiêng (LAT). Dịch vụ này là X-quang ngực THẲNG (PA/AP).');
 

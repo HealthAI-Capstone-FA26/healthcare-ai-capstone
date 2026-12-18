@@ -30,7 +30,7 @@ describe('LabResultZaloDeliveryService', () => {
         {
             orderItem: { service: { serviceName: 'Điện tâm đồ', modality: 'ecg' } },
             result: { resultedAt: new Date(), overallConclusion: null, values: [], attachments: [] },
-            ecgRecordings: [{ sampleRateHz: 100, numLeads: 2, leadNames: ['I', 'II'], signalFormat: 'json', signalFileUrl: 'ecg/x.json', startedAt: null, createdAt: new Date(), analyses: [] }],
+            ecgRecordings: [{ sampleRateHz: 100, numLeads: 2, leadNames: ['I', 'II'], signalFormat: 'json', signalFileUrl: 'ecg/x.json', createdAt: new Date(), analyses: [] }],
         },
         {
             orderItem: { service: { serviceName: 'X-quang ngực', modality: 'xray' } },

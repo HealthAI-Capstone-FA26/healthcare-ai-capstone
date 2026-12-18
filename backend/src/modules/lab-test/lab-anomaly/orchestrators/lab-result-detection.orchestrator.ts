@@ -3,6 +3,7 @@ import { PrismaService } from '../../../../../prisma/prisma.service';
 import { LabDetectionResult, LabResultWithValues } from '../interfaces/lab-result-detector.interface';
 import { RuleBasedLabDetector } from '../detectors/rule-based.detector';
 import { LabPatientContextResolver } from '../resolvers/lab-patient-context.resolver';
+import { NarrativeFlag, scanNarrative } from '../detectors/narrative-critical.scanner';
 
 /** Mức nguy cơ phải gửi thông báo ngay cho bác sĩ (critical_value_alert). */
 export const NOTIFY_RISK_LEVELS = ['critical'];
@@ -18,6 +19,11 @@ export interface LabDetectionRunOutput {
     results: LabDetectionResult[];
     /** Alert MỚI tạo ở lần chạy này (không gồm alert đã có) — dùng để quyết định gửi thông báo. */
     newAlerts: CreatedLabAlert[];
+    /**
+     * Cờ nguy kịch tìm thấy trong VĂN BẢN (findings/overallConclusion) — lưới an toàn cho kết quả hình ảnh không có chỉ số số.
+     * KHÔNG lưu vào ResultValueAlert (bảng đó gắn cứng với resultValueId); listener dùng để đẩy realtime + thông báo bác sĩ.
+     */
+    narrativeFlags: NarrativeFlag[];
     encounterId: string;
     doctorUserId: string | null;
 }
@@ -47,6 +53,7 @@ export class LabResultDetectionOrchestrator {
         const withContext: LabResultWithValues = { ...result, patientContext };
 
         const results = await this.ruleBasedDetector.detect(withContext);
+        const narrativeFlags = scanNarrative({ findings: result.findings, overallConclusion: result.overallConclusion });
         const nameById = new Map(result.values.map((v) => [v.resultValueId, v.parameter.parameterName ?? v.parameter.parameterCode]));
         const newAlerts: CreatedLabAlert[] = [];
 
@@ -91,6 +98,6 @@ export class LabResultDetectionOrchestrator {
             }
         });
 
-        return { results, newAlerts, encounterId: patientContext.encounterId, doctorUserId: patientContext.doctorUserId };
+        return { results, newAlerts, narrativeFlags, encounterId: patientContext.encounterId, doctorUserId: patientContext.doctorUserId };
     }
 }

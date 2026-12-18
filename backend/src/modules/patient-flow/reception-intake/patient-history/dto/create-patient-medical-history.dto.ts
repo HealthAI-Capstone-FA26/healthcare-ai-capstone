@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsEnum, IsOptional, IsString, MaxLength } from 'class-validator';
+import { IsDateString, IsEnum, IsOptional, IsString, IsUUID, MaxLength } from 'class-validator';
 
 export enum MedicalHistoryType {
   CHRONIC_DISEASE = 'chronic_disease',
@@ -28,4 +28,12 @@ export class CreatePatientMedicalHistoryDto {
   @IsOptional()
   @IsString()
   notes?: string;
+
+  @ApiPropertyOptional({
+    description: 'ID lượt khám hiện tại (dùng để kiểm tra khóa sinh hiệu/trạng thái lượt khám).',
+    format: 'uuid',
+  })
+  @IsOptional()
+  @IsUUID()
+  encounterId?: string;
 }

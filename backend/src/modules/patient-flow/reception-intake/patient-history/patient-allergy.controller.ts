@@ -39,7 +39,11 @@ export class PatientAllergyController {
   @Patch('allergies/:id/status')
   @RequirePermissions(`${Resource.ALLERGY}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({ summary: 'Đổi trạng thái dị ứng (active/resolved/entered_in_error) — không sửa nội dung khác' })
-  updateStatus(@Param('id') id: string, @Body() dto: UpdatePatientAllergyStatusDto) {
-    return this.patientAllergyService.updateStatus(id, dto);
+  updateStatus(
+    @Param('id') id: string,
+    @Body() dto: UpdatePatientAllergyStatusDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.patientAllergyService.updateStatus(id, dto, user);
   }
 }

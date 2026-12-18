@@ -4,6 +4,7 @@ import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strate
 import { CreatePatientMedicalHistoryDto } from './dto/create-patient-medical-history.dto';
 import { UpdatePatientMedicalHistoryStatusDto } from './dto/update-patient-medical-history-status.dto';
 import { FindPatientMedicalHistoryQueryDto } from './dto/find-patient-medical-history-query.dto';
+import { assertPatientHistoryEditableForEncounter } from './patient-history-lock.util';
 
 @Injectable()
 export class PatientMedicalHistoryService {
@@ -25,6 +26,7 @@ export class PatientMedicalHistoryService {
     currentUser: RequestUser,
   ) {
     await this.assertPatientExists(patientId);
+    await assertPatientHistoryEditableForEncounter(this.prisma, patientId, currentUser, dto.encounterId);
 
     return this.prisma.patientMedicalHistory.create({
       data: {
@@ -51,11 +53,21 @@ export class PatientMedicalHistoryService {
   // PATCH /medical-history/:id/status — CHỈ cho đổi status (active/resolved/inactive), không cho
   // sửa conditionName/... (đúng nguyên tắc "không có giới hạn ghi đè, chỉ thêm dòng mới
   // hoặc đổi status" trong module3.md mục 5).
-  async updateStatus(historyId: string, dto: UpdatePatientMedicalHistoryStatusDto) {
+  async updateStatus(
+    historyId: string,
+    dto: UpdatePatientMedicalHistoryStatusDto,
+    currentUser: RequestUser,
+  ) {
     const history = await this.prisma.patientMedicalHistory.findUnique({ where: { historyId } });
     if (!history) {
       throw new NotFoundException('Không tìm thấy tiền sử bệnh đã ghi nhận');
     }
+    await assertPatientHistoryEditableForEncounter(
+      this.prisma,
+      history.patientId,
+      currentUser,
+      dto.encounterId,
+    );
     if (history.status === dto.status) {
       throw new BadRequestException(`Tiền sử bệnh này đã ở trạng thái '${dto.status}'`);
     }

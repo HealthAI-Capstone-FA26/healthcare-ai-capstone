@@ -175,11 +175,13 @@ export class AppointmentCheckInService {
         encounter.patientId,
         currentUser.userId,
       );
-      await this.consentService.signMandatoryPoliciesInTx(tx, {
+      const signedConsents = await this.consentService.signMandatoryPoliciesInTx(tx, {
         patientId: encounter.patientId,
         encounterId: encounter.encounterId,
         accepted: dto.consentAccepted === true,
         signatureType: dto.consentSignatureType ?? SignatureType.CHECKBOX_CLICK,
+        signatureDataUrl: dto.consentSignatureDataUrl,
+        consents: dto.consents,
         witnessUserId: currentUser.userId,
         ipAddress: ctx.ipAddress,
         deviceInfo: ctx.userAgent,
@@ -190,8 +192,6 @@ export class AppointmentCheckInService {
         {
           reasonForVisit,
           symptoms: dto.symptoms,
-          symptomOnsetDate: dto.symptomOnsetDate,
-          painLevel: dto.painLevel,
           inputChannel: ChiefComplaintInputChannel.RECEPTIONIST_ASSISTED,
         },
         currentUser.userId,
@@ -202,7 +202,7 @@ export class AppointmentCheckInService {
         appointmentId,
       });
 
-      return { appointment: checkedInAppointment, checkin, ...registered };
+      return { appointment: checkedInAppointment, checkin, consents: signedConsents, ...registered };
     });
   }
 

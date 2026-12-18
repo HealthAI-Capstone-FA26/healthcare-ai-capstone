@@ -72,7 +72,10 @@ describe('EcgRecordingService - Function 18 (F-11): createFromFile', () => {
                 encounterId: 'enc-001',
                 status: 'pending',
                 signalFormat: 'csv',
+                recordingType: 'resting_12_lead',
+                sampleRateHz: 1,
                 numLeads: 2,
+                leadNames: ['I', 'II'],
                 signalChecksum: CHECKSUM,
                 acquisitionMeta: expect.objectContaining({ originalFileName: 'ECG_A.csv' }),
             }),
@@ -89,15 +92,15 @@ describe('EcgRecordingService - Function 18 (F-11): createFromFile', () => {
         );
     });
 
-    // UTCID21: Boundary - autoAnalyze = false -> event mang autoAnalyze false (không chạy AI nền)
-    it('UTCID21 [B]: should emit the completed event with autoAnalyze = false when the lab staff opts out of AI analysis', async () => {
+    // UTCID21: Boundary - autoAnalyze luôn bật và không cho tắt từ payload
+    it('UTCID21 [B]: should always emit the completed event with autoAnalyze=true', async () => {
         const h = makeHarness();
 
         await h.service.createFromFile(TASK_ID, { ...baseDto(), autoAnalyze: false } as any, csvFile(), STAFF_ID);
 
         expect(h.eventEmitter.emit).toHaveBeenCalledWith(
             ECG_RECORDING_COMPLETED_EVENT,
-            expect.objectContaining({ ecgRecordingId: 'rec-001', autoAnalyze: false }),
+            expect.objectContaining({ ecgRecordingId: 'rec-001', autoAnalyze: true }),
         );
     });
 

@@ -6,20 +6,18 @@ import { LabTaskService } from '../lab-task-intake/lab-task.service';
 import { ResultThresholdResolver } from '../lab-reference-range/result-threshold.resolver';
 import { RuleBasedLabDetector } from '../lab-anomaly/detectors/rule-based.detector';
 import { uploadDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
-import { LabOcrEngine } from './ocr-engine.port';
 import { prepareLabSheetImage } from './lab-image.util';
-import { parseBloodLabSheet } from './blood-lab-sheet.parser';
-import { NormalBand, ValidationResult, validateBloodLabSheet } from './blood-lab-sheet.validator';
-import { BBox } from './lab-ocr.types';
+import { NormalBand, ValidationResult, checkPatient } from './blood-lab-sheet.validator';
+import { prepareHeader, prepareTable } from './pipeline/step1-prepare.client';
+import { readHeader } from './pipeline/step1-header.validator';
+import { extractLocalRows } from './pipeline/step3-local.extractor';
+import { checkClinical, toOriginalBox, toParsedSheet } from './pipeline/step4-clinical.check';
+import { BBox, ScanIssue } from './lab-ocr.types';
 import { BLOOD_PARAM_SPECS } from './blood-parameter.catalog';
 
-const scaleBox = (b: BBox, k: number): BBox => ({ x0: Math.round(b.x0 * k), y0: Math.round(b.y0 * k), x1: Math.round(b.x1 * k), y1: Math.round(b.y1 * k) });
-
 /**
- * OCR phiếu xét nghiệm máu: ảnh -> (kiểm ảnh) -> OCR -> parser (khoanh vùng bảng) -> VALIDATOR backend -> trả field cho FE.
- * Kết quả OCR chỉ là BẢN NHÁP gợi ý: dữ liệu chính thức chỉ được tạo khi KTV gọi POST /lab-tasks/:id/results (validate lại ở đó),
- * sau đó Complete và ký. Mỗi lần quét (đạt/không đạt) được ghi LabOcrScan để truy vết; ảnh chỉ lưu kho khi ĐẠT (ảnh không phải
- * phiếu y tế thì không lưu).
+ * Điều phối: B1 tiền xử lý + đối chiếu header -> B2 OCR cục bộ -> B3 parse bảng -> B4 hậu kiểm + alert -> lưu (như cũ).
+ * Kết quả vẫn chỉ là BẢN NHÁP cho KTV xác nhận.
  */
 @Injectable()
 export class LabOcrService {
@@ -29,7 +27,6 @@ export class LabOcrService {
         private readonly prisma: PrismaService,
         private readonly actorRoleService: ActorRoleService,
         private readonly labTaskService: LabTaskService,
-        private readonly engine: LabOcrEngine,
         private readonly thresholdResolver: ResultThresholdResolver,
         private readonly detector: RuleBasedLabDetector,
     ) {}
@@ -55,13 +52,42 @@ export class LabOcrService {
         }
         const patient = task.orderItem.order.encounter.patient;
 
-        // 1) kiểm + tiền xử lý ảnh (lỗi -> 400 trước khi tốn CPU OCR)
+        // kiểm ảnh (mờ/quá nhỏ/hỏng) và lấy sha256
         const img = await prepareLabSheetImage(file.buffer);
 
-        // 2) OCR
-        const doc = await this.engine.recognize(img.processed, { psm: 3 });
-        doc.width = img.processedWidth;
-        doc.height = img.processedHeight;
+        // PHA 1: xoay, làm rõ ảnh và OCR CHỈ phần header (nhanh) — đối chiếu bệnh nhân TRƯỚC khi quét nội dung
+        const phase1 = await prepareHeader(file.buffer);
+        const expectedYear = patient.dateOfBirth ? patient.dateOfBirth.getUTCFullYear() : null;
+        const rejectMismatch = async (headerIssues: ScanIssue[], headerCheck: unknown): Promise<never> => {
+            const message = 'Thông tin bệnh nhân trên phiếu KHÔNG khớp hồ sơ của chỉ định này.';
+            await this.prisma.labOcrScan.create({
+                data: {
+                    taskId, uploadedByUserId: userId, imageObjectName: '-', imageSha256: img.sha256, status: 'rejected',
+                    rejectReason: message, issues: headerIssues as unknown as object,
+                },
+            });
+            throw new UnprocessableEntityException({ statusCode: 422, error: 'LAB_SHEET_REJECTED', code: 'PATIENT_MISMATCH', message, issues: headerIssues, patientCheck: headerCheck });
+        };
+        let header = readHeader(phase1.headerLines, new Date(), expectedYear);
+        let headerIssues: ScanIssue[] = [];
+        let { mismatch, ...headerCheck } = checkPatient({ patient: header }, { patient }, headerIssues);
+        if (mismatch) await rejectMismatch(headerIssues, headerCheck); // dừng ngay, KHÔNG tốn thời gian OCR phần còn lại
+
+        // PHA 2 (chỉ khi header hợp lệ): OCR phần còn lại, dùng lại ảnh đã xử lý ở pha 1
+        const sheet = await prepareTable(phase1.sessionId, file.buffer);
+
+        // Header ngắn/lệch bố cục: pha 1 không đọc được họ tên/năm sinh -> thử lại trên toàn bộ phần phía trên bảng
+        if (headerCheck.status === 'unverified') {
+            header = readHeader([...phase1.headerLines, ...sheet.headerLines], new Date(), expectedYear);
+            headerIssues = [];
+            ({ mismatch, ...headerCheck } = checkPatient({ patient: header }, { patient }, headerIssues));
+            if (mismatch) await rejectMismatch(headerIssues, headerCheck);
+        }
+
+        // BƯỚC 3: ghép các ô OCR cùng hàng và phân tích bảng hoàn toàn cục bộ
+        const rows = extractLocalRows(sheet.tableLines);
+        const localLines = [...sheet.headerLines, ...sheet.tableLines];
+        const avgConfidence = localLines.length ? localLines.reduce((n, l) => n + l.confidence, 0) / localLines.length : 0;
 
         // 3) tham số đang hoạt động + dải bình thường theo tuổi/giới của bệnh nhân
         const params = await this.prisma.resultParameter.findMany({
@@ -78,37 +104,19 @@ export class LabOcrService {
             if (normal) normalBands.set(p.parameterCode, { min: normal.rangeMin !== null ? Number(normal.rangeMin) : null, max: normal.rangeMax !== null ? Number(normal.rangeMax) : null });
         }
 
-        // 4) parse + validate (backend không tin OCR)
-        const g = patient.gender === 'male' || patient.gender === 'female' ? patient.gender : null;
-        let parsed = parseBloodLabSheet(doc, { patientGender: g });
-        // Lần đọc thứ 2 (PSM 6: coi trang là 1 khối chữ — giữ nguyên hàng của bảng) khi lần 1 thiếu nhiều chỉ số; hợp nhất theo chỉ số,
-        // ưu tiên kết quả lần 1. Mỗi chỉ số vẫn qua validator như bình thường.
-        if (parsed.fields.length < Math.ceil(params.length * 0.85) && parsed.keywordsFound.length >= 2) {
-            const doc2 = await this.engine.recognize(img.processed, { psm: 6 });
-            doc2.width = img.processedWidth;
-            doc2.height = img.processedHeight;
-            const parsed2 = parseBloodLabSheet(doc2, { patientGender: g });
-            const have = new Set(parsed.fields.map((f) => f.parameterCode));
-            const extra = parsed2.fields.filter((f) => !have.has(f.parameterCode));
-            if (extra.length > 0) {
-                this.logger.log(`OCR lượt 2 (PSM 6) bổ sung ${extra.length} chỉ số: ${extra.map((f) => f.parameterCode).join(',')}`);
-                parsed = { ...parsed, fields: [...parsed.fields, ...extra].sort((a, b) => a.bbox.y0 - b.bbox.y0) };
-            }
-            if (!parsed.patient.name && parsed2.patient.name) parsed = { ...parsed, patient: { ...parsed.patient, name: parsed2.patient.name } };
-            if (!parsed.patient.dateOfBirthYear && parsed2.patient.dateOfBirthYear) parsed = { ...parsed, patient: { ...parsed.patient, dateOfBirthYear: parsed2.patient.dateOfBirthYear, dateOfBirthFull: parsed2.patient.dateOfBirthFull } };
-            if (!parsed.sheetDate && parsed2.sheetDate) parsed = { ...parsed, sheetDate: parsed2.sheetDate };
-        }
+        // BƯỚC 4.1: đối chiếu với OCR cục bộ + quy đổi + khoảng sinh lý
+        const recordGender = patient.gender === 'male' || patient.gender === 'female' ? patient.gender : null;
+        const { parsed, unconfirmed } = toParsedSheet(rows, header, sheet.headerLines, sheet.tableLines, recordGender);
         const duplicate = await this.prisma.labOcrScan.findFirst({
             where: { imageSha256: img.sha256, status: 'accepted', scanKind: 'blood_sheet', taskId: { not: taskId } },
             select: { scanId: true },
         });
-        const validation = validateBloodLabSheet(parsed, {
+        const validation = checkClinical(parsed, unconfirmed, {
             patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
             normalBands,
-            ocrAvgConfidence: doc.avgConfidence,
+            ocrAvgConfidence: avgConfidence,
             imageUsedByOtherTask: !!duplicate,
         });
-
         // chỉ giữ các field có trong danh mục ĐANG HOẠT ĐỘNG của dịch vụ (phòng khi seed đã bỏ chỉ số)
         const activeFields = validation.fields.filter((f) => paramByCode.has(f.parameterCode));
 
@@ -117,7 +125,7 @@ export class LabOcrService {
                 data: {
                     taskId, uploadedByUserId: userId, imageObjectName: '-', imageSha256: img.sha256, status: 'rejected',
                     rejectReason: (validation.rejectMessage ?? validation.rejectCode ?? '').slice(0, 255),
-                    avgConfidence: Number(doc.avgConfidence.toFixed(2)),
+                    avgConfidence: Number(avgConfidence.toFixed(2)),
                     issues: validation.issues as unknown as object,
                 },
             });
@@ -132,7 +140,7 @@ export class LabOcrService {
             });
         }
 
-        // 5) preview cảnh báo realtime cho từng field (cùng ngưỡng detector)
+        // BƯỚC 4.2: alert flag theo ngưỡng hệ thống — preview cảnh báo realtime cho từng field (cùng ngưỡng detector)
         const fields: Array<{
             parameterId: string; parameterCode: string; parameterName: string; status: string; valueNumeric: number | null; unit: string;
             suggestedValue: number | null; confidence: number; bbox: BBox; source: unknown; sheetFlag: 'H' | 'L' | null; referenceOnSheet: unknown;
@@ -161,7 +169,7 @@ export class LabOcrService {
                 unit: p.unit ?? f.unit,
                 suggestedValue: f.suggestedValue,
                 confidence: f.confidence,
-                bbox: scaleBox(f.bbox, img.scale),
+                bbox: toOriginalBox(f.bbox, sheet.toOriginal),
                 source: f.source,
                 sheetFlag: f.sheetFlag,
                 referenceOnSheet: f.referenceOnSheet,
@@ -175,7 +183,7 @@ export class LabOcrService {
             .filter((p) => !filledCodes.has(p.parameterCode) && BLOOD_PARAM_SPECS.some((s) => s.code === p.parameterCode))
             .map((p) => ({ parameterId: p.parameterId, parameterCode: p.parameterCode, parameterName: p.parameterName, unit: p.unit }));
 
-        // 6) lưu ảnh + scan (chỉ khi ĐẠT)
+        // lưu ảnh (S3/MinIO) + scan (chỉ khi ĐẠT)
         const stored = await uploadDiagnosticFile(
             { ...file, buffer: file.buffer, originalname: file.originalname || 'sheet.jpg' } as Express.Multer.File,
             `lab-ocr/${taskId}`,
@@ -184,8 +192,8 @@ export class LabOcrService {
         const scan = await this.prisma.labOcrScan.create({
             data: {
                 taskId, uploadedByUserId: userId, imageObjectName: stored.objectName, imageSha256: img.sha256, scanKind: 'blood_sheet', status: 'accepted',
-                avgConfidence: Number(doc.avgConfidence.toFixed(2)),
-                rawText: doc.text.slice(0, 20000),
+                avgConfidence: Number(avgConfidence.toFixed(2)),
+                rawText: sheet.tableLines.map((l) => l.text).join('\n').slice(0, 20000), // chỉ vùng bảng, không lưu header
                 extracted: fields.map((f) => ({ parameterCode: f.parameterCode, status: f.status, valueNumeric: f.valueNumeric, source: f.source })) as unknown as object,
                 issues: issues as unknown as object,
             },
@@ -197,13 +205,10 @@ export class LabOcrService {
             scanId: scan.scanId,
             status: 'accepted' as const,
             image: { width: img.originalWidth, height: img.originalHeight, sha256: img.sha256, sharpness: img.sharpness },
-            document: { isLabSheet: true, keywordsFound: parsed.keywordsFound, recognizedCount: validation.recognizedCount, avgConfidence: Math.round(doc.avgConfidence) },
+            document: { isLabSheet: true, keywordsFound: parsed.keywordsFound, recognizedCount: validation.recognizedCount, avgConfidence: Math.round(avgConfidence) },
             patientCheck: validation.patientCheck,
             sheetDate: validation.sheetDate,
-            regions: {
-                header: parsed.regions.header ? scaleBox(parsed.regions.header, img.scale) : null,
-                table: parsed.regions.table ? scaleBox(parsed.regions.table, img.scale) : null,
-            },
+            regions: { header: null, table: null },
             fields,
             missingParameters,
             ignoredLines: parsed.ignoredLines.slice(0, 20),

@@ -1,4 +1,5 @@
 import { memoryStorage } from 'multer';
+import { extname } from 'path';
 
 /**
  * Upload tín hiệu ECG: dung lượng tối đa 50MB; KHÔNG lọc theo MIME (trình duyệt/thiết bị báo MIME không nhất quán
@@ -21,6 +22,11 @@ export const ECG_FORMAT_EXTENSIONS: Record<string, string[]> = {
     dicom_ecg: ['.dcm', '.dicom'],
     scp_ecg: ['.scp'],
 };
+
+export function inferEcgSignalFormat(fileName: string): string | null {
+    const ext = extname(fileName).toLowerCase();
+    return Object.entries(ECG_FORMAT_EXTENSIONS).find(([, extensions]) => extensions.includes(ext))?.[0] ?? null;
+}
 
 /**
  * Số lead bắt buộc của bản ghi tải lên (model AI được finetune trên 2 kênh). Env ECG_REQUIRED_LEADS; 0 = không ép.
