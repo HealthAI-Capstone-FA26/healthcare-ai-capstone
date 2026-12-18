@@ -80,6 +80,15 @@ export class EcgRecordingService {
             throw new ForbiddenException('Nhiệm vụ này do kỹ thuật viên khác phụ trách.');
         }
 
+        const existingActiveCount = await this.prisma.ecgRecording.count({
+            where: { taskId, status: { not: 'cancelled' } },
+        });
+        if (existingActiveCount > 0) {
+            throw new ConflictException(
+                'Mỗi chỉ định ECG chỉ được tải lên 1 bản ghi. Vui lòng xóa/hủy bản ghi hiện tại trước khi tải bản mới.',
+            );
+        }
+
         const checksum = createHash('sha256').update(file.buffer).digest('hex');
         const existingWithSameChecksum = await this.prisma.ecgRecording.findFirst({
             where: {

@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -19,6 +19,9 @@ import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import { BLOOD_PARAM_BY_CODE } from '../lab-ocr/blood-parameter.catalog';
 import { LabOcrService } from '../lab-ocr/lab-ocr.service';
 import { deleteFileFromS3 } from '../../../common/configs/upload.config';
+import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signal-storage.port';
+import { isStreamableFormat, parseEcgSignal } from '../ecg-stream/ecg-signal-reader';
+import { buildEcgLeadWaveformImages } from './ecg-waveform-image.builder';
 import {
     DIAGNOSTIC_URL_EXPIRY_SECONDS,
     assertFileSignature,
@@ -85,6 +88,7 @@ export class LabResultService {
         private readonly eventEmitter: EventEmitter2,
         private readonly actorRoleService: ActorRoleService,
         private readonly labOcrService: LabOcrService,
+        @Optional() @Inject(ECG_SIGNAL_STORAGE) private readonly ecgStorage?: EcgSignalStorage,
     ) { }
 
     private readonly signFailures = new Map<string, { count: number; first: number }>();
@@ -573,6 +577,9 @@ export class LabResultService {
         }
         this.signFailures.delete(userId);
 
+        // Tự động sinh 3 ảnh sóng ECG (Lead I, Lead II, Lead I+II) nếu là ca ECG và chưa có ảnh đính kèm
+        await this.attachAutoEcgImagesIfNeeded(resultId, userId);
+
         const result = await this.prisma.diagnosticResult.findUnique({
             where: { resultId },
             include: { values: { include: { parameter: true } }, attachments: true, task: true },
@@ -599,6 +606,69 @@ export class LabResultService {
         this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, becameAwaitingReview));
         this.logger.log(`KTV ${userId} đã KÝ kết quả ${resultId} (hash ${signatureHash.slice(0, 12)}…)${becameAwaitingReview ? ' — encounter vào awaiting_review' : ''}`);
         return this.getById(resultId);
+    }
+
+    /**
+     * Tự động đọc bản ghi ECG mới nhất của task (csv/json/npy) -> vẽ 3 ảnh PNG (Lead I, Lead II, Lead I + II,
+     * không vẽ vùng anomaly AI) -> tải lên storage và gắn vào DiagnosticResultAttachment trước khi ký số chốt hash.
+     */
+    private async attachAutoEcgImagesIfNeeded(resultId: string, userId: string): Promise<void> {
+        if (!this.ecgStorage) return;
+        try {
+            const current = await this.prisma.diagnosticResult.findUnique({
+                where: { resultId },
+                select: {
+                    taskId: true,
+                    attachments: { select: { attachmentId: true } },
+                    task: { select: { orderItem: { select: { service: { select: { modality: true } } } } } },
+                },
+            });
+            if (!current || current.task.orderItem.service.modality !== 'ecg' || current.attachments.length > 0) {
+                return;
+            }
+
+            const rec = await this.prisma.ecgRecording.findFirst({
+                where: { taskId: current.taskId, status: 'completed', signalFileUrl: { not: null } },
+                orderBy: { createdAt: 'desc' },
+                select: { sampleRateHz: true, numLeads: true, leadNames: true, signalFormat: true, signalFileUrl: true },
+            });
+            if (!rec?.signalFileUrl || !isStreamableFormat(rec.signalFormat)) return;
+
+            const raw = await this.ecgStorage.get(rec.signalFileUrl);
+            const parsed = parseEcgSignal(rec.signalFormat, raw, { leadNames: rec.leadNames, numLeads: rec.numLeads });
+            const images = await buildEcgLeadWaveformImages({
+                leadNames: parsed.leadNames,
+                leads: parsed.leads,
+                sampleRateHz: rec.sampleRateHz,
+            });
+            if (images.length === 0) return;
+
+            const now = new Date();
+            const uploaded = await Promise.all(
+                images.map(async (img) => {
+                    const fakeFile = {
+                        buffer: img.buffer,
+                        originalname: img.fileName,
+                        mimetype: 'image/png',
+                        size: img.buffer.length,
+                    } as Express.Multer.File;
+                    const { objectName } = await uploadDiagnosticFile(fakeFile, 'diagnostic-results');
+                    return {
+                        resultId,
+                        fileType: 'image',
+                        fileUrl: objectName,
+                        attachmentRole: img.attachmentRole,
+                        uploadedByUserId: userId,
+                        uploadedAt: now,
+                    };
+                }),
+            );
+
+            await this.prisma.diagnosticResultAttachment.createMany({ data: uploaded });
+            this.logger.log(`Đã tự động tạo & đính kèm ${uploaded.length} ảnh sóng ECG cho kết quả ${resultId}.`);
+        } catch (err) {
+            this.logger.warn(`Không thể tự động tạo ảnh ECG cho kết quả ${resultId}: ${(err as Error).message}`);
+        }
     }
 
     /** Kiểm tra toàn vẹn chữ ký: băm lại nội dung hiện tại và so với signatureHash lúc ký. */
