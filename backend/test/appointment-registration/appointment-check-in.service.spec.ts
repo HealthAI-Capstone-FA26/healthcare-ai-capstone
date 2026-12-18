@@ -43,6 +43,9 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
     phoneNumber: '0901234567',
     counterNumber: 'Quầy 1',
     consentAccepted: true,
+    symptoms: 'Đau ngực khi gắng sức',
+    symptomOnsetDate: '2026-12-10',
+    painLevel: 7,
   };
 
   beforeEach(() => {
@@ -128,7 +131,16 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
         prisma,
         expect.objectContaining({ patientId: 'pat-01', encounterId: 'enc-01', accepted: true }),
       );
-      expect(chiefComplaintService.upsertInTx).toHaveBeenCalledTimes(1);
+      expect(chiefComplaintService.upsertInTx).toHaveBeenCalledWith(
+        prisma,
+        'enc-01',
+        {
+          reasonForVisit: 'Đau ngực nhẹ',
+          symptoms: 'Đau ngực khi gắng sức',
+          inputChannel: 'receptionist_assisted',
+        },
+        'rec-01',
+      );
       expect(encounterService.completeRegistrationInTx).toHaveBeenCalledWith(prisma, {
         encounterId: 'enc-01',
         appointmentId: 'apt-01',

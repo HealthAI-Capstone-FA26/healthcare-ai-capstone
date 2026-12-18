@@ -17,7 +17,7 @@ import {
 import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { EcgRecordingService } from './ecg-recording.service';
-import { CreateEcgRecordingDto, ECG_RECORDING_TYPES, ECG_SIGNAL_FORMATS } from './dto/create-ecg-recording.dto';
+import { CreateEcgRecordingDto } from './dto/create-ecg-recording.dto';
 import { ecgUploadConfig } from './ecg-upload.config';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
@@ -38,29 +38,17 @@ export class EcgRecordingController {
     @ApiOperation({
         summary: 'Tải bản ghi ECG (file upload) cho 1 nhiệm vụ ECG',
         description:
-            "Nhiệm vụ phải là ECG, 'in_progress' và do bạn phụ trách. Tệp tối đa 50MB, phần mở rộng phải khớp signalFormat " +
-            '(WFDB nén .zip gồm .hea + .dat). Lưu xong, AI phân tích chạy NỀN (không chờ) trừ khi autoAnalyze=false; ' +
-            'AI lỗi/chưa cấu hình không ảnh hưởng quy trình thủ công.',
+            "Nhiệm vụ phải là ECG, 'in_progress' và do bạn phụ trách. Tệp tối đa 50MB. Định dạng suy ra theo đuôi tệp; " +
+            'bản ghi cố định 2 đạo trình I, II, 1 Hz và tự động phân tích AI.',
     })
     @ApiParam({ name: 'taskId', format: 'uuid' })
     @ApiBody({
         schema: {
             type: 'object',
-            required: ['file', 'recordingType', 'signalFormat', 'sampleRateHz', 'numLeads'],
+            required: ['file'],
             properties: {
                 file: { type: 'string', format: 'binary' },
-                recordingType: { type: 'string', enum: [...ECG_RECORDING_TYPES] },
-                signalFormat: { type: 'string', enum: [...ECG_SIGNAL_FORMATS] },
-                sampleRateHz: { type: 'integer', example: 500 },
-                numLeads: { type: 'integer', example: 12 },
-                leadNames: { type: 'string', example: 'I,II,III,aVR,aVL,aVF,V1,V2,V3,V4,V5,V6' },
                 durationMs: { type: 'integer' },
-                startedAt: { type: 'string', format: 'date-time' },
-                endedAt: { type: 'string', format: 'date-time' },
-                deviceModel: { type: 'string' },
-                deviceSerial: { type: 'string' },
-                acquisitionMeta: { type: 'string', description: 'Chuỗi JSON' },
-                autoAnalyze: { type: 'boolean', default: true },
             },
         },
     })

@@ -7,7 +7,7 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { CreateEcgRecordingDto } from './dto/create-ecg-recording.dto';
-import { ECG_FORMAT_EXTENSIONS, getRequiredEcgLeads } from './ecg-upload.config';
+import { ECG_FORMAT_EXTENSIONS, inferEcgSignalFormat } from './ecg-upload.config';
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from './ecg-signal-storage.port';
 import { toRecordingResponse } from '../ecg-ai-analysis/ecg-response.mapper';
 import { ECG_RECORDING_COMPLETED_EVENT, EcgRecordingCompletedEvent } from './events/ecg-recording-completed.event';
@@ -54,34 +54,13 @@ export class EcgRecordingService {
         }
 
         const ext = extname(file.originalname).toLowerCase();
-        const allowed = ECG_FORMAT_EXTENSIONS[dto.signalFormat] ?? [];
-        if (!allowed.includes(ext)) {
-            throw new BadRequestException(`signalFormat '${dto.signalFormat}' yêu cầu tệp có phần mở rộng: ${allowed.join(' | ')} (nhận '${ext || 'không có'}').`);
-        }
-        const requiredLeads = getRequiredEcgLeads();
-        if (requiredLeads > 0 && dto.numLeads !== requiredLeads) {
-            throw new BadRequestException(`Hệ thống chỉ nhận bản ghi ECG ${requiredLeads} lead (nhận numLeads = ${dto.numLeads}).`);
-        }
-        if (dto.leadNames && dto.leadNames.length > 0 && dto.leadNames.length !== dto.numLeads) {
-            throw new BadRequestException(`leadNames có ${dto.leadNames.length} phần tử nhưng numLeads = ${dto.numLeads}.`);
-        }
-        if (dto.startedAt && dto.endedAt && new Date(dto.endedAt) < new Date(dto.startedAt)) {
-            throw new BadRequestException('endedAt không được trước startedAt.');
-        }
-
-        let acquisitionMeta: Prisma.InputJsonValue | undefined;
-        if (dto.acquisitionMeta) {
-            try {
-                const parsed: unknown = JSON.parse(dto.acquisitionMeta);
-                if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) throw new Error('not an object');
-                acquisitionMeta = parsed as Prisma.InputJsonValue;
-            } catch {
-                throw new BadRequestException('acquisitionMeta phải là chuỗi JSON object hợp lệ.');
-            }
+        const signalFormat = inferEcgSignalFormat(file.originalname);
+        if (!signalFormat) {
+            throw new BadRequestException(`Định dạng ECG không được hỗ trợ theo đuôi tệp '${ext || 'không có'}'.`);
         }
 
         // Schema chưa có cột tên tệp gốc -> lưu trong acquisitionMeta.originalFileName (FE hiển thị).
-        acquisitionMeta = { ...((acquisitionMeta ?? {}) as Prisma.JsonObject), originalFileName: file.originalname };
+        const acquisitionMeta: Prisma.InputJsonValue = { originalFileName: file.originalname };
 
         const task = await this.prisma.diagnosticTask.findUnique({
             where: { taskId },
@@ -131,8 +110,8 @@ export class EcgRecordingService {
             data: { signalFileUrl: objectName, status: 'completed' },
         });
 
-        this.eventEmitter.emit(ECG_RECORDING_COMPLETED_EVENT, new EcgRecordingCompletedEvent(recordingId, dto.autoAnalyze ?? true));
-        this.logger.log(`Đã lưu bản ghi ECG ${recordingId} (task ${taskId}, ${file.size} bytes, ${dto.signalFormat})`);
+        this.eventEmitter.emit(ECG_RECORDING_COMPLETED_EVENT, new EcgRecordingCompletedEvent(recordingId, true));
+        this.logger.log(`Đã lưu bản ghi ECG ${recordingId} (task ${taskId}, ${file.size} bytes, ${signalFormat})`);
 
         return this.getById(recordingId);
     }
@@ -149,19 +128,19 @@ export class EcgRecordingService {
             taskId,
             encounterId,
             recordingMode: 'file_upload',
-            recordingType: dto.recordingType,
+            recordingType: 'resting_12_lead',
             status: 'pending', // chuyển 'completed' sau khi lưu object thành công
-            sampleRateHz: dto.sampleRateHz,
-            numLeads: dto.numLeads,
-            leadNames: dto.leadNames ?? [],
+            sampleRateHz: 1,
+            numLeads: 2,
+            leadNames: ['I', 'II'],
             durationMs: dto.durationMs,
-            startedAt: dto.startedAt ? new Date(dto.startedAt) : undefined,
-            endedAt: dto.endedAt ? new Date(dto.endedAt) : undefined,
-            signalFormat: dto.signalFormat,
+            startedAt: undefined,
+            endedAt: undefined,
+            signalFormat: inferEcgSignalFormat(file.originalname) ?? 'csv',
             signalSizeBytes: BigInt(file.size),
             signalChecksum: checksum,
-            deviceModel: dto.deviceModel,
-            deviceSerial: dto.deviceSerial,
+            deviceModel: undefined,
+            deviceSerial: undefined,
             acquisitionMeta,
         };
     }

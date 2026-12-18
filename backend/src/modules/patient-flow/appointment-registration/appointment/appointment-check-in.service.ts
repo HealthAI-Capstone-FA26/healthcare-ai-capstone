@@ -192,8 +192,6 @@ export class AppointmentCheckInService {
         {
           reasonForVisit,
           symptoms: dto.symptoms,
-          symptomOnsetDate: dto.symptomOnsetDate,
-          painLevel: dto.painLevel,
           inputChannel: ChiefComplaintInputChannel.RECEPTIONIST_ASSISTED,
         },
         currentUser.userId,

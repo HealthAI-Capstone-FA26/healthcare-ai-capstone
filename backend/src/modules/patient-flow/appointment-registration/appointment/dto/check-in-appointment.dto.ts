@@ -3,17 +3,13 @@ import { Type } from 'class-transformer';
 import {
   IsArray,
   IsBoolean,
-  IsDateString,
   IsEnum,
-  IsInt,
   IsNotEmpty,
   IsOptional,
   IsString,
   IsUUID,
   Matches,
-  Max,
   MaxLength,
-  Min,
   ValidateNested,
 } from 'class-validator';
 import { SignatureType } from '../../../reception-intake/consent/dto/create-consent.dto';
@@ -101,19 +97,6 @@ export class CheckInAppointmentDto {
   @IsOptional()
   @IsString()
   symptoms?: string;
-
-  @ApiPropertyOptional({ example: '2026-12-10' })
-  @IsOptional()
-  @IsDateString()
-  symptomOnsetDate?: string;
-
-  @ApiPropertyOptional({ minimum: 0, maximum: 10 })
-  @IsOptional()
-  @Type(() => Number)
-  @IsInt()
-  @Min(0)
-  @Max(10)
-  painLevel?: number;
 
   @ApiPropertyOptional({
     description:

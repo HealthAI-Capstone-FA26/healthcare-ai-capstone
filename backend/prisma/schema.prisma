@@ -1250,13 +1250,10 @@ model Icd10Code {
   icd10Name    String   @map("icd10_name") @db.VarChar(255)
   icd10NameVi  String?  @map("icd10_name_vi") @db.VarChar(255)
   chapter      String?  @db.VarChar(100)
-  isCardiology Boolean  @default(false) @map("is_cardiology") // ưu tiên hiển thị trong picklist của phòng khám tim mạch
   isActive     Boolean  @default(true) @map("is_active")
-  isCurable    Boolean? @map("is_curable")
 
   diagnoses Diagnosis[]
 
-  @@index([isCardiology, isActive])
   @@map("icd10_codes")
 }
 

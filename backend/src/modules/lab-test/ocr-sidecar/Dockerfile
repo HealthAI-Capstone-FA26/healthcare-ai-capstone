@@ -10,7 +10,11 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    grep -iE "^paddle" requirements.txt > /tmp/paddle.txt \
+    && pip install --retries 10 --timeout 120 -r /tmp/paddle.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install --retries 10 --timeout 120 -r requirements.txt
 
 COPY app.py step1_preprocess.py step2_redact.py step2_redact_image.py ./
 
