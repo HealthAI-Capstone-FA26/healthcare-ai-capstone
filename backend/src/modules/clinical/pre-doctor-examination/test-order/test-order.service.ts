@@ -18,8 +18,8 @@ const TASK_INITIAL_STATUS = 'payment_pending';
 const DIAGNOSIS_TYPE_INITIAL = 'initial';
 /** Task còn có thể huỷ chỉ định (chỉ huỷ khi chưa thanh toán 'payment_pending' hoặc tạm hoãn 'on_hold'; 'ready' đã thanh toán hoặc 'in_progress'/'completed' đã/đang thực hiện không thể huỷ). */
 const TASK_CANCELLABLE_STATUSES = ['payment_pending', 'on_hold'];
-/** Task đã xong/huỷ -> dịch vụ đó có thể chỉ định lại. Còn lại = đang "sống", chặn chỉ định trùng. */
-const TASK_FINISHED_STATUSES = ['cancelled', 'completed'];
+/** Task đã huỷ -> dịch vụ đó có thể chỉ định lại. Còn lại (kể cả đang thực hiện hoặc đã hoàn tất) -> chặn chỉ định trùng trong cùng lượt khám. */
+const TASK_CANCELLED_STATUS = 'cancelled';
 
 /**
  * SE02 — Bác sĩ chốt chỉ định cận lâm sàng: DiagnosticOrder + DiagnosticOrderItem (+ DiagnosticTask).
@@ -95,18 +95,18 @@ export class TestOrderService {
                 throw new BadRequestException('Cần hoàn tất khám lâm sàng trước khi lập chỉ định cận lâm sàng.');
             }
 
-            const alreadyActive = await tx.diagnosticOrderItem.findMany({
+            const alreadyOrdered = await tx.diagnosticOrderItem.findMany({
                 where: {
                     serviceId: { in: serviceIds },
                     status: 'ordered',
                     order: { encounterId },
-                    OR: [{ task: { is: null } }, { task: { is: { status: { notIn: TASK_FINISHED_STATUSES } } } }],
+                    OR: [{ task: { is: null } }, { task: { is: { status: { not: TASK_CANCELLED_STATUS } } } }],
                 },
                 select: { service: { select: { serviceName: true } } },
             });
-            if (alreadyActive.length > 0) {
+            if (alreadyOrdered.length > 0) {
                 throw new ConflictException(
-                    `Dịch vụ đã được chỉ định và chưa hoàn tất trong lượt khám này: ${alreadyActive
+                    `Dịch vụ đã được chỉ định trong lượt khám này (không thể chỉ định trùng lặp): ${alreadyOrdered
                         .map((i) => i.service.serviceName)
                         .join(', ')}.`,
                 );
@@ -229,6 +229,41 @@ export class TestOrderService {
                     throw new ConflictException(
                         'Hạng mục đã được thanh toán hoặc đang/đã được thực hiện, không thể huỷ chỉ định. Nếu kết quả sai, dùng luồng đính chính kết quả.',
                     );
+                }
+            }
+
+            // Kiểm tra & đồng bộ hoá đơn gắn với hạng mục: chặn huỷ nếu hoá đơn đã thanh toán, ngược lại huỷ hoá đơn pending.
+            const linkedInvoiceItem = await tx.invoiceItem.findUnique({
+                where: { orderItemId },
+                include: {
+                    invoice: {
+                        include: {
+                            payments: { where: { status: 'success' }, select: { paymentId: true } },
+                        },
+                    },
+                },
+            });
+            if (linkedInvoiceItem?.invoice) {
+                const inv = linkedInvoiceItem.invoice;
+                if (inv.status === 'paid' || inv.payments.length > 0) {
+                    throw new ConflictException('Hạng mục thuộc hoá đơn đã thanh toán, không thể huỷ chỉ định.');
+                }
+                if (inv.status === 'pending') {
+                    const invCancelled = await tx.invoice.updateMany({
+                        where: {
+                            invoiceId: inv.invoiceId,
+                            status: 'pending',
+                            payments: { none: { status: 'success' } },
+                        },
+                        data: { status: 'cancelled' },
+                    });
+                    if (invCancelled.count === 0) {
+                        throw new ConflictException('Hoá đơn của hạng mục này vừa được thanh toán, không thể huỷ chỉ định.');
+                    }
+                    // Giải phóng các dòng CLS khác (nếu có) trên hoá đơn vừa huỷ để lễ tân lập lại hoá đơn mới.
+                    await tx.invoiceItem.deleteMany({
+                        where: { invoiceId: inv.invoiceId, orderItemId: { not: null } },
+                    });
                 }
             }
 
