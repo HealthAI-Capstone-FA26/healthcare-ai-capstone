@@ -10,6 +10,7 @@ export const ECG_SIGNAL_STORAGE = 'ECG_SIGNAL_STORAGE';
 export interface EcgSignalStorage {
     put(objectName: string, data: Buffer, contentType?: string): Promise<void>;
     get(objectName: string): Promise<Buffer>;
+    exists(objectName: string): Promise<boolean>;
     remove(objectName: string): Promise<void>;
     presignedGetUrl(objectName: string, expirySeconds: number): Promise<string>;
 }
@@ -25,6 +26,30 @@ export class MinioEcgSignalStorage implements EcgSignalStorage {
         const chunks: Buffer[] = [];
         for await (const chunk of stream) chunks.push(Buffer.from(chunk));
         return Buffer.concat(chunks);
+    }
+
+    async exists(objectName: string): Promise<boolean> {
+        try {
+                await minioClient.headObject(BUCKET_NAME, objectName);
+                return true;
+        } catch (err) {
+                const error = err as {
+                    code?: unknown;
+                    name?: unknown;
+                    $metadata?: { httpStatusCode?: unknown };
+                };
+                if (
+                    error.code === 'NotFound' ||
+                    error.code === 'NoSuchKey' ||
+                    error.code === 'NoSuchObject' ||
+                    error.name === 'NotFound' ||
+                    error.name === 'NoSuchKey' ||
+                    Number(error.$metadata?.httpStatusCode) === 404
+                ) {
+                    return false;
+                }
+                throw err;
+        }
     }
 
     async remove(objectName: string): Promise<void> {

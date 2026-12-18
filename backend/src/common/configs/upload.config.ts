@@ -8,6 +8,7 @@ import {
     PutObjectCommand,
     GetObjectCommand,
     DeleteObjectCommand,
+    HeadObjectCommand,
     HeadBucketCommand,
     CreateBucketCommand,
 } from '@aws-sdk/client-s3';
@@ -57,6 +58,10 @@ export const minioClient = {
     async getObject(bucket: string, objectName: string): Promise<Readable> {
         const res = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: objectName }));
         return res.Body as Readable;
+    },
+
+    async headObject(bucket: string, objectName: string): Promise<void> {
+        await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: objectName }));
     },
 
     async removeObject(bucket: string, objectName: string): Promise<void> {

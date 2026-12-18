@@ -91,6 +91,15 @@ export class EcgRecordingController {
         return this.ecgRecordingService.getSignalUrl(id);
     }
 
+    @Get('ecg-recordings/:id/ground-truth-url')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
+    @ApiOperation({ summary: 'URL tạm để tải ground-truth labels của dataset ECG nếu object tồn tại' })
+    @ApiParam({ name: 'id', format: 'uuid' })
+    @ApiNotFoundResponse({ description: 'Bản ghi không gắn dataset ECG_A..F hoặc labels chưa có trên storage.' })
+    async groundTruthUrl(@Param('id') id: string) {
+        return this.ecgRecordingService.getGroundTruthUrl(id);
+    }
+
     @Patch('ecg-recordings/:id/cancel')
     @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({ summary: 'Huỷ bản ghi tải nhầm (chỉ khi nhiệm vụ còn in_progress)' })

@@ -11,6 +11,7 @@ import { ECG_FORMAT_EXTENSIONS, inferEcgSignalFormat } from './ecg-upload.config
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from './ecg-signal-storage.port';
 import { toRecordingResponse } from '../ecg-ai-analysis/ecg-response.mapper';
 import { ECG_RECORDING_COMPLETED_EVENT, EcgRecordingCompletedEvent } from './events/ecg-recording-completed.event';
+import { normalizeDatasetName } from '../ecg-stream/ecg-dataset.catalog';
 
 const SIGNAL_URL_EXPIRY_SECONDS = 10 * 60;
 
@@ -182,6 +183,31 @@ export class EcgRecordingService {
         if (!recording.signalFileUrl) throw new BadRequestException('Bản ghi chưa có tệp tín hiệu.');
 
         const url = await this.storage.presignedGetUrl(recording.signalFileUrl, SIGNAL_URL_EXPIRY_SECONDS);
+        return { url, expiresInSeconds: SIGNAL_URL_EXPIRY_SECONDS };
+    }
+
+    /** URL tạm cho labels benchmark; chỉ có khi acquisitionMeta gắn dataset ECG_A..F và object tồn tại. */
+    async getGroundTruthUrl(ecgRecordingId: string) {
+        const recording = await this.prisma.ecgRecording.findUnique({
+            where: { ecgRecordingId },
+            select: { acquisitionMeta: true },
+        });
+        if (!recording) throw new NotFoundException(`Không tìm thấy bản ghi ECG ${ecgRecordingId}`);
+
+        const meta = recording.acquisitionMeta;
+        const datasetValue =
+            typeof meta === 'object' && meta !== null && !Array.isArray(meta)
+                ? (meta as Record<string, unknown>).dataset
+                : undefined;
+        const dataset = normalizeDatasetName(datasetValue);
+        if (!dataset) throw new NotFoundException('Bản ghi không gắn với dataset ECG_A..ECG_F.');
+
+        const objectName = `ECG/labels/${dataset}/ECG_test_label.npy`;
+        if (!(await this.storage.exists(objectName))) {
+            throw new NotFoundException(`Không tìm thấy file ground truth cho dataset ${dataset}.`);
+        }
+
+        const url = await this.storage.presignedGetUrl(objectName, SIGNAL_URL_EXPIRY_SECONDS);
         return { url, expiresInSeconds: SIGNAL_URL_EXPIRY_SECONDS };
     }
 
