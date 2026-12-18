@@ -81,13 +81,15 @@ export class EcgRecordingService {
         }
 
         const checksum = createHash('sha256').update(file.buffer).digest('hex');
-        const duplicate = await this.prisma.ecgRecording.findFirst({
-            where: { taskId, signalChecksum: checksum, status: { not: 'cancelled' } },
-            select: { ecgRecordingId: true },
+        const existingWithSameChecksum = await this.prisma.ecgRecording.findFirst({
+            where: {
+                signalChecksum: checksum,
+                status: { not: 'cancelled' },
+                signalFileUrl: { not: null },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { ecgRecordingId: true, signalFileUrl: true },
         });
-        if (duplicate) {
-            throw new ConflictException(`Tệp này đã được tải lên cho nhiệm vụ (bản ghi ${duplicate.ecgRecordingId}).`);
-        }
 
         const encounterId = task.orderItem.order.encounterId;
         const recordingId = (await this.prisma.ecgRecording.create({
@@ -95,14 +97,22 @@ export class EcgRecordingService {
             select: { ecgRecordingId: true },
         })).ecgRecordingId;
 
-        // Lưu object sau khi có id (key ổn định). Lỗi lưu -> xoá bản ghi nháp để không để lại 'ghost'.
-        const objectName = `ecg/${encounterId}/${recordingId}${ext}`;
-        try {
-            await this.storage.put(objectName, file.buffer, file.mimetype);
-        } catch (err) {
-            await this.prisma.ecgRecording.delete({ where: { ecgRecordingId: recordingId } }).catch(() => undefined);
-            this.logger.error(`Lưu tín hiệu ECG lên storage thất bại (recording ${recordingId}): ${(err as Error).message}`);
-            throw new BadRequestException('Không lưu được tệp tín hiệu lên kho lưu trữ, vui lòng thử lại.');
+        let objectName: string;
+        if (existingWithSameChecksum?.signalFileUrl) {
+            objectName = existingWithSameChecksum.signalFileUrl;
+            this.logger.log(
+                `Tái sử dụng tệp ECG trên storage (${objectName}) từ bản ghi ${existingWithSameChecksum.ecgRecordingId} cho bản ghi mới ${recordingId}`,
+            );
+        } else {
+            // Lưu object sau khi có id (key ổn định). Lỗi lưu -> xoá bản ghi nháp để không để lại 'ghost'.
+            objectName = `ecg/${encounterId}/${recordingId}${ext}`;
+            try {
+                await this.storage.put(objectName, file.buffer, file.mimetype);
+            } catch (err) {
+                await this.prisma.ecgRecording.delete({ where: { ecgRecordingId: recordingId } }).catch(() => undefined);
+                this.logger.error(`Lưu tín hiệu ECG lên storage thất bại (recording ${recordingId}): ${(err as Error).message}`);
+                throw new BadRequestException('Không lưu được tệp tín hiệu lên kho lưu trữ, vui lòng thử lại.');
+            }
         }
 
         await this.prisma.ecgRecording.update({

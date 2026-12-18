@@ -141,17 +141,32 @@ describe('EcgRecordingService - Function 18 (F-11): createFromFile', () => {
         expect(h.prisma.ecgRecording.create).not.toHaveBeenCalled();
     });
 
-    // UTCID26: Abnormal - cùng tệp (checksum) đã tải cho task -> 409, không ghi đè
-    it('UTCID26 [A]: should throw ConflictException when the same file (checksum) was already uploaded for the task', async () => {
+    // UTCID26: cùng tệp (checksum) đã tải trước đó -> tái sử dụng signalFileUrl trên S3, không put lại storage
+    it('UTCID26 [N]: should reuse existing S3 signalFileUrl when the same file (checksum) was already uploaded', async () => {
         const h = makeHarness();
-        h.prisma.ecgRecording.findFirst.mockResolvedValue({ ecgRecordingId: 'rec-old' });
+        h.prisma.ecgRecording.findFirst.mockResolvedValue({
+            ecgRecordingId: 'rec-old',
+            signalFileUrl: 'ecg/enc-001/rec-old.csv',
+        });
 
-        await expect(h.service.createFromFile(TASK_ID, baseDto() as any, csvFile(), STAFF_ID)).rejects.toThrow(ConflictException);
+        await h.service.createFromFile(TASK_ID, baseDto() as any, csvFile(), STAFF_ID);
 
         expect(h.prisma.ecgRecording.findFirst).toHaveBeenCalledWith(
-            expect.objectContaining({ where: { taskId: TASK_ID, signalChecksum: CHECKSUM, status: { not: 'cancelled' } } }),
+            expect.objectContaining({
+                where: {
+                    signalChecksum: CHECKSUM,
+                    status: { not: 'cancelled' },
+                    signalFileUrl: { not: null },
+                },
+            }),
         );
         expect(h.storage.put).not.toHaveBeenCalled();
+        expect(h.prisma.ecgRecording.update).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: { ecgRecordingId: 'rec-001' },
+                data: { signalFileUrl: 'ecg/enc-001/rec-old.csv', status: 'completed' },
+            }),
+        );
     });
 
     // UTCID27: Abnormal - lưu MinIO lỗi -> xoá bản ghi nháp (không để 'ghost'), 400, không phát event
