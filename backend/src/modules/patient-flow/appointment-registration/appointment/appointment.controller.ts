@@ -69,7 +69,7 @@ export class AppointmentController {
   @UseGuards(JwtAuthGuard, PermissionsGuard)
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({
-    summary: 'Lễ tân đổi sang slot mới còn chỗ và xác nhận thanh toán kẹt (kể cả lịch bị cron huỷ vì chưa trả trong 7 ngày)',
+    summary: 'Lễ tân đổi sang slot mới còn chỗ và xác nhận thanh toán kẹt (kể cả lịch bị cron huỷ vì chưa trả trong 30 phút)',
   })
   changeStuckPaymentSlot(
     @Param('id') id: string,
@@ -91,6 +91,16 @@ export class AppointmentController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.stuckPaymentService.rejectStuckPayment(id, dto, user);
+  }
+
+  @Post(':id/payment-qr')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.OWN}`)
+  @ApiOperation({
+    summary: 'Tạo lại QR thanh toán PayOS (hạn 10 phút) cho lịch online đang chờ thanh toán trong vòng 30 phút',
+  })
+  regeneratePaymentQr(@Param('id') id: string, @CurrentUser() user: RequestUser) {
+    return this.appointmentService.regeneratePaymentQr(id, user);
   }
 
   @Post(':id/create-patient')

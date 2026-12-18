@@ -107,15 +107,12 @@ export class LabOcrService {
         // BƯỚC 4.1: đối chiếu với OCR cục bộ + quy đổi + khoảng sinh lý
         const recordGender = patient.gender === 'male' || patient.gender === 'female' ? patient.gender : null;
         const { parsed, unconfirmed } = toParsedSheet(rows, header, sheet.headerLines, sheet.tableLines, recordGender);
-        const duplicate = await this.prisma.labOcrScan.findFirst({
-            where: { imageSha256: img.sha256, status: 'accepted', scanKind: 'blood_sheet', taskId: { not: taskId } },
-            select: { scanId: true },
-        });
         const validation = checkClinical(parsed, unconfirmed, {
             patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
             normalBands,
             ocrAvgConfidence: avgConfidence,
-            imageUsedByOtherTask: !!duplicate,
+            // Cho phép tái sử dụng ảnh đã quét trước đó (sẽ dùng lại imageObjectName cũ trên S3/MinIO thay vì chặn 422).
+            imageUsedByOtherTask: false,
         });
         // chỉ giữ các field có trong danh mục ĐANG HOẠT ĐỘNG của dịch vụ (phòng khi seed đã bỏ chỉ số)
         const activeFields = validation.fields.filter((f) => paramByCode.has(f.parameterCode));
@@ -183,15 +180,24 @@ export class LabOcrService {
             .filter((p) => !filledCodes.has(p.parameterCode) && BLOOD_PARAM_SPECS.some((s) => s.code === p.parameterCode))
             .map((p) => ({ parameterId: p.parameterId, parameterCode: p.parameterCode, parameterName: p.parameterName, unit: p.unit }));
 
-        // lưu ảnh (S3/MinIO) + scan (chỉ khi ĐẠT)
-        const stored = await uploadDiagnosticFile(
-            { ...file, buffer: file.buffer, originalname: file.originalname || 'sheet.jpg' } as Express.Multer.File,
-            `lab-ocr/${taskId}`,
-        );
+        // lưu ảnh (S3/MinIO) hoặc tái sử dụng địa chỉ ảnh cũ cùng sha256 nếu đã tồn tại + lưu scan (chỉ khi ĐẠT)
+        const existingStored = await this.prisma.labOcrScan.findFirst({
+            where: { imageSha256: img.sha256, scanKind: 'blood_sheet', status: 'accepted', imageObjectName: { not: '-' } },
+            select: { imageObjectName: true },
+            orderBy: { createdAt: 'desc' },
+        });
+        const imageObjectName =
+            existingStored?.imageObjectName ??
+            (
+                await uploadDiagnosticFile(
+                    { ...file, buffer: file.buffer, originalname: file.originalname || 'sheet.jpg' } as Express.Multer.File,
+                    `lab-ocr/${taskId}`,
+                )
+            ).objectName;
         const issues = validation.issues;
         const scan = await this.prisma.labOcrScan.create({
             data: {
-                taskId, uploadedByUserId: userId, imageObjectName: stored.objectName, imageSha256: img.sha256, scanKind: 'blood_sheet', status: 'accepted',
+                taskId, uploadedByUserId: userId, imageObjectName, imageSha256: img.sha256, scanKind: 'blood_sheet', status: 'accepted',
                 avgConfidence: Number(avgConfidence.toFixed(2)),
                 rawText: sheet.tableLines.map((l) => l.text).join('\n').slice(0, 20000), // chỉ vùng bảng, không lưu header
                 extracted: fields.map((f) => ({ parameterCode: f.parameterCode, status: f.status, valueNumeric: f.valueNumeric, source: f.source })) as unknown as object,

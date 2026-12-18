@@ -1,5 +1,9 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { StuckPaymentService, UNPAID_EXPIRED_CANCEL_REASON } from '../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
+import {
+  STUCK_PAYMENT_REJECTED_EVENT,
+  StuckPaymentService,
+  UNPAID_EXPIRED_CANCEL_REASON,
+} from '../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
 import { GUEST_TOKEN_SECRET_ENV, signGuestToken } from '../../src/common/utils/guest-token.util';
 import { PREPAID_APPOINTMENT_CONFIRMED_EVENT } from '../../src/modules/payment/payment/events/prepaid-appointment-confirmed.event';
 import * as uploadConfig from '../../src/common/configs/upload.config';
@@ -61,6 +65,9 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
         findFirst: jest.fn().mockResolvedValue(null),
         create: jest.fn().mockResolvedValue({ paymentId: 'pay-new' }),
       },
+      invoice: {
+        updateMany: jest.fn().mockResolvedValue({ count: 1 }),
+      },
     };
     configService = {
       get: jest.fn((key: string) => (key === GUEST_TOKEN_SECRET_ENV ? SECRET : undefined)),
@@ -70,6 +77,7 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
     };
     paymentService = {
       cancelPendingLinksForSlot: jest.fn().mockResolvedValue(undefined),
+      cancelPendingLinksForAppointment: jest.fn().mockResolvedValue(undefined),
     };
     eventEmitter = {
       emit: jest.fn(),
@@ -119,16 +127,16 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
       expect(uploadConfig.uploadImageToS3).toHaveBeenCalledWith(expect.anything(), 'payment-proofs');
     });
 
-    it('allows upload on unpaid_expired cancelled appointment within 7 days after slot end', async () => {
-      const slotEnded3DaysAgo = new Date(NOW.getTime() - 3 * 86400_000);
-      const token = signGuestToken('apt-2', new Date(slotEnded3DaysAgo.getTime() + 7 * 86400_000), SECRET);
+    it('allows upload on unpaid_expired cancelled appointment within 30 minutes after slot end', async () => {
+      const slotEnded20MinsAgo = new Date(NOW.getTime() - 20 * 60_000);
+      const token = signGuestToken('apt-2', new Date(slotEnded20MinsAgo.getTime() + 30 * 60_000), SECRET);
       prisma.appointment.findUnique.mockResolvedValue({
         appointmentId: 'apt-2',
         bookingChannel: 'online',
         status: 'cancelled',
         seatCounted: false,
         cancelReason: UNPAID_EXPIRED_CANCEL_REASON,
-        slot: { slotEndTime: slotEnded3DaysAgo },
+        slot: { slotEndTime: slotEnded20MinsAgo },
       });
       prisma.appointment.update.mockResolvedValue({
         appointmentId: 'apt-2',
@@ -136,6 +144,21 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
       });
 
       await expect(service.uploadPaymentProof({ token }, mockFile('image/webp'))).resolves.toBeDefined();
+    });
+
+    it('rejects upload on unpaid_expired cancelled appointment after 30 minutes from slot end', async () => {
+      const slotEnded31MinsAgo = new Date(NOW.getTime() - 31 * 60_000);
+      const token = signGuestToken('apt-2-late', new Date(NOW.getTime() + 60_000), SECRET);
+      prisma.appointment.findUnique.mockResolvedValue({
+        appointmentId: 'apt-2-late',
+        bookingChannel: 'online',
+        status: 'cancelled',
+        seatCounted: false,
+        cancelReason: UNPAID_EXPIRED_CANCEL_REASON,
+        slot: { slotEndTime: slotEnded31MinsAgo },
+      });
+
+      await expect(service.uploadPaymentProof({ token }, mockFile('image/png'))).rejects.toThrow(BadRequestException);
     });
 
     it('rejects unsupported file mime type (e.g. image/gif or application/pdf)', async () => {
@@ -266,7 +289,7 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
 
   // ---------------------------------------------------------------- changeSlotAndConfirm
   describe('changeSlotAndConfirm', () => {
-    it('changes slot & doctor on an unpaid_expired cancelled appointment (within 7 days), bypasses 1-hour close rule, confirms and emits mail event', async () => {
+    it('changes slot & doctor on an unpaid_expired cancelled appointment (within 30 minutes), bypasses 1-hour close rule, confirms and emits mail event', async () => {
       const expiredCancelledAppt = {
         appointmentId: 'apt-3',
         patientId: 'pat-3',
@@ -358,6 +381,22 @@ describe('StuckPaymentService (Phase 4 — xử lý thanh toán online bị kẹ
 
       expect(res.status).toBe('cancelled');
       expect(res.cancelReason).toContain('payment_proof_rejected:');
+      expect(prisma.invoice.updateMany).toHaveBeenCalledWith({
+        where: {
+          appointmentId: 'apt-4',
+          status: 'pending',
+          payments: { none: { status: 'success' } },
+        },
+        data: { status: 'cancelled' },
+      });
+      expect(paymentService.cancelPendingLinksForAppointment).toHaveBeenCalledWith('apt-4');
+      expect(eventEmitter.emit).toHaveBeenCalledWith(
+        STUCK_PAYMENT_REJECTED_EVENT,
+        expect.objectContaining({
+          appointmentId: 'apt-4',
+          reason: 'Không thấy giao dịch trên sao kê',
+        }),
+      );
       expect(auditLog.record).toHaveBeenCalledWith(
         expect.objectContaining({
           changes: expect.objectContaining({ action: 'stuck_payment_reject' }),

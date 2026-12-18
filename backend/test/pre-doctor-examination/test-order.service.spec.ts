@@ -313,6 +313,16 @@ describe('TestOrderService - Function 15: create', () => {
             service.create(encounterId, dto, currentUserId),
         ).rejects.toThrow(ConflictException);
 
+        expect(mockTx.diagnosticOrderItem.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    serviceId: { in: ['srv-ecg'] },
+                    status: 'ordered',
+                    order: { encounterId },
+                    OR: [{ task: { is: null } }, { task: { is: { status: { not: 'cancelled' } } } }],
+                }),
+            }),
+        );
         expect(mockTx.diagnosticOrder.create).not.toHaveBeenCalled();
     });
 });

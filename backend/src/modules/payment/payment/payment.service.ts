@@ -13,7 +13,9 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { randomInt } from 'crypto';
 import * as QRCode from 'qrcode';
+import { Prisma } from '@prisma/client';
 import { AppointmentStatus } from '../../../common/utils/appointment-status.util';
+import { PatientStatus } from '../../../common/constants/patient-status.constants';
 import {
   assertNotAwaitingPrepay,
   assertSlotOpenForOnline,
@@ -39,8 +41,9 @@ import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-paymen
 import { PayOsWebhookDto } from './dtos/payos-webhook.dto';
 import { PAYMENT_GATEWAY_PORT, PaymentGatewayPort } from './ports/payment-gateway.port';
 
-// Link PayOS của lịch online trả trước hết hạn sau 10 phút.
-const PREPAY_LINK_TTL_SECONDS = 10 * 60;
+// Link PayOS hết hạn sau 10 phút; Invoice & Appointment online chưa thanh toán tồn tại tối đa 30 phút.
+export const PREPAY_LINK_TTL_SECONDS = 10 * 60;
+export const ONLINE_INVOICE_TTL_MS = 30 * 60 * 1000;
 
 /** Phản hồi QR cho lịch online: link PayOS, hoặc QR tĩnh khi PayOS lỗi. */
 export type PrepayQr =
@@ -212,7 +215,8 @@ export class PaymentService {
       }
     }
 
-    const link = await this.issuePayOsLink(invoice, remaining);
+    const expiredAt = Math.floor(Date.now() / 1000) + PREPAY_LINK_TTL_SECONDS;
+    const link = await this.issuePayOsLink(invoice, remaining, expiredAt);
     if ('error' in link) throw link.error;
     return link;
   }
@@ -276,6 +280,17 @@ export class PaymentService {
       throw new BadRequestException('Đã nhận được tiền cho lịch này, vui lòng chờ lễ tân xử lý');
     }
 
+    // Invoice online chỉ tồn tại trong 30 phút kể từ lúc tạo.
+    const nowMs = Date.now();
+    let invoiceExpireSec: number | null = null;
+    if (invoice.createdAt) {
+      const invoiceExpireMs = new Date(invoice.createdAt).getTime() + ONLINE_INVOICE_TTL_MS;
+      if (nowMs >= invoiceExpireMs) {
+        throw new BadRequestException('Hoá đơn thanh toán đã quá hạn 30 phút, vui lòng đặt lại lịch mới');
+      }
+      invoiceExpireSec = Math.floor(invoiceExpireMs / 1000);
+    }
+
     // Huỷ link cũ trước khi tạo mới để bệnh nhân không trả 2 lần.
     for (const old of invoice.payments) {
       if (old.paymentMethod === 'bank_transfer' && old.status === 'pending') {
@@ -284,7 +299,9 @@ export class PaymentService {
     }
 
     const amount = Number(invoice.totalAmount);
-    const expiredAt = Math.floor(Date.now() / 1000) + PREPAY_LINK_TTL_SECONDS; // giờ thật (PayOS), không phải giờ "UTC giả"
+    const defaultExpireSec = Math.floor(nowMs / 1000) + PREPAY_LINK_TTL_SECONDS; // giờ thật (PayOS), không phải giờ "UTC giả"
+    const expiredAt =
+      invoiceExpireSec !== null ? Math.min(defaultExpireSec, invoiceExpireSec) : defaultExpireSec;
     const link = await this.issuePayOsLink(invoice, amount, expiredAt);
     if (!('error' in link)) {
       return { type: 'payos', amount, expiresAt: new Date(expiredAt * 1000).toISOString(), ...link };
@@ -748,9 +765,13 @@ export class PaymentService {
   /**
    * Đối soát định kỳ (chạy từ PaymentReconciliationCron):
    * 1. Quét các Payment bank_transfer còn 'pending' trong 24h qua -> hỏi trực tiếp PayOS để đồng bộ
-   *    khi webhook bị mất/trễ, hoặc đánh dấu 'failed'/'expired' khi link đã huỷ/hết hạn.
+   *    khi webhook bị mất/trễ, đánh dấu 'failed'/'expired' khi link đã huỷ/hết hạn hoặc pending quá 10 phút.
+   *    Nếu PayOS không phản hồi (null) thì giữ nguyên 'pending' và ghi cảnh báo để chu kỳ sau hỏi lại.
    * 2. Quét các Invoice bị kẹt 'pending' dù đã có Payment 'success' (do crash giữa chừng) -> gọi lại
    *    markPaidIfSettled để chuyển 'paid' và mở khóa DiagnosticTask.
+   * 3. Quét các Invoice/Appointment online quá 30 phút chưa thanh toán và chưa upload ảnh chứng từ ->
+   *    kiểm tra lại PayOS lần cuối (nếu PayOS lỗi thì bỏ qua, nếu đã PAID thì chốt tiền), còn lại
+   *    xoá Payment + InvoiceItem + Invoice + Appointment (+ Patient nếu status = 'draft', giữ nếu 'main').
    */
   async reconcilePendingPayments() {
     const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -767,7 +788,7 @@ export class PaymentService {
     let settledCount = 0;
     let failedCount = 0;
     let stalePendingCount = 0;
-    const staleThresholdMs = 15 * 60 * 1000;
+    const paymentTtlMs = PREPAY_LINK_TTL_SECONDS * 1000;
 
     for (const payment of pendingPayments) {
       const txRecord = payment.gatewayTransaction;
@@ -803,12 +824,33 @@ export class PaymentService {
           });
         });
         failedCount += 1;
-      } else if (payment.createdAt && Date.now() - new Date(payment.createdAt).getTime() >= staleThresholdMs) {
-        stalePendingCount += 1;
-        this.logger.warn(
-          `[EARLY WARNING] Giao dịch PayOS pending quá 15 phút (paymentId=${payment.paymentId}, ` +
-            `invoiceId=${payment.invoiceId}, orderCode=${orderCode}, payosStatus=${payosInfo?.status ?? 'UNREACHABLE'}) — cần kiểm tra đối soát nếu bệnh nhân đã chuyển khoản.`,
-        );
+      } else if (payment.createdAt && Date.now() - new Date(payment.createdAt).getTime() >= paymentTtlMs) {
+        if (payosInfo) {
+          // Đã hỏi được PayOS và chưa PAID, quá 10 phút -> chủ động huỷ link và đánh Payment 'failed'.
+          await this.paymentGateway.cancelPaymentLink?.(orderCode, 'Hết hạn thanh toán sau 10 phút');
+          await this.prisma.$transaction(async (tx) => {
+            await tx.paymentGatewayTransaction.updateMany({
+              where: { gatewayTransactionId: txRecord.gatewayTransactionId, status: { not: 'success' } },
+              data: {
+                responsePayload: payosInfo,
+                completedAt: new Date(),
+                status: 'expired',
+              },
+            });
+            await tx.payment.updateMany({
+              where: { paymentId: payment.paymentId, status: 'pending' },
+              data: { status: 'failed' },
+            });
+          });
+          failedCount += 1;
+        } else {
+          // PayOS không phản hồi (lỗi mạng/timeout) -> giữ pending để chu kỳ sau hỏi lại.
+          stalePendingCount += 1;
+          this.logger.warn(
+            `[EARLY WARNING] Giao dịch PayOS pending quá 10 phút và không kết nối được PayOS ` +
+              `(paymentId=${payment.paymentId}, invoiceId=${payment.invoiceId}, orderCode=${orderCode}) — giữ pending để đối soát lại.`,
+          );
+        }
       }
     }
 
@@ -830,13 +872,251 @@ export class PaymentService {
       }
     }
 
-    if (settledCount > 0 || failedCount > 0 || healedInvoices > 0 || stalePendingCount > 0) {
+    const { deletedInvoices, deletedAppointments, deletedDraftPatients, settledDuringCleanup } =
+      await this.cleanupExpiredOnlineUnpaid();
+    settledCount += settledDuringCleanup;
+
+    if (
+      settledCount > 0 ||
+      failedCount > 0 ||
+      healedInvoices > 0 ||
+      stalePendingCount > 0 ||
+      deletedAppointments > 0
+    ) {
       this.logger.log(
-        `Đối soát PayOS hoàn tất: settled=${settledCount}, failed/expired=${failedCount}, healedInvoices=${healedInvoices}, stalePendingOver15m=${stalePendingCount}`,
+        `Đối soát PayOS hoàn tất: settled=${settledCount}, failed/expired=${failedCount}, ` +
+          `healedInvoices=${healedInvoices}, stalePendingOver10m=${stalePendingCount}, ` +
+          `deletedInvoices=${deletedInvoices}, deletedAppointments=${deletedAppointments}, deletedDraftPatients=${deletedDraftPatients}`,
       );
     }
 
-    return { settledCount, failedCount, healedInvoices, stalePendingCount };
+    return {
+      settledCount,
+      failedCount,
+      healedInvoices,
+      stalePendingCount,
+      deletedInvoices,
+      deletedAppointments,
+      deletedDraftPatients,
+    };
+  }
+
+  /**
+   * Dọn các đơn đặt lịch online chưa thanh toán quá 30 phút (tính từ Invoice.createdAt) và không có
+   * ảnh chứng từ chuyển khoản (paymentProofUrl = null):
+   *  - Kiểm tra lại PayOS cho mọi Payment còn pending; nếu PayOS lỗi (null) thì BỎ QUA không xoá;
+   *    nếu PayOS báo PAID thì chốt tiền thay vì xoá.
+   *  - Xoá Payment + InvoiceItem + Invoice + Appointment.
+   *  - Nếu Patient có status = 'draft' và không còn dữ liệu liên quan nào khác thì xoá luôn Patient;
+   *    nếu status = 'main' thì giữ nguyên Patient.
+   */
+  async cleanupExpiredOnlineUnpaid() {
+    const cutoff = new Date(Date.now() - ONLINE_INVOICE_TTL_MS);
+    const expiredInvoices = await this.prisma.invoice.findMany({
+      where: {
+        status: 'pending',
+        createdAt: { lte: cutoff },
+        payments: { none: { status: 'success' } },
+        appointment: {
+          bookingChannel: 'online',
+          seatCounted: false,
+          paymentProofUrl: null,
+          encounter: null,
+          OR: [
+            { status: AppointmentStatus.PENDING },
+            { status: AppointmentStatus.CANCELLED, cancelReason: 'unpaid_expired' },
+          ],
+        },
+      },
+      include: {
+        appointment: {
+          select: {
+            appointmentId: true,
+            appointmentCode: true,
+            patientId: true,
+            status: true,
+            seatCounted: true,
+            paymentProofUrl: true,
+            cancelReason: true,
+          },
+        },
+        payments: {
+          where: { paymentMethod: 'bank_transfer', status: 'pending' },
+          include: { gatewayTransaction: true },
+        },
+      },
+      take: 100,
+    });
+
+    let deletedInvoices = 0;
+    let deletedAppointments = 0;
+    let deletedDraftPatients = 0;
+    let settledDuringCleanup = 0;
+    const processedAppointments = new Set<string>();
+
+    for (const inv of expiredInvoices ?? []) {
+      const appt = inv.appointment;
+      if (!appt || processedAppointments.has(appt.appointmentId)) continue;
+      processedAppointments.add(appt.appointmentId);
+
+      // Bước 1: Xác nhận lại với PayOS cho mọi Payment còn pending của hoá đơn.
+      let blockedByPayOs = false;
+      for (const payment of inv.payments ?? []) {
+        const txRecord = payment.gatewayTransaction;
+        const orderCode = (txRecord?.requestPayload as any)?.orderCode;
+        if (!txRecord || !orderCode) continue;
+
+        const payosInfo = await this.paymentGateway.getPaymentLinkInformation(orderCode);
+        if (!payosInfo) {
+          // PayOS đang lỗi/unreachable -> không được xoá nhầm.
+          this.logger.warn(
+            `Bỏ qua xoá lịch quá hạn 30 phút ${appt.appointmentCode}: không kết nối được PayOS cho orderCode=${orderCode}`,
+          );
+          blockedByPayOs = true;
+          break;
+        }
+        if (payosInfo.status === 'PAID') {
+          const paidAmount = payosInfo.amountPaid ?? payosInfo.amount;
+          const settled = await this.settleBankTransferPayment({
+            paymentId: payment.paymentId,
+            gatewayTransactionId: txRecord.gatewayTransactionId,
+            invoiceId: inv.invoiceId,
+            expectedAmount: Number(payment.amount),
+            gatewayPayload: payosInfo,
+            paidAmount: paidAmount !== undefined ? Number(paidAmount) : undefined,
+            invoiceStatus: inv.status,
+          });
+          if (settled) settledDuringCleanup += 1;
+          blockedByPayOs = true;
+          break;
+        }
+        if (payosInfo.status !== 'CANCELLED' && payosInfo.status !== 'EXPIRED') {
+          await this.paymentGateway.cancelPaymentLink?.(orderCode, 'Hết hạn hoá đơn sau 30 phút');
+        }
+      }
+      if (blockedByPayOs) continue;
+
+      // Bước 2: Xoá Payment + InvoiceItem + Invoice + Appointment trong 1 transaction.
+      let draftPatientIdToDelete: string | null = null;
+      let removedInvoiceCount = 0;
+      let removedAppointment = false;
+
+      try {
+        await this.prisma.$transaction(async (tx) => {
+          const freshAppt = await tx.appointment.findUnique({
+            where: { appointmentId: appt.appointmentId },
+            select: {
+              appointmentId: true,
+              patientId: true,
+              status: true,
+              seatCounted: true,
+              paymentProofUrl: true,
+              cancelReason: true,
+              encounter: { select: { encounterId: true } },
+            },
+          });
+          if (!freshAppt) return;
+          const statusStillEligible =
+            freshAppt.status === AppointmentStatus.PENDING ||
+            (freshAppt.status === AppointmentStatus.CANCELLED &&
+              freshAppt.cancelReason === 'unpaid_expired');
+          if (
+            !statusStillEligible ||
+            freshAppt.seatCounted ||
+            freshAppt.paymentProofUrl !== null ||
+            freshAppt.encounter !== null
+          ) {
+            return;
+          }
+
+          const apptInvoices = await tx.invoice.findMany({
+            where: { appointmentId: appt.appointmentId },
+            select: { invoiceId: true },
+          });
+          const invoiceIds = apptInvoices.map((i) => i.invoiceId);
+
+          if (invoiceIds.length > 0) {
+            const paidCount = await tx.payment.count({
+              where: { invoiceId: { in: invoiceIds }, status: 'success' },
+            });
+            if (paidCount > 0) return;
+
+            await tx.payment.deleteMany({
+              where: { invoiceId: { in: invoiceIds }, status: { not: 'success' } },
+            });
+            await tx.invoiceItem.deleteMany({
+              where: { invoiceId: { in: invoiceIds } },
+            });
+            const delInv = await tx.invoice.deleteMany({
+              where: { invoiceId: { in: invoiceIds } },
+            });
+            removedInvoiceCount = delInv.count;
+          }
+
+          await tx.appointment.delete({ where: { appointmentId: appt.appointmentId } });
+          removedAppointment = true;
+
+          if (freshAppt.patientId) {
+            const patient = await tx.patient.findUnique({
+              where: { patientId: freshAppt.patientId },
+              select: { patientId: true, status: true },
+            });
+            if (patient?.status === PatientStatus.DRAFT) {
+              draftPatientIdToDelete = patient.patientId;
+            }
+          }
+        });
+      } catch (err) {
+        this.logger.warn(
+          `Không xoá được lịch quá hạn 30 phút ${appt.appointmentCode}: ${(err as Error).message}`,
+        );
+        continue;
+      }
+
+      if (removedAppointment) {
+        deletedAppointments += 1;
+        deletedInvoices += removedInvoiceCount;
+      }
+
+      // Bước 3: Nếu Patient là 'draft' và không còn dữ liệu tham chiếu nào khác -> xoá luôn Patient.
+      // (Chạy ở transaction riêng để nếu dính FK P2003 sẽ không rollback việc xoá Appointment/Invoice.)
+      if (draftPatientIdToDelete) {
+        try {
+          const patientDeleted = await this.prisma.$transaction(async (tx) => {
+            const [otherAppts, otherSuggested, otherInvoices, otherEncounters] = await Promise.all([
+              tx.appointment.count({ where: { patientId: draftPatientIdToDelete! } }),
+              tx.appointment.count({ where: { suggestedPatientId: draftPatientIdToDelete! } }),
+              tx.invoice.count({ where: { patientId: draftPatientIdToDelete! } }),
+              tx.encounter.count({ where: { patientId: draftPatientIdToDelete! } }),
+            ]);
+            if (otherAppts > 0 || otherSuggested > 0 || otherInvoices > 0 || otherEncounters > 0) {
+              return false;
+            }
+            if (tx.notification?.updateMany) {
+              await tx.notification.updateMany({
+                where: { recipientPatientId: draftPatientIdToDelete! },
+                data: { recipientPatientId: null },
+              });
+            }
+            await tx.patient.delete({ where: { patientId: draftPatientIdToDelete! } });
+            return true;
+          });
+          if (patientDeleted) deletedDraftPatients += 1;
+        } catch (err) {
+          if (err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2003') {
+            this.logger.warn(
+              `Bỏ qua xoá patient draft ${draftPatientIdToDelete}: còn dữ liệu khác tham chiếu (FK constraint)`,
+            );
+          } else {
+            this.logger.warn(
+              `Lỗi xoá patient draft ${draftPatientIdToDelete}: ${(err as Error).message}`,
+            );
+          }
+        }
+      }
+    }
+
+    return { deletedInvoices, deletedAppointments, deletedDraftPatients, settledDuringCleanup };
   }
 
   /** GET /payments?invoiceId= — đã login. */

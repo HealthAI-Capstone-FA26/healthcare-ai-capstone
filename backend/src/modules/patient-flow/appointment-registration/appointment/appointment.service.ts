@@ -668,4 +668,34 @@ export class AppointmentService {
       });
     });
   }
+
+  /**
+   * POST /appointments/:id/payment-qr — Tạo lại QR thanh toán PayOS (hạn 10 phút) cho lịch online
+   * của bệnh nhân đã đăng nhập trong thời gian hoá đơn còn hiệu lực (30 phút).
+   */
+  async regeneratePaymentQr(appointmentId: string, currentUser: RequestUser) {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      include: { patient: { select: { userId: true } } },
+    });
+    if (!appointment) {
+      throw new NotFoundException('Lịch hẹn không tồn tại');
+    }
+
+    const canManageAny = hasPermissionScope(
+      currentUser.permissions,
+      Resource.APPOINTMENT,
+      Action.UPDATE,
+      Scope.ALL,
+    );
+    const isOwner =
+      appointment.bookedByUserId === currentUser.userId ||
+      appointment.patient?.userId === currentUser.userId;
+
+    if (!canManageAny && !isOwner) {
+      throw new ForbiddenException('Bạn không có quyền tạo lại mã QR cho lịch hẹn này');
+    }
+
+    return this.paymentService.createOnlinePrepayQr(appointmentId);
+  }
 }

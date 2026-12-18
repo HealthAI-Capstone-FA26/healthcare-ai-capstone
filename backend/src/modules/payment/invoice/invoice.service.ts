@@ -96,12 +96,18 @@ export class InvoiceService {
     };
     const newItems: NewItem[] = [];
 
-    // 1. Phí khám: chỉ lập 1 lần cho mỗi lượt khám (hoá đơn chưa huỷ).
+    // 1. Phí khám: chỉ lập 1 lần cho mỗi lượt khám / lịch hẹn (hoá đơn chưa huỷ).
     const hasConsultationItem = await this.prisma.invoiceItem.findFirst({
       where: {
         examinationFeeId: { not: null },
         invoice: targetEncounter
-          ? { encounterId: targetEncounter.encounterId, status: { not: 'cancelled' } }
+          ? {
+              status: { not: 'cancelled' },
+              OR: [
+                { encounterId: targetEncounter.encounterId },
+                { appointmentId: targetAppointment.appointmentId },
+              ],
+            }
           : { appointmentId: targetAppointment.appointmentId, status: { not: 'cancelled' } },
       },
       select: { invoiceItemId: true },

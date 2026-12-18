@@ -64,11 +64,14 @@ export function parseVlmContent(content: unknown): VlmImageType {
     } catch {
         throw new Error('VLM_BAD_RESPONSE');
     }
-    const imageType = obj.image_type as MedicalImageType;
-    if (!IMAGE_TYPES.includes(imageType)) throw new Error('VLM_BAD_RESPONSE');
+    const rawType = obj.image_type as MedicalImageType;
+    if (!IMAGE_TYPES.includes(rawType)) throw new Error('VLM_BAD_RESPONSE');
     const view = VIEWS.includes(obj.view as ChestXrayView) ? (obj.view as ChestXrayView) : 'UNKNOWN';
     const c = Number(obj.confidence);
     const confidence = Number.isFinite(c) ? Math.min(1, Math.max(0, c)) : 0;
+    // Độ tin cậy dưới 50% cho CHEST_XRAY / ECHOCARDIOGRAM -> hạ về INVALID.
+    const imageType: MedicalImageType =
+        (rawType === 'CHEST_XRAY' || rawType === 'ECHOCARDIOGRAM') && confidence < 0.5 ? 'INVALID' : rawType;
     return { imageType, view: imageType === 'CHEST_XRAY' ? view : 'UNKNOWN', confidence };
 }
 
