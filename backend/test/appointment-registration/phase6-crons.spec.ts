@@ -114,7 +114,7 @@ describe('Phase 6 — Crons & Null-patient resilience', () => {
       const res = await cron.run();
 
       expect(res).toEqual({ cancelledCount: 1 });
-      // Kiểm tra query lọc đúng: chưa có ảnh chứng từ (paymentProofUrl: null), chưa trả tiền (invoices.none...), đã hết slot (lte: now)
+      // Kiểm tra query lọc đúng: chưa có ảnh chứng từ (paymentProofUrl: null), chưa trả tiền (invoices.none...), đã hết slot hoặc quá 30 phút
       expect(prisma.appointment.findMany).toHaveBeenCalledWith(
         expect.objectContaining({
           where: {
@@ -122,7 +122,10 @@ describe('Phase 6 — Crons & Null-patient resilience', () => {
             status: 'pending',
             seatCounted: false,
             paymentProofUrl: null,
-            slot: { slotEndTime: { lte: now } },
+            OR: [
+              { slot: { slotEndTime: { lte: now } } },
+              { createdAt: { lte: expect.any(Date) } },
+            ],
             invoices: { none: { payments: { some: { status: 'success' } } } },
           },
         }),

@@ -10,13 +10,14 @@ import { getHospitalWallClockNow } from '../utils/hospital-clock.util';
 
 const LOCK_TTL_SECONDS = 4 * 60;
 const LOCK_KEY_PREFIX = 'cancel-unpaid-online';
+export const ONLINE_APPOINTMENT_TTL_MS = 30 * 60 * 1000;
 
 /**
- * Phase 6 — Chạy mỗi 5 phút (giờ VN): huỷ lịch online còn 'pending' khi slot đã kết thúc,
- * chưa có ảnh chứng từ (paymentProofUrl = null) và chưa có Payment 'success'.
+ * Phase 6 — Chạy mỗi 5 phút (giờ VN): huỷ lịch online còn 'pending' khi đã quá 30 phút từ lúc tạo
+ * hoặc slot đã kết thúc, chưa có ảnh chứng từ (paymentProofUrl = null) và chưa có Payment 'success'.
  *  - Appointment -> 'cancelled' với cancelReason = 'unpaid_expired' (không trả chỗ vì seatCounted = false).
- *  - Huỷ link PayOS còn pending (best-effort) và đánh Payment pending -> 'failed'; Invoice giữ 'pending'
- *    để bệnh nhân vẫn có thể upload chứng từ trong vòng 7 ngày.
+ *  - Huỷ link PayOS còn pending (best-effort) và đánh Payment pending -> 'failed'; Invoice & Appointment
+ *    chỉ tồn tại tối đa 30 phút (nếu không có ảnh chứng từ sẽ bị PaymentReconciliationCron xoá hẳn).
  */
 @Injectable()
 export class CancelUnpaidOnlineCron {
@@ -48,6 +49,7 @@ export class CancelUnpaidOnlineCron {
 
   async run() {
     const now = getHospitalWallClockNow();
+    const createdAtCutoff = new Date(Date.now() - ONLINE_APPOINTMENT_TTL_MS);
 
     const candidates = await this.prisma.appointment.findMany({
       where: {
@@ -55,7 +57,10 @@ export class CancelUnpaidOnlineCron {
         status: AppointmentStatus.PENDING,
         seatCounted: false,
         paymentProofUrl: null,
-        slot: { slotEndTime: { lte: now } },
+        OR: [
+          { slot: { slotEndTime: { lte: now } } },
+          { createdAt: { lte: createdAtCutoff } },
+        ],
         invoices: { none: { payments: { some: { status: 'success' } } } },
       },
       select: { appointmentId: true, appointmentCode: true },
