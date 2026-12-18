@@ -20,6 +20,11 @@ describe('parseVlmContent', () => {
         expect(parseVlmContent('{"image_type":"CHEST_XRAY","view":"PA","confidence":0.93}')).toEqual({ imageType: 'CHEST_XRAY', view: 'PA', confidence: 0.93 });
         expect(parseVlmContent('```json\n{"image_type":"ECHOCARDIOGRAM","view":"PA","confidence":2}\n```')).toEqual({ imageType: 'ECHOCARDIOGRAM', view: 'UNKNOWN', confidence: 1 });
     });
+    it('độ tin cậy < 50% cho CHEST_XRAY hoặc ECHOCARDIOGRAM -> trả về INVALID', () => {
+        expect(parseVlmContent('{"image_type":"CHEST_XRAY","view":"PA","confidence":0.49}')).toEqual({ imageType: 'INVALID', view: 'UNKNOWN', confidence: 0.49 });
+        expect(parseVlmContent('{"image_type":"ECHOCARDIOGRAM","view":"UNKNOWN","confidence":0.3}')).toEqual({ imageType: 'INVALID', view: 'UNKNOWN', confidence: 0.3 });
+        expect(parseVlmContent('{"image_type":"CHEST_XRAY","view":"PA","confidence":0.5}')).toEqual({ imageType: 'CHEST_XRAY', view: 'PA', confidence: 0.5 });
+    });
     it('từ chối giá trị ngoài danh sách / không phải JSON', () => {
         expect(() => parseVlmContent('{"image_type":"CT","view":"PA","confidence":1}')).toThrow('VLM_BAD_RESPONSE');
         expect(() => parseVlmContent('xin chào')).toThrow('VLM_BAD_RESPONSE');

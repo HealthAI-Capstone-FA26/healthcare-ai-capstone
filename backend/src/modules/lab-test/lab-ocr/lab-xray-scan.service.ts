@@ -69,11 +69,8 @@ export class LabXrayScanService {
                 {
                     patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
                 },
-                async (sha256) =>
-                    !!(await this.prisma.labOcrScan.findFirst({
-                        where: { imageSha256: sha256, status: 'accepted', scanKind: 'chest_xray', taskId: { not: taskId } },
-                        select: { scanId: true },
-                    })),
+                // Cho phép tái sử dụng ảnh đã quét trước đó (sẽ dùng lại imageObjectName cũ trên S3/MinIO thay vì chặn 422).
+                async () => false,
             );
         } catch (e) {
             const m = (e as Error).message;
@@ -119,12 +116,18 @@ export class LabXrayScanService {
             });
         }
 
-        // 3) lưu ảnh vào S3/MinIO (chỉ khi đạt), thay thế các lần quét đạt trước đó chưa được dùng
-        const stored = await uploadDiagnosticFile(file, `xray/${taskId}`);
+        // 3) lưu ảnh vào S3/MinIO (hoặc tái sử dụng địa chỉ ảnh cũ cùng sha256 nếu đã tồn tại), thay thế các lần quét đạt trước đó
+        const existingStored = await this.prisma.labOcrScan.findFirst({
+            where: { imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted', imageObjectName: { not: '-' } },
+            select: { imageObjectName: true },
+            orderBy: { createdAt: 'desc' },
+        });
+        const imageObjectName =
+            existingStored?.imageObjectName ?? (await uploadDiagnosticFile(file, `xray/${taskId}`)).objectName;
         const previous = await this.prisma.labOcrScan.findMany({ where: { taskId, scanKind: 'chest_xray', status: 'accepted' } });
         const scan = await this.prisma.labOcrScan.create({
             data: {
-                taskId, uploadedByUserId: userId, imageObjectName: stored.objectName, imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted',
+                taskId, uploadedByUserId: userId, imageObjectName, imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted',
                 avgConfidence: Number(doc.avgConfidence.toFixed(2)),
                 rawText: doc.text.slice(0, 5000),
                 extracted: { mimeType: file.mimetype, sizeBytes: file.size, view: verdict.view, score: verdict.score, studyDate: verdict.studyDate, classifier: classifierVerdict } as unknown as object,
@@ -132,9 +135,15 @@ export class LabXrayScanService {
             },
         });
         for (const old of previous) {
-            const used = await this.prisma.diagnosticResultAttachment.count({ where: { fileUrl: old.imageObjectName } });
-            if (used === 0) {
-                await this.prisma.labOcrScan.update({ where: { scanId: old.scanId }, data: { status: 'superseded' } });
+            await this.prisma.labOcrScan.update({ where: { scanId: old.scanId }, data: { status: 'superseded' } });
+            if (old.imageObjectName === imageObjectName) continue;
+            const [usedInAttachments, usedInOtherScans] = await Promise.all([
+                this.prisma.diagnosticResultAttachment.count({ where: { fileUrl: old.imageObjectName } }),
+                this.prisma.labOcrScan.count({
+                    where: { imageObjectName: old.imageObjectName, status: 'accepted', scanId: { not: old.scanId } },
+                }),
+            ]);
+            if (usedInAttachments === 0 && usedInOtherScans === 0) {
                 await deleteFileFromS3(old.imageObjectName);
             }
         }
@@ -144,10 +153,10 @@ export class LabXrayScanService {
             where: { serviceId: service.serviceId, isActive: true },
             orderBy: { displayOrder: 'asc' },
         });
-        const imageUrl = await presignDiagnosticFile(stored.objectName);
+        const imageUrl = await presignDiagnosticFile(imageObjectName);
         const structureConfidence: 'high' | 'medium' | 'low' = verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low';
         const identityVerified = verdict.patientCheck.status === 'match';
-        this.logger.log(`X-quang đạt cho task ${taskId} (score ${verdict.score}, view ${verdict.view}) -> ${stored.objectName}`);
+        this.logger.log(`X-quang đạt cho task ${taskId} (score ${verdict.score}, view ${verdict.view}) -> ${imageObjectName}`);
 
         return {
             scanId: scan.scanId,
@@ -166,6 +175,7 @@ export class LabXrayScanService {
                 studyDate: verdict.studyDate,
                 modelChecked: !!classifierVerdict,
                 modelImageType: classifierVerdict?.imageType ?? null,
+                modelConfidence: classifierVerdict?.confidence ?? null,
                 note: 'Kiểm tra bằng heuristic ảnh + OCR chữ cháy, KHÔNG phải chẩn đoán; KTV đối chiếu bằng mắt trước khi lưu.',
             },
             patientCheck: verdict.patientCheck,
