@@ -128,7 +128,6 @@ export class LabResultZaloDeliveryService {
                         leadNames: true,
                         signalFormat: true,
                         signalFileUrl: true,
-                        startedAt: true,
                         createdAt: true,
                         analyses: {
                             where: { isCurrent: true, status: 'completed' },
@@ -206,7 +205,6 @@ export class LabResultZaloDeliveryService {
                 leadNames: string[];
                 signalFormat: string | null;
                 signalFileUrl: string | null;
-                startedAt: Date | null;
                 createdAt: Date;
                 analyses: { overallResult: string | null; events: { anomalyType: string | null; severity: string; startOffsetMs: number; endOffsetMs: number }[] }[];
             }
@@ -236,7 +234,7 @@ export class LabResultZaloDeliveryService {
             sampleRateHz: rec.sampleRateHz,
             leadNames: parsed.leadNames,
             leads: parsed.leads,
-            recordedAt: rec.startedAt ?? rec.createdAt,
+            recordedAt: rec.createdAt,
             aiOverallResult: analysis?.overallResult ?? null,
             anomalies: analysis?.events ?? [],
         });
