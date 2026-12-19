@@ -50,8 +50,9 @@ import { PaymentModule } from '../../payment/payment.module'; // InvoiceService:
     PatientController,
     DoctorScheduleController,
     AppointmentSlotController,
-    AppointmentController,
+    // PHẢI đứng trước AppointmentController để route tĩnh '/appointments/guest/*' không bị ':id/*' nuốt.
     GuestAppointmentController,
+    AppointmentController,
     QueueTicketController,
   ],
   providers: [
