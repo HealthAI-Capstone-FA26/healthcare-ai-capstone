@@ -319,7 +319,10 @@ describe('TestOrderService - Function 15: create', () => {
                     serviceId: { in: ['srv-ecg'] },
                     status: 'ordered',
                     order: { encounterId },
-                    OR: [{ task: { is: null } }, { task: { is: { status: { not: 'cancelled' } } } }],
+                    OR: [
+                        { task: { is: null } },
+                        { task: { is: { status: { notIn: ['cancelled', 'completed'] } } } },
+                    ],
                 }),
             }),
         );

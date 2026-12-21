@@ -10,6 +10,7 @@ import { buildMatrixApp, Cell, meetsThreshold, mustDenyViolations, runMatrix, sc
 import { ResultCollector } from './helpers/results';
 
 const rc = new ResultCollector('ac-rbac');
+const EXPECTED_CONTROLLERS = 54;
 const EXPECTED_ENDPOINTS = 216; // 54 controller, 216 endpoint (thêm POST /appointments/guest/payment-status)
 const EXPECTED_CELLS = 1512; // 7 principal x 216
 
@@ -91,7 +92,7 @@ describe('NFR-3 / M1 Access control (RBAC)', () => {
     rc.flush();
   });
 
-  it('TC-NFR3-AC-01 Inventory: đúng 53 controller / 203 endpoint, khớp số decorator đếm từ mã nguồn', () => {
+  it('TC-NFR3-AC-01 Inventory: đúng 54 controller / 216 endpoint, khớp số decorator đếm từ mã nguồn', () => {
     const src = countHttpDecoratorsInSource();
     rc.detail(`controllers: ${inv.controllers.length} (controller files in source: ${src.controllerFiles}); endpoints: ${inv.endpoints.length} (HTTP decorators counted in source: ${src.total}); unique endpoint ids: ${new Set(inv.endpoints.map((e) => e.id)).size}`);
     expect(inv.controllers.length).toBe(EXPECTED_CONTROLLERS);

@@ -16,6 +16,7 @@ describe('TestOrderService - Function 16: cancelItem', () => {
     let mockDoctorService: any;
     let mockAccessService: any;
     let mockEventEmitter: any;
+    let mockInvoiceService: any;
 
     const orderItemId = 'item-001';
     const orderId = 'order-001';
@@ -102,12 +103,18 @@ describe('TestOrderService - Function 16: cancelItem', () => {
             emit: jest.fn(),
         };
 
+        mockInvoiceService = {
+            cancel: jest.fn().mockResolvedValue(undefined),
+            generate: jest.fn().mockResolvedValue({ invoiceId: 'inv-02' }),
+        };
+
         service = new TestOrderService(
             mockPrismaService as any,
             mockActorRoleService as any,
             mockDoctorService as any,
             mockAccessService as any,
             mockEventEmitter as any,
+            mockInvoiceService as any,
         );
     });
 
@@ -234,64 +241,43 @@ describe('TestOrderService - Function 16: cancelItem', () => {
         expect(result).toEqual({ deleted: true, orderItemId, orderId });
     });
 
-    // UTCID07 [Normal]: Linked invoice is pending (unpaid) -> cancels invoice and releases its diagnostic invoiceItems
+    // UTCID07 [Normal]: Linked invoice is pending (unpaid) -> cancels pending diagnostics invoice before deleting item and regenerates for remaining items
     it('UTCID07 [Normal]: should also cancel linked pending invoice when cancelling order item', async () => {
         const dto: CancelTestOrderItemDto = { reason: 'Huỷ chỉ định khi hoá đơn đang chờ thanh toán' };
 
-        mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue(mockOrderItemBase);
-        mockTx.diagnosticOrderItem.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticTask.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.invoiceItem.findUnique.mockResolvedValue({
-            invoiceItemId: 'inv-item-01',
-            invoiceId: 'inv-01',
-            orderItemId,
-            invoice: { invoiceId: 'inv-01', status: 'pending', payments: [] },
-        });
-        mockTx.invoice.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.invoiceItem.deleteMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticOrderItem.count.mockResolvedValue(0);
-
-        const cancelledItem = {
+        mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue({
             ...mockOrderItemBase,
-            status: 'cancelled',
-            task: { ...mockOrderItemBase.task, status: 'cancelled' },
-        };
-        mockTx.diagnosticOrderItem.findUniqueOrThrow.mockResolvedValue(cancelledItem);
+            invoiceItem: { invoice: { invoiceId: 'inv-01', status: 'pending' } },
+        });
+        mockPrismaService.invoice.findMany.mockResolvedValue([{ invoiceId: 'inv-01' }]);
+        mockTx.diagnosticOrderItem.count.mockResolvedValue(1);
+        mockPrismaService.diagnosticOrderItem.count.mockResolvedValue(1);
 
         const result = await service.cancelItem(orderItemId, dto, currentUserId);
 
-        expect(mockTx.invoice.updateMany).toHaveBeenCalledWith({
-            where: {
-                invoiceId: 'inv-01',
-                status: 'pending',
-                payments: { none: { status: 'success' } },
-            },
-            data: { status: 'cancelled' },
+        expect(mockInvoiceService.cancel).toHaveBeenCalledWith('inv-01', {
+            cancelReason: dto.reason,
         });
-        expect(mockTx.invoiceItem.deleteMany).toHaveBeenCalledWith({
-            where: { invoiceId: 'inv-01', orderItemId: { not: null } },
+        expect(mockTx.diagnosticOrderItem.delete).toHaveBeenCalledWith({
+            where: { orderItemId },
         });
-        expect(result).toEqual(cancelledItem);
+        expect(mockInvoiceService.generate).toHaveBeenCalledWith({ encounterId });
+        expect(result).toEqual({ deleted: true, orderItemId, orderId });
     });
 
     // UTCID08 [Abnormal]: Linked invoice is already paid -> rejects cancellation with ConflictException
     it('UTCID08 [Abnormal]: should throw ConflictException when linked invoice is already paid', async () => {
         const dto: CancelTestOrderItemDto = { reason: 'Thử huỷ khi hoá đơn đã paid' };
 
-        mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue(mockOrderItemBase);
-        mockTx.diagnosticOrderItem.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.diagnosticTask.updateMany.mockResolvedValue({ count: 1 });
-        mockTx.invoiceItem.findUnique.mockResolvedValue({
-            invoiceItemId: 'inv-item-01',
-            invoiceId: 'inv-01',
-            orderItemId,
-            invoice: { invoiceId: 'inv-01', status: 'paid', payments: [{ paymentId: 'pay-01' }] },
+        mockPrismaService.diagnosticOrderItem.findUnique.mockResolvedValue({
+            ...mockOrderItemBase,
+            invoiceItem: { invoice: { invoiceId: 'inv-01', status: 'paid' } },
         });
 
         await expect(service.cancelItem(orderItemId, dto, currentUserId)).rejects.toThrow(
             ConflictException,
         );
-        expect(mockTx.invoice.updateMany).not.toHaveBeenCalled();
-        expect(mockEventEmitter.emit).not.toHaveBeenCalled();
+        expect(mockInvoiceService.cancel).not.toHaveBeenCalled();
+        expect(mockTx.diagnosticOrderItem.delete).not.toHaveBeenCalled();
     });
 });

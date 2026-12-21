@@ -16,6 +16,18 @@ const ALL_SESSIONS = [ScheduleSession.MORNING, ScheduleSession.AFTERNOON, Schedu
 const MONDAY = new Date('2026-12-14T00:00:00.000Z');
 const addDays = (d: Date, n: number) => new Date(d.getTime() + n * 86_400_000);
 
+const ORIGINAL_CLOCK_OVERRIDE = process.env.HOSPITAL_CLOCK_OVERRIDE;
+beforeEach(() => {
+  delete process.env.HOSPITAL_CLOCK_OVERRIDE;
+});
+afterEach(() => {
+  if (ORIGINAL_CLOCK_OVERRIDE === undefined) {
+    delete process.env.HOSPITAL_CLOCK_OVERRIDE;
+  } else {
+    process.env.HOSPITAL_CLOCK_OVERRIDE = ORIGINAL_CLOCK_OVERRIDE;
+  }
+});
+
 describe('Lưới ca/slot mới (schedule-session.constants)', () => {
   it('3 ca 4 giờ liên tiếp: sáng 07:30–11:30, chiều 11:30–15:30, tối 15:30–19:30', () => {
     expect(SESSION_DEFAULTS[ScheduleSession.MORNING]).toEqual({ startTime: '07:30', endTime: '11:30' });
@@ -176,6 +188,10 @@ describe('WeeklyScheduleGenCron.run', () => {
 });
 
 describe('AppointmentSlotService.findFreeSlotsByDoctorAndDate — ẩn slot đã đóng đặt', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
   it('chỉ lấy slot bắt đầu cách giờ bệnh viện ít nhất 60 phút (mốc đúng 60 phút vẫn hiện)', async () => {
     jest.useFakeTimers({ now: new Date('2026-12-14T03:00:00.000Z') }); // 10:00 giờ bệnh viện
     const prisma: any = { appointmentSlot: { findMany: jest.fn().mockResolvedValue([]) } };
@@ -186,7 +202,6 @@ describe('AppointmentSlotService.findFreeSlotsByDoctorAndDate — ẩn slot đã
     const where = prisma.appointmentSlot.findMany.mock.calls[0][0].where;
     // 10:00 + 60 phút = 11:00 (giờ bệnh viện "UTC giả")
     expect(where.slotStartTime.gte).toEqual(new Date('2026-12-14T11:00:00.000Z'));
-    jest.useRealTimers();
   });
 
   it('ngày tương lai: mốc chặn dưới là đầu ngày (không cắt slot nào)', async () => {
@@ -196,6 +211,5 @@ describe('AppointmentSlotService.findFreeSlotsByDoctorAndDate — ẩn slot đã
     await new AppointmentSlotService(prisma).findFreeSlotsByDoctorAndDate('doc-1', '2026-12-20');
 
     expect(prisma.appointmentSlot.findMany.mock.calls[0][0].where.slotStartTime.gte).toEqual(new Date('2026-12-20T00:00:00.000Z'));
-    jest.useRealTimers();
   });
 });
