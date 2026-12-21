@@ -110,7 +110,10 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),
                 },
-                diagnosticOrder: { create: jest.fn().mockResolvedValue({ orderId: 'ord-add-01' }) },
+                diagnosticOrder: {
+                    findFirst: jest.fn().mockResolvedValue(null),
+                    create: jest.fn().mockResolvedValue({ orderId: 'ord-add-01' }),
+                },
                 diagnosticTask: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
                 encounter: {
                     updateMany: jest.fn().mockResolvedValue({ count: 1 }),
@@ -351,7 +354,10 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                     findMany: jest.fn().mockResolvedValue([]),
                     createMany: jest.fn().mockResolvedValue({ count: 1 }),
                 },
-                diagnosticOrder: { create: jest.fn().mockResolvedValue({ orderId: 'ord-cxr' }) },
+                diagnosticOrder: {
+                    findFirst: jest.fn().mockResolvedValue(null),
+                    create: jest.fn().mockResolvedValue({ orderId: 'ord-cxr' }),
+                },
                 diagnosticTask: { createMany: jest.fn().mockResolvedValue({ count: 1 }) },
                 encounter: {
                     updateMany: jest.fn().mockImplementation(async ({ data }: any) => {
