@@ -11,12 +11,13 @@ Lớp 4 (xác minh): đọc lại ảnh ĐÃ che; còn chữ đọc được -> 
 Lớp 5: chuyển xám + thu nhỏ + mã hoá JPEG mới (không mang metadata).
 Không log nội dung chữ; stats chỉ chứa số đếm.
 """
+import os
 import cv2
 import numpy as np
 
 from step2_redact import code_boxes
 
-MAX_WORK_SIDE = 2048      # ảnh lớn hơn bị thu nhỏ ngay từ đầu (dò chữ nhanh hơn, vẫn đủ nét để thấy chữ cháy)
+MAX_WORK_SIDE = int(os.environ.get("LAB_IMG_REDACT_MAX_WORK_SIDE", "1600"))  # ảnh lớn hơn bị thu nhỏ ngay từ đầu để tiết kiệm RAM
 MAX_PIXELS = 60_000_000   # chặn ảnh "bom giải nén"
 MIN_SIDE = 64
 MAX_VERIFY_ROUNDS = 2     # số lần che thêm sau khi xác minh còn thấy chữ

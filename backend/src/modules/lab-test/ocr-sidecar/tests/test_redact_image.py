@@ -106,12 +106,17 @@ def test_image_that_is_mostly_masked_is_rejected():
     with pytest.raises(TooMuchMaskedError):
         redact_medical_image(_png(_scan()), _no_text, _no_lines, top=0.5, bottom=0.5, side=0)
 
-# ───── endpoint (giả lập paddleocr như test_app_auth) ─────
-fake = types.ModuleType("paddleocr")
+# ───── endpoint (giả lập rapidocr như test_app_auth) ─────
+from types import SimpleNamespace
+fake = types.ModuleType("rapidocr")
 class _Fake:
     def __init__(self, *a, **k): self.kwargs = k
-fake.DocImgOrientationClassification = _Fake; fake.PaddleOCR = _Fake
-sys.modules.setdefault("paddleocr", fake)
+fake.RapidOCR = _Fake
+fake.EngineType = SimpleNamespace(ONNXRUNTIME="onnxruntime")
+fake.LangRec = SimpleNamespace(LATIN="latin")
+fake.ModelType = SimpleNamespace(MOBILE="mobile")
+fake.OCRVersion = SimpleNamespace(PPOCRV5="PP-OCRv5")
+sys.modules.setdefault("rapidocr", fake)
 from fastapi.testclient import TestClient
 import app as sidecar
 
