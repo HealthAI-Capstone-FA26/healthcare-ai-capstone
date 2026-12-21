@@ -4,11 +4,13 @@ Giữ ma trận `to_original` để đổi toạ độ bbox về ẢNH GỐC (FE
 Không nhị phân hoá ảnh: dễ làm mất dấu thập phân '.' ','.
 """
 import math
+import os
 import cv2
 import numpy as np
 
-TARGET_WIDTH = 2000
-MAX_WORK_SIDE = 2600  # hạ ảnh quá lớn trước khi chạy model (ảnh 12MP trên CPU làm Paddle chậm hàng chục giây)
+TARGET_WIDTH = int(os.environ.get("LAB_OCR_TARGET_WIDTH", "1400"))
+MAX_WORK_SIDE = int(os.environ.get("LAB_OCR_MAX_WORK_SIDE", "1800"))  # hạ ảnh quá lớn để tiết kiệm RAM trên CPU
+MAX_UPSCALE = float(os.environ.get("LAB_OCR_MAX_UPSCALE", "1.5"))     # không phóng to ảnh nhỏ quá 1.5x (tránh tràn RAM)
 
 
 def decode(data: bytes) -> np.ndarray:
@@ -74,9 +76,10 @@ def enhance(img: np.ndarray):
     background = cv2.GaussianBlur(grey, (0, 0), sigmaX=max(15, grey.shape[1] / 40))
     flat = cv2.divide(grey, background, scale=240)
     out = cv2.createCLAHE(clipLimit=1.5, tileGridSize=(8, 8)).apply(flat)
-    scale = TARGET_WIDTH / out.shape[1]
-    out = cv2.resize(out, None, fx=scale, fy=scale,
-                     interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
+    scale = min(TARGET_WIDTH / out.shape[1], MAX_UPSCALE)
+    if abs(scale - 1.0) > 1e-3:
+        out = cv2.resize(out, None, fx=scale, fy=scale,
+                         interpolation=cv2.INTER_CUBIC if scale > 1 else cv2.INTER_AREA)
     return out, np.diag([scale, scale, 1.0])
 
 
