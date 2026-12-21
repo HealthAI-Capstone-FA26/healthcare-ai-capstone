@@ -439,6 +439,17 @@ export class EncounterService {
         chiefComplaint: true,
         identityVerifications: { orderBy: { verifiedAt: 'desc' } },
         doctorQueueEntry: true,
+        triageQueueEntry: {
+          include: {
+            assignedNurseUser: {
+              select: {
+                userId: true,
+                email: true,
+                profile: { select: { fullName: true } },
+              },
+            },
+          },
+        },
         consents: true,
         patient: true,
         doctor: true,
@@ -508,6 +519,17 @@ export class EncounterService {
       include: {
         chiefComplaint: true,
         doctorQueueEntry: true,
+        triageQueueEntry: {
+          include: {
+            assignedNurseUser: {
+              select: {
+                userId: true,
+                email: true,
+                profile: { select: { fullName: true } },
+              },
+            },
+          },
+        },
         patient: true,
         doctor: true,
         vitalSignSessions: {
