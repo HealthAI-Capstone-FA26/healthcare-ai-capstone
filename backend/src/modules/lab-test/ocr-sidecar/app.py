@@ -357,8 +357,12 @@ def redact_image(file: UploadFile = File(...)):
     except PiiRemainsError:
         logger.warning("Image redact: còn chữ đọc được sau khi che -> từ chối (%.2fs)", time.perf_counter() - started)
         raise HTTPException(422, "PII_REDACTION_FAILED")
-    except TooMuchMaskedError:
-        logger.warning("Image redact: che quá nhiều (> 60%% ảnh) -> từ chối (%.2fs)", time.perf_counter() - started)
+    except TooMuchMaskedError as e:
+        logger.warning(
+            "Image redact: che quá nhiều (%.1f%% ảnh, ngưỡng 60%%) -> từ chối (%.2fs)",
+            e.fraction * 100,
+            time.perf_counter() - started,
+        )
         raise HTTPException(422, "IMAGE_TOO_REDACTED")
     finally:
         gc.collect()

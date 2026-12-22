@@ -103,8 +103,20 @@ def test_text_inside_skipped_giant_box_is_still_caught_by_verification():
     assert stats["verifyRounds"] == 1 and _decoded(jpeg)[505:535, 110:290].max() < 20
 
 def test_image_that_is_mostly_masked_is_rejected():
-    with pytest.raises(TooMuchMaskedError):
+    with pytest.raises(TooMuchMaskedError) as err:
         redact_medical_image(_png(_scan()), _no_text, _no_lines, top=0.5, bottom=0.5, side=0)
+    assert err.value.fraction > 0.60
+
+def test_native_black_xray_background_does_not_count_as_masked_content():
+    img = _scan(800, 1000)
+    img[:, :500] = 0  # Nền đen vốn có của phim không phải vùng bị che.
+    calls = {"count": 0}
+    def detect(_):
+        calls["count"] += 1
+        return [[550, 250, 950, 650]] if calls["count"] == 1 else []
+
+    _, stats = redact_medical_image(_png(img), detect, _no_lines)
+    assert stats["maskedFraction"] < 0.60
 
 # ───── endpoint (giả lập rapidocr như test_app_auth) ─────
 from types import SimpleNamespace

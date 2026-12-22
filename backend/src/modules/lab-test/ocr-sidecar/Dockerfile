@@ -19,8 +19,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 COPY app.py step1_preprocess.py step2_redact.py step2_redact_image.py ./
 
-# Tải sẵn model ONNX của RapidOCR vào image ngay lúc build để không tốn thời gian/mạng lúc chạy
-RUN python -c "import app"
+# Khởi tạo cả detection và recognition model lúc build, tránh tải model trong request đầu tiên.
+RUN python -c "import app, numpy as np; image = np.zeros((64, 256, 3), dtype=np.uint8); app.ocr(image, use_det=True, use_cls=False, use_rec=False); app.ocr(image, use_det=False, use_cls=False, use_rec=True)"
 
 EXPOSE 8100
 

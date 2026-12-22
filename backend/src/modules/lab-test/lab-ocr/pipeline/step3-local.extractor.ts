@@ -54,11 +54,15 @@ function toOcrLine(row: LineRow): OcrLine {
         x1: Math.max(...sorted.map((line) => line.bbox[2])),
         y1: row.y1,
     };
+    const words = sorted.map((line) => {
+        const [x0, y0, x1, y1] = line.bbox;
+        return { text: line.text, confidence: line.confidence, bbox: { x0, y0, x1, y1 } };
+    });
     return {
         text,
         confidence: sorted.reduce((sum, line) => sum + line.confidence, 0) / sorted.length,
         bbox,
-        words: [],
+        words,
     };
 }
 
@@ -109,5 +113,7 @@ export function extractLocalRows(lines: LocalLine[]): ExtractedRow[] {
         unit: field.rawUnit ?? '',
         referenceText: field.reference?.text ?? '',
         flag: field.sheetFlag ?? 'NONE',
+        confidence: field.confidence,
+        bbox: field.bbox,
     }));
 }
