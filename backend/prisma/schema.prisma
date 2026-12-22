@@ -484,7 +484,7 @@ model DoctorQueueEntry {
 model ConsentPolicy {
   policyId      String    @id @default(uuid()) @map("policy_id") @db.Char(36)
   policyCode    String    @unique @map("policy_code") @db.VarChar(50)
-  policyType    String    @map("policy_type") @db.VarChar(30) // treatment | data_processing | ai_assisted_analysis | ai_model_training
+  policyType    String    @map("policy_type") @db.VarChar(30) // ai_assisted_analysis | ai_model_training
   version       String    @db.VarChar(20)
   contentUrl    String    @map("content_url") @db.VarChar(255)
   effectiveFrom DateTime  @map("effective_from") @db.Date
@@ -505,10 +505,11 @@ model Consent {
   signatureType     String    @map("signature_type") @db.VarChar(20) // e_signature_draw | otp_confirmed | checkbox_click
   signatureDataUrl  String?   @map("signature_data_url") @db.Text
   signedAt          DateTime  @default(now()) @map("signed_at")
+  expiresAt         DateTime  @map("expires_at") @db.Timestamptz(6)
   witnessedByUserId String    @map("witnessed_by_user_id") @db.Char(36)
   ipAddress         String?   @map("ip_address") @db.VarChar(45)
   deviceInfo        String?   @map("device_info") @db.VarChar(255)
-  status            String    @default("active") @db.VarChar(20) // active | revoked
+  status            String    @default("active") @db.VarChar(20) // active | revoked | expired
   revokedAt         DateTime? @map("revoked_at")
   revokeReason      String?   @map("revoke_reason") @db.VarChar(255)
 
@@ -519,6 +520,7 @@ model Consent {
 
   @@index([patientId, status])
   @@index([policyId, status])
+  @@index([status, expiresAt])
   @@map("consents")
 }
 

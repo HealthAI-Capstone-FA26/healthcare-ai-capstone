@@ -104,7 +104,7 @@ installBigIntJsonSerializer();
 @Module({
     imports: [
         UserModule,
-        ReceptionIntakeModule, // ConsentService cho cổng kiểm tra ai_assisted_analysis trước khi phân tích ECG AI
+        ReceptionIntakeModule, // ConsentService kiểm tra đồng ý phân tích ECG bằng AI
         // Xác thực JWT khi kết nối socket /lab-alerts (cùng JWT_SECRET với AuthModule).
         JwtModule.registerAsync({ inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_SECRET') }) }),
     ],

@@ -13,8 +13,6 @@ export interface FlowContext {
   fixtures: Fixtures;
 }
 
-export const MANDATORY_POLICY_TYPES = ['data_processing', 'treatment_consent'];
-
 export const flow = {
   /** Bước 1: bệnh nhân bốc số tại bệnh viện (PUBLIC API — không cần đăng nhập, không gửi token). */
   async takeTicket(ctx: FlowContext) {
@@ -100,31 +98,6 @@ export const flow = {
     return expectSuccess(res, 'identity verification');
   },
 
-  /** Bước 6c: ký các consent bắt buộc (data_processing, treatment_consent). */
-  async signMandatoryConsents(ctx: FlowContext, encounterId: string, patientId: string) {
-    const http = client(ctx.app, ctx.fixtures.receptionist.token);
-    const consents: any[] = [];
-    for (const policyType of MANDATORY_POLICY_TYPES) {
-      const policies = expectSuccess(await http.get(`/consent-policies?policyType=${policyType}`), `get policy ${policyType}`);
-      if (!Array.isArray(policies) || policies.length === 0) {
-        throw new Error(`Không có consent policy '${policyType}' đang hiệu lực — cần chạy "npx prisma db seed".`);
-      }
-      consents.push(
-        expectSuccess(
-          await http.post('/consents', {
-            patientId,
-            encounterId,
-            policyId: policies[0].policyId,
-            signatureType: 'checkbox_click',
-            witnessedAtCounter: true,
-          }),
-          `sign consent ${policyType}`,
-        ),
-      );
-    }
-    return consents;
-  },
-
   /** Bước 7: hoàn tất tiếp đón -> encounter 'registered' + vào hàng đợi triage cho y tá. */
   async completeRegistration(ctx: FlowContext, encounterId: string) {
     const res = await client(ctx.app, ctx.fixtures.receptionist.token).post(`/encounters/${encounterId}/complete-registration`);
@@ -147,7 +120,6 @@ export async function runRegistrationFlow(ctx: FlowContext) {
     patientPayload.identityNumber,
     patientPayload.insuranceNumber,
   );
-  await flow.signMandatoryConsents(ctx, encounter.encounterId, encounter.patientId);
   const registered = await flow.completeRegistration(ctx, encounter.encounterId);
 
   // assignNurse() chọn y tá ít việc nhất trong MỌI y tá active; DB seed có sẵn 1 y tá thật nên entry có thể bị gán

@@ -1,7 +1,8 @@
 import { Injectable } from '@nestjs/common';
 import { PrismaService } from '../../../../prisma/prisma.service';
+import { AI_TRAINING_CONSENT_POLICY_TYPE } from '../../../common/constants/consent.constants';
 
-export const AI_MODEL_TRAINING_POLICY_TYPE = 'ai_model_training';
+export const AI_MODEL_TRAINING_POLICY_TYPE = AI_TRAINING_CONSENT_POLICY_TYPE;
 export const AI_TRAINING_ELIGIBLE_VERDICTS = ['true_positive', 'false_positive'] as const;
 
 /**
@@ -17,6 +18,7 @@ export class AiTrainingDataService {
         const rows = await this.prisma.consent.findMany({
             where: {
                 status: 'active',
+                expiresAt: { gt: new Date() },
                 policy: { policyType: AI_MODEL_TRAINING_POLICY_TYPE },
             },
             select: { patientId: true },

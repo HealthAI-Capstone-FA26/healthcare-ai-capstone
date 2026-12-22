@@ -42,7 +42,6 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
     identityNumber: '079090001234',
     phoneNumber: '0901234567',
     counterNumber: 'Quầy 1',
-    consentAccepted: true,
     symptoms: 'Đau ngực khi gắng sức',
     symptomOnsetDate: '2026-12-10',
     painLevel: 7,
@@ -75,7 +74,7 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       }),
     };
     consentService = {
-      signMandatoryPoliciesInTx: jest.fn().mockResolvedValue([]),
+      signConsentsInTx: jest.fn().mockResolvedValue([]),
     };
     chiefComplaintService = {
       upsertInTx: jest.fn().mockResolvedValue({ complaintId: 'cc-01' }),
@@ -127,9 +126,9 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       expect(prisma.$transaction).toHaveBeenCalledTimes(1);
       expect(encounterService.createFromCheckin).toHaveBeenCalledTimes(1);
       expect(identityVerificationService.recordVerifiedInTx).toHaveBeenCalledWith(prisma, 'enc-01', 'pat-01', 'rec-01');
-      expect(consentService.signMandatoryPoliciesInTx).toHaveBeenCalledWith(
+      expect(consentService.signConsentsInTx).toHaveBeenCalledWith(
         prisma,
-        expect.objectContaining({ patientId: 'pat-01', encounterId: 'enc-01', accepted: true }),
+        expect.objectContaining({ patientId: 'pat-01', encounterId: 'enc-01' }),
       );
       expect(chiefComplaintService.upsertInTx).toHaveBeenCalledWith(
         prisma,
@@ -180,17 +179,17 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       expect(prisma.$transaction).not.toHaveBeenCalled();
     });
 
-    it('propagates mid-transaction failure (e.g. missing consent) so transaction rolls back', async () => {
+    it('completes check-in when no optional consent is sent', async () => {
       prisma.appointment.findUnique.mockResolvedValue(baseOnlineAppt);
       prisma.appointment.findUniqueOrThrow.mockResolvedValue({ ...baseOnlineAppt, status: 'checked_in' });
-      consentService.signMandatoryPoliciesInTx.mockRejectedValue(
-        new BadRequestException('Bệnh nhân chưa đồng ý chính sách bắt buộc'),
-      );
 
-      await expect(service.checkIn('apt-01', { ...validDto, consentAccepted: false }, receptionist)).rejects.toThrow(
-        BadRequestException,
+      await expect(service.checkIn('apt-01', validDto, receptionist)).resolves.toMatchObject({
+        encounter: { status: 'registered' },
+      });
+      expect(consentService.signConsentsInTx).toHaveBeenCalledWith(
+        prisma,
+        expect.objectContaining({ patientId: 'pat-01', consents: undefined }),
       );
-      expect(encounterService.completeRegistrationInTx).not.toHaveBeenCalled();
     });
 
     it('throws NotFoundException when appointment does not exist', async () => {
@@ -199,27 +198,20 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       await expect(service.checkIn('missing', validDto, receptionist)).rejects.toThrow(NotFoundException);
     });
 
-    it('forwards multi-policy consents array and signatureDataUrl to ConsentService', async () => {
+    it('forwards optional AI consents to ConsentService', async () => {
       prisma.appointment.findUnique.mockResolvedValue(baseOnlineAppt);
       prisma.appointment.findUniqueOrThrow.mockResolvedValue({ ...baseOnlineAppt, status: 'checked_in' });
-      const createdConsents = [{ consentId: 'c-1' }, { consentId: 'c-2' }, { consentId: 'c-3' }];
-      consentService.signMandatoryPoliciesInTx.mockResolvedValue(createdConsents);
+      const createdConsents = [{ consentId: 'c-1' }, { consentId: 'c-2' }];
+      consentService.signConsentsInTx.mockResolvedValue(createdConsents);
 
       const consentsPayload = [
         {
-          policyType: 'data_processing',
-          accepted: true,
-          signatureType: 'e_signature_draw',
-          signatureDataUrl: 'data:image/png;base64,AAA',
-          witnessedAtCounter: true,
-        },
-        {
-          policyType: 'treatment_consent',
+          policyType: 'ai_assisted_analysis',
           accepted: true,
           signatureType: 'checkbox_click',
         },
         {
-          policyType: 'ai_assisted_analysis',
+          policyType: 'ai_model_training',
           accepted: true,
           signatureType: 'checkbox_click',
         },
@@ -227,13 +219,13 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
 
       const res: any = await service.checkIn(
         'apt-01',
-        { ...validDto, consentAccepted: false, consents: consentsPayload },
+        { ...validDto, consents: consentsPayload },
         receptionist,
         { ipAddress: '127.0.0.1', userAgent: 'Jest' },
       );
 
       expect(res.consents).toEqual(createdConsents);
-      expect(consentService.signMandatoryPoliciesInTx).toHaveBeenCalledWith(
+      expect(consentService.signConsentsInTx).toHaveBeenCalledWith(
         prisma,
         expect.objectContaining({
           patientId: 'pat-01',
@@ -244,12 +236,11 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
     });
   });
 
-  describe('ConsentService.signMandatoryPoliciesInTx (multi-policy check-in)', () => {
-    it('signs multiple policies (mandatory + optional) with individual signatureType & signatureDataUrl', async () => {
+  describe('ConsentService.signConsentsInTx (optional AI consent at check-in)', () => {
+    it('signs supported AI policies with individual signatureType & signatureDataUrl', async () => {
       const policiesByType: Record<string, any> = {
-        data_processing: { policyId: 'pol-dp', policyType: 'data_processing' },
-        treatment_consent: { policyId: 'pol-tc', policyType: 'treatment_consent' },
         ai_assisted_analysis: { policyId: 'pol-ai', policyType: 'ai_assisted_analysis' },
+        ai_model_training: { policyId: 'pol-training', policyType: 'ai_model_training' },
       };
       const tx: any = {
         consentPolicy: {
@@ -275,34 +266,32 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       const createdRows: any[] = [];
       const realConsentService = new ConsentService(prisma);
 
-      const res = await realConsentService.signMandatoryPoliciesInTx(tx, {
+      const res = await realConsentService.signConsentsInTx(tx, {
         patientId: 'pat-01',
         encounterId: 'enc-01',
-        accepted: false,
         signatureType: 'checkbox_click',
         witnessUserId: 'rec-01',
         consents: [
           {
-            policyType: 'data_processing',
+            policyType: 'ai_assisted_analysis',
             accepted: true,
             signatureType: 'e_signature_draw',
             signatureDataUrl: 'data:image/png;base64,SIGN1',
           },
-          { policyId: 'pol-tc', accepted: true, signatureType: 'checkbox_click' },
-          { policyType: 'ai_assisted_analysis', accepted: true, signatureType: 'checkbox_click' },
+          { policyType: 'ai_model_training', accepted: true, signatureType: 'checkbox_click' },
         ],
       });
 
-      expect(res).toHaveLength(3);
+      expect(res).toHaveLength(2);
       expect(res[0]).toMatchObject({
-        policyId: 'pol-dp',
+        policyId: 'pol-ai',
         signatureType: 'e_signature_draw',
         signatureDataUrl: 'data:image/png;base64,SIGN1',
       });
-      expect(res[2]).toMatchObject({ policyId: 'pol-ai' });
+      expect(res[1]).toMatchObject({ policyId: 'pol-training' });
     });
 
-    it('rejects if mandatory policy is explicitly marked accepted: false even when accepted fallback is true', async () => {
+    it('rejects attempts to sign a removed policy', async () => {
       const tx: any = {
         consentPolicy: {
           findFirst: jest.fn(async ({ where }: any) => ({
@@ -318,15 +307,14 @@ describe('AppointmentCheckInService (Phase 5 — check-in online & follow-up)', 
       const realConsentService = new ConsentService(prisma);
 
       await expect(
-        realConsentService.signMandatoryPoliciesInTx(tx, {
+        realConsentService.signConsentsInTx(tx, {
           patientId: 'pat-01',
           encounterId: 'enc-01',
-          accepted: true,
           signatureType: 'checkbox_click',
           witnessUserId: 'rec-01',
-          consents: [{ policyType: 'data_processing', accepted: false }],
+          consents: [{ policyType: 'treatment_consent', accepted: true }],
         }),
-      ).rejects.toThrow(BadRequestException);
+      ).rejects.toThrow('Không hỗ trợ consent policy');
     });
   });
 

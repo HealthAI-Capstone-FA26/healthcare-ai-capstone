@@ -34,7 +34,7 @@ function normalizePhone(input: string | null | undefined): string {
 
 /**
  * Check-in thống nhất (phase 5) — PATCH /appointments/:id/check-in, nhận biết theo loại lịch:
- *  - ONLINE (confirmed + đã giữ chỗ): trong MỘT transaction tạo ReceptionCheckin, ghi consent + lý do khám + xác minh danh
+ *  - ONLINE (confirmed + đã giữ chỗ): trong MỘT transaction tạo ReceptionCheckin, ghi consent tùy chọn + lý do khám + xác minh danh
  *    tính, tạo Encounter, chuyển 'checked_in', rồi hoàn tất đăng ký (arrived -> registered, vào hàng đợi triage).
  *  - FOLLOW-UP (pending, chỗ đã tính từ lúc bác sĩ tạo lịch): đối chiếu, chuyển 'confirmed', tạo ReceptionCheckin và lập
  *    hoá đơn tại quầy. KHÔNG tạo encounter: sau khi trả tiền đi tiếp luồng walk-in (createAfterPaidConsultation ...).
@@ -175,12 +175,10 @@ export class AppointmentCheckInService {
         encounter.patientId,
         currentUser.userId,
       );
-      const signedConsents = await this.consentService.signMandatoryPoliciesInTx(tx, {
+      const signedConsents = await this.consentService.signConsentsInTx(tx, {
         patientId: encounter.patientId,
         encounterId: encounter.encounterId,
-        accepted: dto.consentAccepted === true,
-        signatureType: dto.consentSignatureType ?? SignatureType.CHECKBOX_CLICK,
-        signatureDataUrl: dto.consentSignatureDataUrl,
+        signatureType: SignatureType.CHECKBOX_CLICK,
         consents: dto.consents,
         witnessUserId: currentUser.userId,
         ipAddress: ctx.ipAddress,
