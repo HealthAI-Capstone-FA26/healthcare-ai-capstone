@@ -18,7 +18,7 @@ export class GuestAppointmentController {
   @Post('request-otp')
   @ApiOperation({
     summary:
-      'Bước 1: Khách vãng lai chọn khoa, bác sĩ, slot, nhập thông tin đặt lịch và chọn kênh nhận OTP (email/sms)',
+      'Bước 1: Khách vãng lai chọn bác sĩ, slot, nhập thông tin đặt lịch + email để nhận mã OTP qua email',
   })
   requestOtp(@Body() dto: GuestRequestOtpDto) {
     return this.guestAppointmentService.requestOtp(dto);
@@ -27,7 +27,7 @@ export class GuestAppointmentController {
   @Post('verify-otp')
   @ApiOperation({
     summary:
-      'Bước 2: Nhập OTP và email để xác nhận — verify đúng sẽ match/tạo Patient rồi tạo Appointment từ thông tin đã lưu',
+      'Bước 2: Nhập OTP để xác nhận — verify đúng sẽ tạo Appointment và Invoice phí khám để thanh toán online',
   })
   verifyOtp(@Body() dto: GuestVerifyOtpDto) {
     return this.guestAppointmentService.verifyOtp(dto);

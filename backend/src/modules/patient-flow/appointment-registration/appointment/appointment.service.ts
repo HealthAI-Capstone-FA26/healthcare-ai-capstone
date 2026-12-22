@@ -7,6 +7,7 @@ import {
 } from '@nestjs/common';
 import { AppointmentSlot, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
+import { InvoiceService } from '../../../payment/invoice/invoice.service';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import {
   AppointmentStatus,
@@ -39,20 +40,10 @@ export class AppointmentService {
     private readonly prisma: PrismaService,
     private readonly patientService: PatientService,
     private readonly queueTicketService: QueueTicketService,
+    private readonly invoiceService: InvoiceService,
   ) { }
 
-  private generateAppointmentCode(): Promise<string> {
-    return generateUniqueCode(APPOINTMENT_CODE_PREFIX, async (code) => {
-      const existing = await this.prisma.appointment.findUnique({
-        where: { appointmentCode: code },
-      });
-      return Boolean(existing);
-    });
-  }
-
-  // POST /appointments (bookingChannel = online)
-  // POST /appointments (bookingChannel = online)
-  async createOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
+  private async validatePatientAndSlotForOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
     // 1. patientId tồn tại.
     const patient = await this.prisma.patient.findUnique({ where: { patientId: dto.patientId } });
     if (!patient) {
@@ -79,10 +70,27 @@ export class AppointmentService {
       throw new BadRequestException('Khung giờ khám này đã kết thúc hoặc không còn khả dụng để đặt lịch');
     }
 
+    return { patient, slot };
+  }
+
+  private generateAppointmentCode(): Promise<string> {
+    return generateUniqueCode(APPOINTMENT_CODE_PREFIX, async (code) => {
+      const existing = await this.prisma.appointment.findUnique({
+        where: { appointmentCode: code },
+      });
+      return Boolean(existing);
+    });
+  }
+
+  // POST /appointments (bookingChannel = online) — Patient đã đăng nhập đặt trực tiếp (không cần OTP)
+  // và tự động tạo hoá đơn phí khám để thanh toán online.
+  async createOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
+    const { slot } = await this.validatePatientAndSlotForOnline(dto, currentUser);
+
     const appointmentCode = await this.generateAppointmentCode();
 
-    return this.prisma.$transaction(async (tx) => {
-      const appointment = await tx.appointment.create({
+    const appointment = await this.prisma.$transaction(async (tx) => {
+      const created = await tx.appointment.create({
         data: {
           appointmentCode,
           bookingChannel: 'online',
@@ -114,8 +122,14 @@ export class AppointmentService {
         });
       }
 
-      return appointment;
+      return created;
     });
+
+    const invoice = await this.invoiceService.generate({
+      appointmentId: appointment.appointmentId,
+    });
+
+    return { appointment, invoice };
   }
 
   async findById(appointmentId: string) {

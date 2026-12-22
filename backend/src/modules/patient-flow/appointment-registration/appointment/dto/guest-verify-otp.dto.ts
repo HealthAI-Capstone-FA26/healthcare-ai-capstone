@@ -1,5 +1,5 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsEmail, IsString, Length, MaxLength } from 'class-validator';
+import { IsEmail, IsOptional, IsString, Length, MaxLength } from 'class-validator';
 
 // Bước 2: nhập OTP và thông tin email (nếu có) để xác nhận yêu cầu đã lưu ở bước 1.
 export class GuestVerifyOtpDto {
@@ -14,6 +14,7 @@ export class GuestVerifyOtpDto {
   otp: string;
 
   @ApiPropertyOptional({ example: 'guest@example.com' })
+  @IsOptional()
   @IsEmail()
   email?: string;
 }

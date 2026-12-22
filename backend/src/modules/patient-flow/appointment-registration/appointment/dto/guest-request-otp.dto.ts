@@ -27,12 +27,10 @@ export class GuestRequestOtpDto {
   @MaxLength(20)
   phoneNumber: string;
 
-  // Không bắt buộc — NHƯNG bắt buộc phải có nếu chọn verifyMethod = email, vì đây cũng chính là
-  // địa chỉ nhận OTP (validate ở service, không dùng @ValidateIf vì field tự tham chiếu chính nó).
-  @ApiPropertyOptional({ example: 'guest@example.com' })
-  @IsOptional()
+  // Bắt buộc có email để gửi mã OTP xác thực đặt lịch online.
+  @ApiProperty({ example: 'guest@example.com' })
   @IsEmail()
-  email?: string;
+  email: string;
 
   @ApiProperty({ example: 'Nguyễn Văn A' })
   @IsString()
@@ -69,11 +67,12 @@ export class GuestRequestOtpDto {
   @IsEnum(AppointmentPriority)
   priority?: AppointmentPriority;
 
-  @ApiProperty({
+  @ApiPropertyOptional({
     enum: GuestVerifyMethod,
-    description:
-      'Chọn kênh nhận OTP: sms (tới phoneNumber) hoặc email (tới field email — bắt buộc phải khai email nếu chọn kênh này)',
+    default: GuestVerifyMethod.EMAIL,
+    description: 'Kênh nhận OTP — hiện chỉ hỗ trợ email (mặc định: email)',
   })
+  @IsOptional()
   @IsEnum(GuestVerifyMethod)
-  verifyMethod: GuestVerifyMethod;
+  verifyMethod?: GuestVerifyMethod;
 }

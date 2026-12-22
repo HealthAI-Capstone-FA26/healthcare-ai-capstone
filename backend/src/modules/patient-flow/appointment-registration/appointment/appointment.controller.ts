@@ -22,7 +22,7 @@ export class AppointmentController {
 
   @Post()
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @ApiOperation({ summary: 'Đặt lịch online qua 1 slot còn trống' })
+  @ApiOperation({ summary: 'Đặt lịch online qua 1 slot còn trống và tạo hoá đơn phí khám để thanh toán online' })
   create(@Body() dto: CreateAppointmentDto, @CurrentUser() user: RequestUser) {
     return this.appointmentService.createOnline(dto, user);
   }

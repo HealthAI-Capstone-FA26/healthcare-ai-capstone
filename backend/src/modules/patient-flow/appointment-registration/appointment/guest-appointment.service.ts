@@ -5,6 +5,7 @@ import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RedisService } from '../../../../redis/redis.service';
 import { MailService } from '../../../platform/mail/mail.service';
 import { SmsService } from '../../../platform/sms/sms.service';
+import { InvoiceService } from '../../../payment/invoice/invoice.service';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import { generateOtp, hashOtp, otpExpiryDate } from '../../../identity-access/auth/common/otp.util';
 import { assertOtpValid } from '../../../identity-access/auth/common/otp-validation.util';
@@ -35,16 +36,20 @@ export class GuestAppointmentService {
     private readonly smsService: SmsService,
     private readonly guestOtpStore: GuestAppointmentOtpStore,
     private readonly patientService: PatientService,
+    private readonly invoiceService: InvoiceService,
   ) { }
 
   private getOtpExpiryMinutes(): number {
     return Number(this.configService.get<string>('OTP_EXPIRES_MINUTES') ?? 5);
   }
 
-  // POST /appointments/guest/request-otp — lưu tạm thông tin đặt lịch cùng OTP rồi gửi OTP.
+  // POST /appointments/guest/request-otp — lưu tạm thông tin đặt lịch cùng OTP rồi gửi OTP qua email.
   async requestOtp(dto: GuestRequestOtpDto) {
-    if (dto.verifyMethod === GuestVerifyMethod.EMAIL && !dto.email) {
-      throw new BadRequestException('Cần cung cấp email khi chọn kênh xác thực OTP là email');
+    if (dto.verifyMethod && dto.verifyMethod !== GuestVerifyMethod.EMAIL) {
+      throw new BadRequestException('Đặt lịch online hiện chỉ hỗ trợ xác thực OTP qua email');
+    }
+    if (!dto.email?.trim()) {
+      throw new BadRequestException('Cần cung cấp email để nhận mã OTP xác thực đặt lịch');
     }
 
     // Kiểm tra slot còn trống, đúng bác sĩ và chưa quá hạn trước khi gửi OTP
@@ -62,22 +67,16 @@ export class GuestAppointmentService {
     await this.guestOtpStore.upsert(GuestAppointmentOtpStore.id(dto.phoneNumber), {
       phoneNumber: dto.phoneNumber,
       email: dto.email,
-      appointmentData: dto,
+      appointmentData: { ...dto, verifyMethod: GuestVerifyMethod.EMAIL },
       otpCodeHash,
       otpExpiresAt,
     });
 
-    if (dto.verifyMethod === GuestVerifyMethod.SMS) {
-      await this.smsService.sendGuestAppointmentOtpSms(dto.phoneNumber, otp);
-    } else {
-      await this.mailService.sendGuestAppointmentOtpMail(dto.email as string, otp);
-    }
+    await this.mailService.sendGuestAppointmentOtpMail(dto.email, otp);
 
     return {
-      message:
-        dto.verifyMethod === GuestVerifyMethod.SMS
-          ? 'Đã gửi mã OTP xác thực tới SĐT của bạn'
-          : `Đã gửi mã OTP xác thực tới email ${dto.email}`,
+      message: `Đã gửi mã OTP xác thực tới email ${dto.email}`,
+      email: dto.email,
     };
   }
 
@@ -170,7 +169,12 @@ export class GuestAppointmentService {
     });
 
     await this.guestOtpStore.delete(otpId);
-    return result;
+
+    const invoice = await this.invoiceService.generate({
+      appointmentId: result.appointmentId,
+    });
+
+    return { appointment: result, invoice };
   }
 
   // Tìm hồ sơ bệnh nhân hiện có (main hoặc draft) theo SĐT hoặc Email:

@@ -70,7 +70,7 @@ export class InvoiceService {
     }
     const targetEncounter = encounter ?? (dto.appointmentId ? appointment?.encounter ?? null : null);
     const targetAppointment = appointment ?? encounter?.appointment;
-    const patientId = targetAppointment?.patientId;
+    const patientId = targetAppointment?.patientId ?? targetAppointment?.suggestedPatientId;
     if (!targetAppointment || !patientId) {
       throw new BadRequestException('Lịch hẹn chưa có hồ sơ bệnh nhân');
     }
