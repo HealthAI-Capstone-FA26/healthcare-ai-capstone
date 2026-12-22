@@ -422,6 +422,22 @@ model QueueTicket {
   @@map("queue_tickets")
 }
 
+// Phân bổ chỗ extra walk-in cho từng khung giờ trong ngày (tổng allocatedCount trong ngày <= security_settings.extra_slot_capacity).
+model ExtraSlotAllocation {
+  allocationId   String   @id @default(uuid()) @map("allocation_id") @db.Char(36)
+  workDate       DateTime @map("work_date") @db.Date
+  slotStartTime  DateTime @map("slot_start_time")
+  allocatedCount Int      @default(0) @map("allocated_count")
+  isLocked       Boolean  @default(false) @map("is_locked")
+  updatedBy      String?  @map("updated_by") @db.Char(36)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([workDate, slotStartTime])
+  @@index([workDate])
+  @@map("extra_slot_allocations")
+}
+
 model ReceptionCheckin {
   checkinId            String   @id @default(uuid()) @map("checkin_id") @db.Char(36)
   appointmentId        String   @map("appointment_id") @db.Char(36)
