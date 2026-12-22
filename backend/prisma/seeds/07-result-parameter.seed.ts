@@ -4,13 +4,8 @@ import { PrismaService } from 'prisma/prisma.service';
 
 /**
  * Danh mục tham số kết quả (ResultParameter) cho:
- *   - blood_test : dịch vụ duy nhất 'BLOODFULL' — panel XÉT NGHIỆM MÁU CHO KHÁM TIM MẠCH, 13 tham số numeric, displayOrder theo thứ tự đọc lâm sàng:
- *                  dấu ấn tim (hs-TnT, NT-proBNP) · mỡ máu (TC, LDL-C, HDL-C, TG) · glucose · creatinin · điện giải (Na, K) · huyết học (Hb, WBC, PLT).
- *                  Tiêu chí giữ: (1) có trong khuyến cáo xét nghiệm cơ bản của ESC cho bệnh mạch vành/suy tim/rối loạn nhịp/tăng huyết áp
- *                  và thay đổi xử trí (thuốc, liều, chống chỉ định); (2) xuất hiện nhất quán trên phiếu VN với một đơn vị quy đổi rõ ràng (để OCR điền được).
- *                  ĐÃ BỎ (isActive=false, giữ lịch sử vì ResultValue có FK): RBC, Hct, MCV, MCH, MCHC, RDW, công thức bạch cầu %, MPV (ít thay đổi xử trí tim mạch,
- *                  phụ thuộc máy); Ure (trùng vai trò creatinin, dễ nhầm Urea/BUN); Cl-; Ca, HCO3-, Anion gap (khí máu/BMP mở rộng); eGFR (tính toán — nên
- *                  tính từ creatinin); CK-MB (phiếu VN in U/L, seed là ng/mL).
+ *   - blood_test : dịch vụ duy nhất 'BLOODFULL' (Full panel) — 27 tham số dataType = 'numeric' (CBC 15 · sinh hóa 3 · điện giải 2
+ *                  · mỡ máu 4 · dấu ấn tim 3). displayOrder 1–27 theo đúng thứ tự nhóm; chưa có cột parameterGroup nên UI nhóm theo displayOrder.
  *   - echo (TTE) : chỉ số siêu âm tim có cấu trúc — numeric (LVEF, LVIDD, LA_DIAM), enum (mức độ hở/hẹp van),
  *                  boolean (RWMA, tràn dịch màng ngoài tim).
  *   - xray (CXRPA): chỉ số X-quang ngực — numeric (CTR), boolean (đông đặc/thâm nhiễm).
@@ -96,19 +91,38 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
 
 
     const parameters: ParamSeed[] = [
-        { serviceCode: 'BLOODFULL', parameterCode: 'HSTNT', parameterName: 'hs-Troponin T', loincCode: '67151-1', unit: 'ng/L', displayOrder: 1 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'NTPROBNP', parameterName: 'NT-proBNP', loincCode: '33762-6', unit: 'pg/mL', displayOrder: 2 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'TC', parameterName: 'Cholesterol toàn phần (Total Cholesterol)', loincCode: '2093-3', unit: 'mg/dL', displayOrder: 3 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'LDLC', parameterName: 'LDL-Cholesterol (tính toán)', loincCode: '13457-7', unit: 'mg/dL', displayOrder: 4 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'HDLC', parameterName: 'HDL-Cholesterol', loincCode: '2085-9', unit: 'mg/dL', displayOrder: 5 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'TG', parameterName: 'Triglyceride', loincCode: '2571-8', unit: 'mg/dL', displayOrder: 6 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'GLU', parameterName: 'Glucose (đói)', loincCode: '2345-7', unit: 'mg/dL', displayOrder: 7 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'CREA', parameterName: 'Creatinine', loincCode: '2160-0', unit: 'mg/dL', displayOrder: 8 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'NA', parameterName: 'Natri (Na+)', loincCode: '2951-2', unit: 'mmol/L', displayOrder: 9 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'K', parameterName: 'Kali (K+)', loincCode: '2823-3', unit: 'mmol/L', displayOrder: 10 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'HGB', parameterName: 'Hemoglobin', loincCode: '718-7', unit: 'g/dL', displayOrder: 11 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'WBC', parameterName: 'Bạch cầu (WBC)', loincCode: '6690-2', unit: '10^9/L', displayOrder: 12 },
-        { serviceCode: 'BLOODFULL', parameterCode: 'PLT', parameterName: 'Tiểu cầu (Platelet)', loincCode: '777-3', unit: '10^9/L', displayOrder: 13 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'RBC', parameterName: 'Số lượng hồng cầu (RBC)', loincCode: '789-8', unit: '10^12/L', displayOrder: 1 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'HGB', parameterName: 'Hemoglobin', loincCode: '718-7', unit: 'g/dL', displayOrder: 2 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'HCT', parameterName: 'Hematocrit (dung tích hồng cầu)', loincCode: '4544-3', unit: '%', displayOrder: 3 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'MCV', parameterName: 'Thể tích trung bình hồng cầu (MCV)', loincCode: '787-2', unit: 'fL', displayOrder: 4 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'MCH', parameterName: 'Lượng Hb trung bình hồng cầu (MCH)', loincCode: '785-6', unit: 'pg', displayOrder: 5 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'MCHC', parameterName: 'Nồng độ Hb trung bình hồng cầu (MCHC)', loincCode: '786-4', unit: 'g/dL', displayOrder: 6 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'RDW', parameterName: 'Độ phân bố kích thước hồng cầu (RDW)', loincCode: '788-0', unit: '%', displayOrder: 7 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'WBC', parameterName: 'Bạch cầu (WBC)', loincCode: '6690-2', unit: '10^9/L', displayOrder: 8 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'NEUT', parameterName: 'Bạch cầu trung tính (Neutrophil %)', loincCode: '770-8', unit: '%', displayOrder: 9 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'LYMPH', parameterName: 'Bạch cầu lympho (Lymphocyte %)', loincCode: '736-9', unit: '%', displayOrder: 10 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'MONO', parameterName: 'Bạch cầu mono (Monocyte %)', loincCode: '5905-5', unit: '%', displayOrder: 11 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'EOS', parameterName: 'Bạch cầu ái toan (Eosinophil %)', loincCode: '713-8', unit: '%', displayOrder: 12 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'BASO', parameterName: 'Bạch cầu ái kiềm (Basophil %)', loincCode: '706-2', unit: '%', displayOrder: 13 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'PLT', parameterName: 'Tiểu cầu (Platelet)', loincCode: '777-3', unit: '10^9/L', displayOrder: 14 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'MPV', parameterName: 'Thể tích trung bình tiểu cầu (MPV)', loincCode: '32623-1', unit: 'fL', displayOrder: 15 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'GLU', parameterName: 'Glucose (đói)', loincCode: '2345-7', unit: 'mg/dL', displayOrder: 16 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'URE', parameterName: 'Urea (BUN)', loincCode: '3094-0', unit: 'mg/dL', displayOrder: 17 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'CREA', parameterName: 'Creatinine', loincCode: '2160-0', unit: 'mg/dL', displayOrder: 18 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'EGFR', parameterName: 'eGFR (CKD-EPI 2021, tính toán)', loincCode: '98979-8', unit: 'mL/min/1.73m²', displayOrder: 19 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'CA', parameterName: 'Calcium toàn phần', loincCode: '17861-6', unit: 'mg/dL', displayOrder: 20 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'NA', parameterName: 'Natri (Na+)', loincCode: '2951-2', unit: 'mmol/L', displayOrder: 21 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'K', parameterName: 'Kali (K+)', loincCode: '2823-3', unit: 'mmol/L', displayOrder: 22 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'CL', parameterName: 'Clorua (Cl-)', loincCode: '2075-0', unit: 'mmol/L', displayOrder: 23 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'HCO3', parameterName: 'Bicarbonate (HCO3-)', loincCode: '1963-8', unit: 'mmol/L', displayOrder: 24 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'AGAP', parameterName: 'Anion gap (tính toán)', loincCode: '33037-3', unit: 'mmol/L', displayOrder: 25 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'TC', parameterName: 'Cholesterol toàn phần (Total Cholesterol)', loincCode: '2093-3', unit: 'mg/dL', displayOrder: 26 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'LDLC', parameterName: 'LDL-Cholesterol (tính toán)', loincCode: '13457-7', unit: 'mg/dL', displayOrder: 27 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'HDLC', parameterName: 'HDL-Cholesterol', loincCode: '2085-9', unit: 'mg/dL', displayOrder: 28 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'TG', parameterName: 'Triglyceride', loincCode: '2571-8', unit: 'mg/dL', displayOrder: 29 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'HSTNT', parameterName: 'hs-Troponin T', loincCode: '67151-1', unit: 'ng/L', displayOrder: 30 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'CKMB', parameterName: 'CK-MB (mass)', loincCode: '13969-1', unit: 'ng/mL', displayOrder: 31 },
+        { serviceCode: 'BLOODFULL', parameterCode: 'NTPROBNP', parameterName: 'NT-proBNP', loincCode: '33762-6', unit: 'pg/mL', displayOrder: 32 },
 
         // ── TTE — Siêu âm tim qua thành ngực ──
         { serviceCode: 'TTE', parameterCode: 'LVEF', parameterName: 'Phân suất tống máu thất trái (LVEF)', loincCode: null, unit: '%', displayOrder: 1 },
@@ -157,18 +171,22 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
         data: { isActive: false },
     });
 
-    // Vô hiệu hóa các tham số đã bị loại khỏi danh mục (DB đã seed trước đó vẫn còn chúng với isActive = true).
-    // Không xóa: ResultValue.parameterId là FK. Seed 20- chỉ kiểm tra ngưỡng cho tham số isActive nên bước này bắt buộc.
-    await prisma.resultParameter.updateMany({
-        where: {
-            isActive: true,
-            OR: [
-                { service: { serviceCode: 'BLOODFULL' }, parameterCode: { in: ['NEUT_ABS', 'LYMPH_ABS', 'MONO_ABS', 'EOS_ABS', 'BASO_ABS', 'CA', 'HCO3', 'AGAP', 'EGFR', 'CKMB', 'RBC', 'HCT', 'MCV', 'MCH', 'MCHC', 'RDW', 'NEUT', 'LYMPH', 'MONO', 'EOS', 'BASO', 'MPV', 'URE', 'CL'] } },
-                { service: { serviceCode: 'CXRPA' }, parameterCode: { in: ['PULM_CONGESTION', 'PLEURAL_EFF'] } },
-            ],
-        },
-        data: { isActive: false },
-    });
+    // Vô hiệu hóa mọi tham số của BLOODFULL / TTE / CXRPA không còn trong mảng `parameters`.
+    // Không xóa: ResultValue.parameterId là FK.
+    for (const serviceCode of ['BLOODFULL', 'TTE', 'CXRPA']) {
+        const activeCodes = parameters
+            .filter((p) => p.serviceCode === serviceCode)
+            .map((p) => p.parameterCode);
+
+        await prisma.resultParameter.updateMany({
+            where: {
+                isActive: true,
+                service: { serviceCode },
+                parameterCode: { notIn: activeCodes },
+            },
+            data: { isActive: false },
+        });
+    }
 
     const count = await prisma.resultParameter.count();
     console.log(`Seeded result parameters (blood_test + echo + xray), total in DB: ${count}`);

@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import { readFileSync } from 'fs';
 import { join } from 'path';
 import { PrismaService } from '../../../prisma/prisma.service';
+import { consentExpiresAt } from '../../../src/common/constants/consent.constants';
 import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../src/common/constants/actor-role.constant';
 import {
   ECG_ANOMALY_PROVIDER,
@@ -187,12 +188,15 @@ export async function orderDiagnostics(
         effectiveTo: null,
       },
     });
+    const signedAt = new Date();
     await prisma.consent.create({
       data: {
         patientId: reg.patientId,
         encounterId: reg.encounterId,
         policyId: aiPolicy.policyId,
         signatureType: 'checkbox_click',
+        signedAt,
+        expiresAt: consentExpiresAt(signedAt),
         witnessedByUserId: fixtures.receptionist.userId,
         status: 'active',
       },

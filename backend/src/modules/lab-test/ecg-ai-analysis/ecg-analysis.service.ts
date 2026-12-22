@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, InternalServerErrorException, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { basename } from 'path';
@@ -88,10 +88,14 @@ export class EcgAnalysisService {
             throw new BadRequestException(`Chỉ phân tích được bản ghi 'completed' (hiện '${recording.status}').`);
         }
 
-        // Kiểm tra consent ai_assisted_analysis trước khi xếp hàng chạy phân tích AI (INFO-CON-01)
+        // Kiểm tra consent ai_assisted_analysis trước khi xếp hàng chạy phân tích AI.
         const patientId = recording.encounter?.patientId;
-        if (patientId && this.consentService) {
-            const hasAiConsent = await this.consentService.hasActivePolicyConsent(patientId, 'ai_assisted_analysis');
+        if (patientId) {
+            const consentService = this.consentService;
+            if (!consentService) {
+                throw new InternalServerErrorException('ConsentService chưa được cấu hình cho luồng phân tích AI');
+            }
+            const hasAiConsent = await consentService.hasActivePolicyConsent(patientId, 'ai_assisted_analysis');
             if (!hasAiConsent) {
                 throw new ForbiddenException('Bệnh nhân chưa đồng ý phân tích hỗ trợ bởi AI');
             }

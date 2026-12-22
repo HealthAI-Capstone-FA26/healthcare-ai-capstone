@@ -21,7 +21,7 @@ export class ConsentController {
 
   @Post()
   @RequirePermissions(`${Resource.CONSENT}:${Action.CREATE}:${Scope.GROUP}`)
-  @ApiOperation({ summary: 'Ghi nhận chữ ký điện tử đồng ý theo 1 policy (data_processing/treatment_consent/...)' })
+  @ApiOperation({ summary: 'Ghi nhận consent tự chọn cho policy phân tích AI hoặc huấn luyện AI' })
   create(@Body() dto: CreateConsentDto, @CurrentUser() user: RequestUser, @Req() req: Request) {
     return this.consentService.create(dto, user, req);
   }

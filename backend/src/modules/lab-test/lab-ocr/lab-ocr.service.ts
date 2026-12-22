@@ -153,7 +153,7 @@ export class LabOcrService {
                 });
                 alert = { isAbnormal: pv.isAbnormal, riskLevel: pv.riskLevel, expectedMin: pv.expectedMin, expectedMax: pv.expectedMax, reason: pv.reason };
                 if (pv.noMatchingBand) {
-                    f.issues.push({ severity: 'warning', code: 'THRESHOLD_GAP', parameterCode: f.parameterCode, message: `Giá trị ${f.valueNumeric} rơi vào khe hở giữa 2 dải ngưỡng — hệ thống sẽ KHÔNG tự cảnh báo, bác sĩ cần tự đánh giá.` });
+                    f.issues.push({ severity: 'warning', code: 'THRESHOLD_GAP', parameterCode: f.parameterCode, message: `Giá trị ${f.valueNumeric} không khớp dải ngưỡng áp dụng nên chưa thể xác định bình thường hay bất thường.` });
                     if (f.status === 'ok') f.status = 'needs_review';
                 }
             }

@@ -29,9 +29,9 @@ export class CheckInConsentItemDto {
   policyId?: string;
 
   @ApiPropertyOptional({
-    example: 'data_processing',
+    example: 'ai_assisted_analysis',
     description:
-      'Loại policy: data_processing | treatment_consent | sensitive_data_processing | electronic_medical_record | ai_assisted_analysis | ai_model_training',
+      'Loại policy: ai_assisted_analysis | ai_model_training',
   })
   @IsOptional()
   @IsString()
@@ -40,7 +40,7 @@ export class CheckInConsentItemDto {
 
   @ApiPropertyOptional({
     default: true,
-    description: 'true = đồng ý ký policy này; false = từ chối (nếu là policy bắt buộc sẽ báo lỗi 400)',
+    description: 'true = đồng ý ký policy này; false = không ghi nhận consent',
   })
   @IsOptional()
   @IsBoolean()
@@ -99,27 +99,8 @@ export class CheckInAppointmentDto {
   symptoms?: string;
 
   @ApiPropertyOptional({
-    description:
-      'true = đồng ý nhanh tất cả chính sách bắt buộc (data_processing, treatment_consent) nếu chưa ký; hoặc truyền chi tiết từng policy ở field consents bên dưới',
-  })
-  @IsOptional()
-  @IsBoolean()
-  consentAccepted?: boolean;
-
-  @ApiPropertyOptional({ enum: SignatureType, default: SignatureType.CHECKBOX_CLICK })
-  @IsOptional()
-  @IsEnum(SignatureType)
-  consentSignatureType?: SignatureType;
-
-  @ApiPropertyOptional({ description: 'Ảnh/dữ liệu chữ ký điện tử dùng chung khi gửi consentAccepted = true (URL hoặc base64)' })
-  @IsOptional()
-  @IsString()
-  consentSignatureDataUrl?: string;
-
-  @ApiPropertyOptional({
     type: [CheckInConsentItemDto],
-    description:
-      'Danh sách nhiều consent policy (giống reception intake: data_processing, treatment_consent, sensitive_data_processing, electronic_medical_record, ai_assisted_analysis, ai_model_training)',
+    description: 'Danh sách consent tự chọn cho AI: ai_assisted_analysis, ai_model_training',
   })
   @IsOptional()
   @IsArray()

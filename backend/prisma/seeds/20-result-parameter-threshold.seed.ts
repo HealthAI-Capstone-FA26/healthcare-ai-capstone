@@ -72,6 +72,7 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         ATP3: 'https://webarchive.library.unt.edu/eot2008/20080917120359/http://www.nhlbi.nih.gov/guidelines/cholesterol/atglance.htm',
         MAYO_TNT: 'https://www.mayocliniclabs.com/test-catalog/overview/65832',
         ESC_ACS_2023: 'https://doi.org/10.1093/eurheartj/ehad191',
+        UW_CKMB: 'https://testguide.labmed.uw.edu/view/MBMASS?tabs=yes',
         MAYO_NTPB: 'https://www.mayocliniclabs.com/test-catalog/overview/615897',
         ICON_NTPB: 'https://doi.org/10.1093/eurheartj/ehi631',
         ESC_HF_2021: 'https://doi.org/10.1093/eurheartj/ehab368',
@@ -94,6 +95,7 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         ELEC: `Khoảng tham chiếu: Mayo Clinic Laboratories, Basic Metabolic Panel (${URL.MAYO_BMP}); giá trị nguy kịch: UChicago Medicine Labs, Basic Metabolic Panel (${URL.UCHICAGO_BMP})`,
         ATP3: `NCEP ATP III (NHLBI): phân loại cholesterol toàn phần, LDL-C, HDL-C (thấp <40 nam, <50 nữ) và triglyceride (rất cao >=500, nguy cơ viêm tụy) (${URL.ATP3})`,
         TNT: `Khoảng tham chiếu theo giới (nam <=15, nữ <=10 ng/L): Mayo Clinic Laboratories, Troponin T 5th generation (${URL.MAYO_TNT}); ngưỡng rule-in 0h >=52 ng/L cho hs-cTnT Elecsys: ESC 2023 ACS Guidelines (${URL.ESC_ACS_2023})`,
+        CKMB: `University of Washington Medicine Laboratory, CK-MB Mass: tham chiếu 0-5 ng/mL, >9 ng/mL phù hợp tổn thương/nhồi máu cơ tim (${URL.UW_CKMB})`,
         NTPB: `Khoảng tham chiếu theo tuổi và giới: Mayo Clinic Laboratories, NT-proBNP (${URL.MAYO_NTPB}); ngưỡng gợi ý suy tim cấp theo tuổi 450 (<50t) / 900 (50-75t) / 1800 (>75t) pg/mL: Mayo, dẫn Januzzi và cs., ICON, Eur Heart J 2006 (${URL.ICON_NTPB})`,
         // ── Nhi 1–17 tuổi ──
         CBC_MAYO_PED: `Khoảng tham chiếu theo tuổi và giới: Mayo Clinic Laboratories, CBC with Differential, trẻ em 1-17t (${URL.MAYO_CBC}); không có nguồn giá trị nguy kịch cho trẻ em`,
@@ -217,6 +219,15 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
 
     const pediatricRows: ThresholdSeed[] = [
         // ── CBC (Mayo) ── [ageMin, ageMax, nam lo, nam hi, nữ lo, nữ hi]
+        // RBC (10^12/L)
+        ...cbcPed('RBC', '789-8', 0.01, [
+            [1, 1, 4.03, 5.07, 3.97, 5.01],
+            [2, 2, 3.89, 4.97, 3.84, 4.92],
+            [3, 5, 4.0, 5.1, 4.0, 5.1],
+            [6, 10, 4.1, 5.2, 4.1, 5.2],
+            [11, 14, 4.2, 5.3, 4.1, 5.1],
+            [15, 17, 4.3, 5.7, 3.8, 5.0],
+        ]),
         // Hemoglobin (g/dL)
         ...cbcPed('HGB', '718-7', 0.1, [
             [1, 1, 10.1, 12.5, 10.2, 12.7],
@@ -226,6 +237,31 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
             [9, 10, 11.8, 14.7, 11.8, 14.7],
             [11, 14, 12.4, 15.7, 11.9, 14.8],
             [15, 17, 13.3, 16.9, 11.9, 14.8],
+        ]),
+        // Hematocrit (%)
+        ...cbcPed('HCT', '4544-3', 0.1, [
+            [1, 1, 30.8, 37.8, 30.9, 37.9],
+            [2, 2, 31.0, 37.7, 31.2, 37.8],
+            [3, 7, 34, 42, 34, 42],
+            [8, 11, 35, 43, 35, 43],
+            [12, 15, 38, 47, 35, 43],
+            [16, 17, 40, 50, 35, 43],
+        ]),
+        // MCV (fL)
+        ...cbcPed('MCV', '787-2', 0.1, [
+            [1, 1, 69.5, 81.7, 71.3, 82.6],
+            [2, 2, 71.3, 84.0, 72.3, 85.0],
+            [3, 5, 77.2, 89.5, 77.2, 89.5],
+            [6, 11, 77.8, 91.1, 77.8, 91.1],
+            [12, 14, 79.9, 93.0, 79.9, 93.0],
+            [15, 17, 82.5, 98.0, 82.5, 98.0],
+        ]),
+        // RDW (%)
+        ...cbcPed('RDW', '788-0', 0.1, [
+            [1, 1, 12.9, 15.6, 12.7, 15.1],
+            [2, 2, 12.5, 14.9, 12.4, 14.9],
+            [3, 5, 11.3, 13.4, 11.3, 13.4],
+            [6, 17, 11.4, 13.5, 11.4, 13.5],
         ]),
         // WBC (10^9/L)
         ...cbcPed('WBC', '6690-2', 0.1, [
@@ -246,7 +282,7 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
 
 
         // ── Sinh hóa / điện giải (Mayo BMP, cả hai giới 1-17t) ──
-        // Na 135-145 mmol/L · K 3.6-5.2 mmol/L
+        // Na 135-145 mmol/L · K 3.6-5.2 mmol/L · BUN 7-20 mg/dL
         ...build('BLOODFULL', 'NA', [['low', null], ['normal', 135], ['high', 146]], {
             step: 1,
             ageMin: PED_MIN,
@@ -258,6 +294,12 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
             ageMin: PED_MIN,
             ageMax: PED_MAX,
             sourceReference: ref(SRC.BMP_MAYO_PED, '2823-3'),
+        }),
+        ...build('BLOODFULL', 'URE', [['low', null], ['normal', 7], ['high', 21]], {
+            step: 1,
+            ageMin: PED_MIN,
+            ageMax: PED_MAX,
+            sourceReference: ref(SRC.BMP_MAYO_PED, '3094-0'),
         }),
         ...creaPedSegs.flatMap(([gender, ageMin, ageMax, lo, hi]) =>
             build('BLOODFULL', 'CREA', [['low', null], ['normal', lo], ['high', round(hi + 0.01)]], {
@@ -294,6 +336,52 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         ),
     ];
 
+    // ═════════ BMP mở rộng (Mayo BMAMA): Cl, HCO3, Anion gap, Ca, eGFR — trẻ <1 tuổi out-of-scope ═════════
+    // Chỉ có low | normal | high (Mayo không có giá trị nguy kịch). Yêu cầu các ResultParameter CL, HCO3, AGAP, CA, EGFR
+    // đã tồn tại trong 07-result-parameter (dịch vụ BLOODFULL).
+    const bmpExt = (code: string, loinc: string, step: number, segs: PedSeg[]) =>
+        pedRange(code, step, ref(SRC.BMP_MAYO_EXT, loinc), segs);
+
+    const bmpExtraRows: ThresholdSeed[] = [
+        // Chloride (mmol/L): 1-17t 102-112 · >=18t 98-107 (cả hai giới)
+        ...build('BLOODFULL', 'CL', [['low', null], ['normal', 102], ['high', 113]], {
+            step: 1, ageMin: PED_MIN, ageMax: PED_MAX, sourceReference: ref(SRC.BMP_MAYO_EXT, '2075-0'),
+        }),
+        ...build('BLOODFULL', 'CL', [['low', null], ['normal', 98], ['high', 108]], {
+            step: 1, ageMin: ADULT_MIN, ageMax: ADULT_MAX, sourceReference: ref(SRC.BMP_MAYO_EXT, '2075-0'),
+        }),
+
+        // Bicarbonate (mmol/L), [ageMin, ageMax, nam lo, nam hi, nữ lo, nữ hi]
+        // Nam: 1-2t 17-25 · 3t 18-26 · 4-5t 19-27 · 6-7t 20-28 · 8-17t 21-29 · >=18t 22-29
+        // Nữ : 1-3t 18-25 · 4-5t 19-26 · 6-7t 20-27 · 8-9t 21-28 · >=10t 22-29
+        ...bmpExt('HCO3', '1963-8', 1, [
+            [1, 2, 17, 25, 18, 25],
+            [3, 3, 18, 26, 18, 25],
+            [4, 5, 19, 27, 19, 26],
+            [6, 7, 20, 28, 20, 27],
+            [8, 9, 21, 29, 21, 28],
+            [10, 17, 21, 29, 22, 29],
+            [18, ADULT_MAX, 22, 29, 22, 29],
+        ]),
+
+        // Anion gap: >=7t 7-15 (<7t Mayo không thiết lập). Là chỉ số tính toán nên dùng step 0.1.
+        ...build('BLOODFULL', 'AGAP', [['low', null], ['normal', 7], ['high', 15.1]], {
+            step: 0.1, ageMin: 7, ageMax: ADULT_MAX, sourceReference: ref(SRC.BMP_MAYO_EXT, '33037-3'),
+        }),
+
+        // Calcium toàn phần (mg/dL), cả hai giới: 1-17t 9.3-10.6 · 18-59t 8.6-10.0 · 60-90t 8.8-10.2 · >90t 8.2-9.6
+        ...bmpExt('CA', '17861-6', 0.1, [
+            [1, 17, 9.3, 10.6, 9.3, 10.6],
+            [18, 59, 8.6, 10.0, 8.6, 10.0],
+            [60, 90, 8.8, 10.2, 8.8, 10.2],
+            [91, ADULT_MAX, 8.2, 9.6, 8.2, 9.6],
+        ]),
+
+        // eGFR (mL/min/1.73m²), CKD-EPI 2021: chỉ người lớn >=18t, bình thường >=60 (Mayo không tính eGFR cho <18t)
+        ...build('BLOODFULL', 'EGFR', [['low', null], ['normal', 60]], {
+            step: 0.1, ageMin: ADULT_MIN, ageMax: ADULT_MAX, sourceReference: ref(SRC.BMP_MAYO_EXT, '98979-8'),
+        }),
+    ];
 
 
 
@@ -307,23 +395,40 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         ...build('BLOODFULL', 'HGB', [['critical', null], ['low', 6.6], ['normal', 13.2], ['high', 16.7], ['critical', 20.1]], { step: 0.1, gender: 'male', sourceReference: ref(SRC.CBC_MAYO_CRIT, '718-7') }),
         ...build('BLOODFULL', 'HGB', [['critical', null], ['low', 6.6], ['normal', 11.6], ['high', 15.1], ['critical', 20.1]], { step: 0.1, gender: 'female', sourceReference: ref(SRC.CBC_MAYO_CRIT, '718-7') }),
         // RBC (10^12/L): Mayo nam 4.35-5.65 · nữ 3.92-5.13
+        ...build('BLOODFULL', 'RBC', [['low', null], ['normal', 4.35], ['high', 5.66]], { step: 0.01, gender: 'male', sourceReference: ref(SRC.CBC_MAYO, '789-8') }),
+        ...build('BLOODFULL', 'RBC', [['low', null], ['normal', 3.92], ['high', 5.14]], { step: 0.01, gender: 'female', sourceReference: ref(SRC.CBC_MAYO, '789-8') }),
         // Hematocrit (%): Mayo nam 38.3-48.6 · nữ 35.5-44.9; nguy kịch OHSU <19.8 / >60.0
+        ...build('BLOODFULL', 'HCT', [['critical', null], ['low', 19.8], ['normal', 38.3], ['high', 48.7], ['critical', 60.1]], { step: 0.1, gender: 'male', sourceReference: ref(SRC.CBC_MAYO_CRIT, '4544-3') }),
+        ...build('BLOODFULL', 'HCT', [['critical', null], ['low', 19.8], ['normal', 35.5], ['high', 45.0], ['critical', 60.1]], { step: 0.1, gender: 'female', sourceReference: ref(SRC.CBC_MAYO_CRIT, '4544-3') }),
         // MCV (fL): Mayo 78.2-97.9
+        ...build('BLOODFULL', 'MCV', [['low', null], ['normal', 78.2], ['high', 98.0]], { step: 0.1, sourceReference: ref(SRC.CBC_MAYO, '787-2') }),
         // MCH (pg) OHSU 27-34 · MCHC (g/dL) OHSU 32-36
+        ...build('BLOODFULL', 'MCH', [['low', null], ['normal', 27.0], ['high', 34.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '785-6') }),
+        ...build('BLOODFULL', 'MCHC', [['low', null], ['normal', 32.0], ['high', 36.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '786-4') }),
         // RDW (%): Mayo nam 11.8-14.5 · nữ 12.2-16.1
+        ...build('BLOODFULL', 'RDW', [['low', null], ['normal', 11.8], ['high', 14.6]], { step: 0.1, gender: 'male', sourceReference: ref(SRC.CBC_MAYO, '788-0') }),
+        ...build('BLOODFULL', 'RDW', [['low', null], ['normal', 12.2], ['high', 16.2]], { step: 0.1, gender: 'female', sourceReference: ref(SRC.CBC_MAYO, '788-0') }),
         // WBC (10^9/L): Mayo 3.4-9.6; nguy kịch OHSU <2.0 / >40.0
         ...build('BLOODFULL', 'WBC', [['critical', null], ['low', 2.0], ['normal', 3.4], ['high', 9.7], ['critical', 40.1]], { step: 0.1, sourceReference: ref(SRC.CBC_MAYO_CRIT, '6690-2') }),
         // Công thức bạch cầu (%), OHSU người lớn: NEUT 50-70 · LYMPH 18-42 · MONO 3.5-9.0 · EOS 1-3 · BASO 0-2
+        ...build('BLOODFULL', 'NEUT', [['low', null], ['normal', 50.0], ['high', 70.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '770-8') }),
+        ...build('BLOODFULL', 'LYMPH', [['low', null], ['normal', 18.0], ['high', 42.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '736-9') }),
+        ...build('BLOODFULL', 'MONO', [['low', null], ['normal', 3.5], ['high', 9.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '5905-5') }),
+        ...build('BLOODFULL', 'EOS', [['low', null], ['normal', 1.0], ['high', 3.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '713-8') }),
+        ...build('BLOODFULL', 'BASO', [['normal', null], ['high', 2.1]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '706-2') }),
         // Tiểu cầu (10^9/L): Mayo nam 135-317 · nữ 157-371; nguy kịch OHSU <=10 / >=1000
         ...build('BLOODFULL', 'PLT', [['critical', null], ['low', 11], ['normal', 135], ['high', 318], ['critical', 1000]], { step: 1, gender: 'male', sourceReference: ref(SRC.CBC_MAYO_CRIT, '777-3') }),
         ...build('BLOODFULL', 'PLT', [['critical', null], ['low', 11], ['normal', 157], ['high', 372], ['critical', 1000]], { step: 1, gender: 'female', sourceReference: ref(SRC.CBC_MAYO_CRIT, '777-3') }),
         // MPV (fL): OHSU 7.2-12.3
+        ...build('BLOODFULL', 'MPV', [['low', null], ['normal', 7.2], ['high', 12.4]], { step: 0.1, sourceReference: ref(SRC.CBC_OHSU, '32623-1') }),
 
         // ── Sinh hóa cơ bản (mg/dL) ──
         // Glucose đói (ADA 2026): nguy kịch <54 (hạ đường huyết mức 2) · low 54-69 (mức 1) · normal 70-99 · medium 100-125 (tiền ĐTĐ)
         //   · high 126-500 (ngưỡng ĐTĐ) · nguy kịch >500 (UChicago Medicine Labs)
         ...build('BLOODFULL', 'GLU', [['critical', null], ['low', 54], ['normal', 70], ['medium', 100], ['high', 126], ['critical', 501]], { step: 1, sourceReference: ref(SRC.GLU, '2345-7') }),
         // Urea nitrogen / BUN (mg/dL): Mayo nam 8-24 · nữ 6-21
+        ...build('BLOODFULL', 'URE', [['low', null], ['normal', 8], ['high', 25]], { step: 1, gender: 'male', sourceReference: ref(SRC.BMP_MAYO, '3094-0') }),
+        ...build('BLOODFULL', 'URE', [['low', null], ['normal', 6], ['high', 22]], { step: 1, gender: 'female', sourceReference: ref(SRC.BMP_MAYO, '3094-0') }),
         // Creatinine (mg/dL): Mayo nam 0.74-1.35 · nữ 0.59-1.04
         ...build('BLOODFULL', 'CREA', [['low', null], ['normal', 0.74], ['high', 1.36]], { step: 0.01, gender: 'male', sourceReference: ref(SRC.BMP_MAYO, '2160-0') }),
         ...build('BLOODFULL', 'CREA', [['low', null], ['normal', 0.59], ['high', 1.05]], { step: 0.01, gender: 'female', sourceReference: ref(SRC.BMP_MAYO, '2160-0') }),
@@ -349,11 +454,14 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
         // hs-Troponin T (ng/L), theo giới (Mayo): nữ <=10 · nam <=15; high tới 51; critical >=52 (ESC 2023 rule-in 0h, Elecsys)
         ...build('BLOODFULL', 'HSTNT', [['normal', null], ['high', 11], ['critical', 52]], { step: 1, gender: 'female', sourceReference: ref(SRC.TNT, '67151-1') }),
         ...build('BLOODFULL', 'HSTNT', [['normal', null], ['high', 16], ['critical', 52]], { step: 1, gender: 'male', sourceReference: ref(SRC.TNT, '67151-1') }),
+        // CK-MB mass (ng/mL): 0-5 normal · 5.1-9 high · >9 critical (UW Medicine). Chỉ bổ trợ; ESC khuyến cáo hs-cTn.
+        ...build('BLOODFULL', 'CKMB', [['normal', null], ['high', 5.1], ['critical', 9.1]], { step: 0.1, sourceReference: ref(SRC.CKMB, '13969-1') }),
         // NT-proBNP (pg/mL): sinh từ ntProBnpSegments (theo tuổi và giới)
         ...ntProBnpRows,
 
         // ── Nhi khoa 1–17 tuổi: CBC (7 chỉ số), Na, K, BUN, creatinine, glucose, NT-proBNP (theo tuổi và giới) ──
         ...pediatricRows,
+        ...bmpExtraRows,
 
         // ═════════════ Siêu âm tim (TTE) — Chuẩn ASE/EACVI 2015 ═════════════
 
@@ -434,24 +542,24 @@ export async function seedResultParameterThresholds(prisma: PrismaService): Prom
 
     // Làm mới toàn bộ ngưỡng. ResultValueAlert.thresholdId là FK (không cascade) nên KHÔNG xóa được dòng ngưỡng đã
     // có cảnh báo tham chiếu -> các dòng đó chỉ bị vô hiệu hóa (isActive = false) để giữ lịch sử, dòng còn lại bị xóa.
-    await prisma.resultParameterThreshold.deleteMany({ where: { alerts: { none: {} } } });
-    await prisma.resultParameterThreshold.updateMany({ where: { isActive: true }, data: { isActive: false } });
-
-    await prisma.resultParameterThreshold.createMany({
-        data: rows.map((t) => ({
-            parameterId: t.parameterId,
-            ageMin: t.ageMin,
-            ageMax: t.ageMax,
-            gender: t.gender,
-            riskLevel: t.riskLevel,
-            rangeMin: t.rangeMin,
-            rangeMax: t.rangeMax,
-            isActive: true,
-            effectiveFrom,
-            sourceReference: t.sourceReference,
-        })),
-    });
-
+    await prisma.$transaction([
+        prisma.resultParameterThreshold.deleteMany({ where: { alerts: { none: {} } } }),
+        prisma.resultParameterThreshold.updateMany({ where: { isActive: true }, data: { isActive: false } }),
+        prisma.resultParameterThreshold.createMany({
+            data: rows.map((t) => ({
+                parameterId: t.parameterId,
+                ageMin: t.ageMin,
+                ageMax: t.ageMax,
+                gender: t.gender,
+                riskLevel: t.riskLevel,
+                rangeMin: t.rangeMin,
+                rangeMax: t.rangeMax,
+                isActive: true,
+                effectiveFrom,
+                sourceReference: t.sourceReference,
+            })),
+        }),
+    ]);
     const count = await prisma.resultParameterThreshold.count({ where: { isActive: true } });
     console.log(`Seeded ${rows.length} result parameter thresholds (BLOODFULL + echo + xray), active in DB: ${count}`);
 }

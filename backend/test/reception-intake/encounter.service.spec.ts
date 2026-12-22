@@ -7,7 +7,6 @@ const p2025 = () => new Prisma.PrismaClientKnownRequestError('Record not found',
 describe('EncounterService (F-04: encounter is created only after paid fee)', () => {
   let service: EncounterService;
   let prisma: any;
-  let consentService: any;
   let triageQueueService: any;
 
   beforeEach(() => {
@@ -18,9 +17,8 @@ describe('EncounterService (F-04: encounter is created only after paid fee)', ()
       patient: { updateMany: jest.fn() },
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
     };
-    consentService = { hasActivePolicyConsent: jest.fn().mockResolvedValue(true) };
     triageQueueService = { enqueue: jest.fn() };
-    service = new EncounterService(prisma, consentService, triageQueueService);
+    service = new EncounterService(prisma, triageQueueService);
   });
 
   // ---------------------------------------------------------------- createAfterPaidConsultation
@@ -157,19 +155,16 @@ describe('EncounterService (F-04: encounter is created only after paid fee)', ()
       await expect(service.completeRegistration('enc-01', user)).resolves.toBeDefined();
     });
 
-    it('UTCID03 [A]: missing items are ALL reported at once (chief complaint, ID check, 2 consents) and nothing changes (DS-02 step 4)', async () => {
+    it('UTCID03 [A]: missing chief complaint and ID check are reported together and nothing changes', async () => {
       prisma.encounter.findUnique.mockResolvedValue(arrivedEncounter({ chiefComplaint: null, identityVerifications: [] }));
-      consentService.hasActivePolicyConsent.mockResolvedValue(false);
 
       const error: any = await service.completeRegistration('enc-01', user).catch((e) => e);
 
       expect(error).toBeInstanceOf(BadRequestException);
       const missing: string[] = error.getResponse().missing;
-      expect(missing).toHaveLength(4);
+      expect(missing).toHaveLength(2);
       expect(missing.join(' | ')).toContain('chief complaint');
       expect(missing.join(' | ')).toContain('danh tính');
-      expect(missing.join(' | ')).toContain('data_processing');
-      expect(missing.join(' | ')).toContain('treatment_consent');
       expect(prisma.$transaction).not.toHaveBeenCalled();
       expect(prisma.patient.updateMany).not.toHaveBeenCalled();
     });
@@ -202,13 +197,8 @@ describe('EncounterService (F-04: encounter is created only after paid fee)', ()
       expect(triageQueueService.enqueue).not.toHaveBeenCalled();
     });
 
-    it('UTCID08 [B]: only ONE mandatory consent signed -> still blocked and reports exactly one missing item', async () => {
-      consentService.hasActivePolicyConsent.mockImplementation(async (_p: string, type: string) => type === 'data_processing');
-
-      const error: any = await service.completeRegistration('enc-01', user).catch((e) => e);
-
-      expect(error.getResponse().missing).toHaveLength(1);
-      expect(error.getResponse().missing[0]).toContain('treatment_consent');
+    it('UTCID08 [N]: registration does not require consent', async () => {
+      await expect(service.completeRegistration('enc-01', user)).resolves.toBeDefined();
     });
   });
 });
