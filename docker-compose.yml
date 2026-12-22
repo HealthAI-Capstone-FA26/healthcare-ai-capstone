@@ -10,10 +10,40 @@ services:
     ports:
       - "3000:3000"
     depends_on:
-      - rabbitmq
-      - redis
-      - minio
-      - ecg-ai
+      rabbitmq:
+        condition: service_started
+      redis:
+        condition: service_started
+      minio:
+        condition: service_started
+      ecg-ai:
+        condition: service_started
+      ocr-sidecar:
+        condition: service_healthy
+    environment:
+      LAB_OCR_SIDECAR_URL: http://ocr-sidecar:8100
+      LAB_OCR_SIDECAR_TOKEN: ${LAB_OCR_SIDECAR_TOKEN:-}
+
+  ocr-sidecar:
+    build:
+      context: ./backend/src/modules/lab-test/ocr-sidecar
+      dockerfile: Dockerfile
+    container_name: healthcare_ocr_sidecar
+    restart: unless-stopped
+    environment:
+      LAB_OCR_SIDECAR_TOKEN: ${LAB_OCR_SIDECAR_TOKEN:-}
+    ports:
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8100/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
 
   # ECG AI Service
   ecg-ai:

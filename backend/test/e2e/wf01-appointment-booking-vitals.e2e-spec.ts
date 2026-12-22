@@ -148,11 +148,9 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
 
       expect(res.status).toBe(400);
       const missing: string[] = res.body.missing;
-      expect(missing).toHaveLength(4); // lý do khám + danh tính + 2 consent bắt buộc (phí khám đã trả)
+      expect(missing).toHaveLength(2); // lý do khám + danh tính (phí khám đã trả)
       expect(missing.join(' | ')).toContain('chief complaint');
       expect(missing.join(' | ')).toContain('danh tính');
-      expect(missing.join(' | ')).toContain('data_processing');
-      expect(missing.join(' | ')).toContain('treatment_consent');
 
       // Chưa hoàn tất đăng ký thì patient vẫn giữ trạng thái 'draft'
       const patientStillDraft = await prisma.patient.findUniqueOrThrow({
@@ -161,7 +159,7 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
       expect(patientStillDraft.status).toBe('draft');
     });
 
-    it('9. khai báo lý do khám + xác minh danh tính (kiểm tra khớp CCCD/BHYT) + ký 2 consent bắt buộc', async () => {
+    it('9. khai báo lý do khám + xác minh danh tính (kiểm tra khớp CCCD/BHYT)', async () => {
       const complaint = await flow.addChiefComplaint(ctx, state.encounterId);
       expect(complaint).toMatchObject({ encounterId: state.encounterId, painLevel: 3 });
 
@@ -195,9 +193,6 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
       );
       expect(verification.verificationStatus).toBe('verified');
 
-      const consents = await flow.signMandatoryConsents(ctx, state.encounterId, state.patientId);
-      expect(consents).toHaveLength(2);
-      consents.forEach((consent) => expect(consent.status).toBe('active'));
     });
 
     it('10. hoàn tất tiếp đón -> patient chuyển sang main, encounter registered + vào hàng đợi triage (waiting, gán y tá)', async () => {

@@ -26,6 +26,7 @@ import { TriageQueueService } from './triage-queue/triage-queue.service';
 import { DoctorQueueController } from './doctor-queue/doctor-queue.controller';
 import { DoctorQueueService } from './doctor-queue/doctor-queue.service';
 import { EncounterController } from './encounter/encounter.controller';
+import { ExpireConsentsCron } from '../../../common/cron/expire-consents.cron';
 
 /**
  * Gom domain nghiệp vụ Tiếp đón & Đăng ký khám (Module 3): Encounter, ChiefComplaint,
@@ -62,6 +63,7 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientMedicalHistoryService,
     TriageQueueService,
     DoctorQueueService,
+    ExpireConsentsCron,
   ],
   exports: [
     EncounterService,

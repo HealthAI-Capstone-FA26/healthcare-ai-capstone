@@ -2,7 +2,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 import { Prisma } from '@prisma/client';
 import { Request } from 'express';
 import { PrismaService } from '../../../../../prisma/prisma.service';
-import { MANDATORY_CONSENT_POLICY_TYPES } from '../../../../common/constants/triage-queue.constants';
+import { consentExpiresAt, SUPPORTED_CONSENT_POLICY_TYPES } from '../../../../common/constants/consent.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { CreateConsentDto } from './dto/create-consent.dto';
 import { RevokeConsentDto } from './dto/revoke-consent.dto';
@@ -10,6 +10,7 @@ import { FindConsentsQueryDto } from './dto/find-consent-query.dto';
 
 const CONSENT_STATUS_ACTIVE = 'active';
 const CONSENT_STATUS_REVOKED = 'revoked';
+const SUPPORTED_POLICY_TYPES = new Set<string>(SUPPORTED_CONSENT_POLICY_TYPES);
 
 export interface SignConsentItemInput {
   policyId?: string;
@@ -35,7 +36,11 @@ export class ConsentService {
     if (!policy) {
       throw new NotFoundException('Không tìm thấy policy');
     }
+    if (!SUPPORTED_POLICY_TYPES.has(policy.policyType)) {
+      throw new BadRequestException(`Không hỗ trợ consent policy '${policy.policyType}'`);
+    }
 
+    const signedAt = new Date();
     return this.prisma.consent.create({
       data: {
         patientId: dto.patientId,
@@ -43,7 +48,8 @@ export class ConsentService {
         policyId: dto.policyId,
         signatureType: dto.signatureType,
         signatureDataUrl: dto.signatureDataUrl,
-        signedAt: new Date(),
+        signedAt,
+        expiresAt: consentExpiresAt(signedAt),
         // Schema v2: witnessedByUserId NOT NULL -> luôn ghi user thực hiện thao tác (lễ tân tại quầy hoặc chính
         // tài khoản bệnh nhân khi ký online). `witnessedAtCounter` trong body chỉ còn mang tính thông tin.
         witnessedByUserId: currentUser.userId,
@@ -61,8 +67,8 @@ export class ConsentService {
     if (!consent) {
       throw new NotFoundException('Không tìm thấy consent');
     }
-    if (consent.status === CONSENT_STATUS_REVOKED) {
-      throw new BadRequestException('Consent này đã được thu hồi trước đó');
+    if (consent.status !== CONSENT_STATUS_ACTIVE) {
+      throw new BadRequestException('Consent này không còn hiệu lực');
     }
 
     return this.prisma.consent.update({
@@ -76,11 +82,19 @@ export class ConsentService {
   }
 
   async findMany(query: FindConsentsQueryDto) {
+    const policyFilter: Prisma.ConsentPolicyWhereInput | undefined = query.policyType
+      ? SUPPORTED_POLICY_TYPES.has(query.policyType)
+        ? { policyType: query.policyType }
+        : { policyType: { in: [] } }
+      : query.status === CONSENT_STATUS_ACTIVE
+        ? { policyType: { in: [...SUPPORTED_CONSENT_POLICY_TYPES] } }
+        : undefined;
     return this.prisma.consent.findMany({
       where: {
         patientId: query.patientId,
         status: query.status,
-        policy: query.policyType ? { policyType: query.policyType } : undefined,
+        ...(query.status === CONSENT_STATUS_ACTIVE ? { expiresAt: { gt: new Date() } } : {}),
+        policy: policyFilter,
       },
       include: { policy: true },
       orderBy: { signedAt: 'desc' },
@@ -88,16 +102,14 @@ export class ConsentService {
   }
 
   /**
-   * Helper nội bộ (KHÔNG phải HTTP endpoint) — dùng ở Phase 7 (EncounterService.completeRegistration)
-   * để kiểm tra bệnh nhân mới đã có consent active loại `policyType` (vd 'data_processing') chưa,
-   * trước khi cho phép ENCOUNTERS.status chuyển sang 'registered'. Dùng index
-   * Consent(patientId, status) đã thêm ở Phase 0 để tra nhanh.
+   * Kiểm tra bệnh nhân có consent active cho policyType hay không.
    */
   async hasActivePolicyConsent(patientId: string, policyType: string): Promise<boolean> {
     const consent = await this.prisma.consent.findFirst({
       where: {
         patientId,
         status: CONSENT_STATUS_ACTIVE,
+        expiresAt: { gt: new Date() },
         policy: { policyType },
       },
     });
@@ -105,19 +117,13 @@ export class ConsentService {
   }
 
   /**
-   * Biến thể nhận `tx` (check-in online, phase 5):
-   *  - Nếu truyền `consents` (nhiều policy giống reception intake: policyId/policyType, signatureType, signatureDataUrl...):
-   *    ký từng policy được đồng ý (accepted !== false).
-   *  - Sau đó kiểm tra các policy BẮT BUỘC (`MANDATORY_CONSENT_POLICY_TYPES`): nếu đã có consent active (từ trước
-   *    hoặc vừa ký trong `consents`) thì bỏ qua; nếu còn thiếu mà `accepted = true` (và không bị từ chối rõ ràng
-   *    trong `consents`) thì ký bổ sung; ngược lại -> 400.
+   * Ghi nhận consent tự chọn được gửi trong lúc check-in online.
    */
-  async signMandatoryPoliciesInTx(
+  async signConsentsInTx(
     tx: Prisma.TransactionClient,
     params: {
       patientId: string;
       encounterId: string;
-      accepted: boolean;
       signatureType: string;
       signatureDataUrl?: string | null;
       consents?: SignConsentItemInput[];
@@ -128,8 +134,6 @@ export class ConsentService {
   ) {
     const today = new Date();
     const created: any[] = [];
-    const rejectedPolicyTypes = new Set<string>();
-    const rejectedPolicyIds = new Set<string>();
 
     const findEffectivePolicyByType = (policyType: string) =>
       tx.consentPolicy.findFirst({
@@ -145,9 +149,10 @@ export class ConsentService {
       if (!item.policyId && !item.policyType) {
         throw new BadRequestException('Mỗi mục trong consents phải truyền policyId hoặc policyType');
       }
+      if (item.policyType && !SUPPORTED_POLICY_TYPES.has(item.policyType)) {
+        throw new BadRequestException(`Không hỗ trợ consent policy '${item.policyType}'`);
+      }
       if (item.accepted === false) {
-        if (item.policyType) rejectedPolicyTypes.add(item.policyType);
-        if (item.policyId) rejectedPolicyIds.add(item.policyId);
         continue;
       }
 
@@ -163,6 +168,9 @@ export class ConsentService {
           `Chưa có policy '${item.policyType}' đang hiệu lực — cần chạy seed consent policy`,
         );
       }
+      if (!SUPPORTED_POLICY_TYPES.has(policy.policyType)) {
+        throw new BadRequestException(`Không hỗ trợ consent policy '${policy.policyType}'`);
+      }
       if (item.policyType && policy.policyType !== item.policyType) {
         throw new BadRequestException(
           `policyId '${item.policyId}' không khớp policyType '${item.policyType}'`,
@@ -174,6 +182,7 @@ export class ConsentService {
         where: {
           patientId: params.patientId,
           status: CONSENT_STATUS_ACTIVE,
+          expiresAt: { gt: today },
           policyId: policy.policyId,
           ...(signatureDataUrl ? { encounterId: params.encounterId } : {}),
         },
@@ -181,6 +190,7 @@ export class ConsentService {
       });
       if (existing) continue;
 
+      const signedAt = new Date();
       created.push(
         await tx.consent.create({
           data: {
@@ -189,45 +199,8 @@ export class ConsentService {
             policyId: policy.policyId,
             signatureType: item.signatureType ?? params.signatureType,
             signatureDataUrl,
-            signedAt: new Date(),
-            witnessedByUserId: params.witnessUserId,
-            ipAddress: params.ipAddress ?? null,
-            deviceInfo: params.deviceInfo ?? null,
-            status: CONSENT_STATUS_ACTIVE,
-          },
-        }),
-      );
-    }
-
-    for (const policyType of MANDATORY_CONSENT_POLICY_TYPES) {
-      const existing = await tx.consent.findFirst({
-        where: { patientId: params.patientId, status: CONSENT_STATUS_ACTIVE, policy: { policyType } },
-        select: { consentId: true },
-      });
-      if (existing) continue;
-
-      const policy = await findEffectivePolicyByType(policyType);
-      if (!policy) {
-        throw new BadRequestException(`Chưa có policy '${policyType}' đang hiệu lực — cần chạy seed consent policy`);
-      }
-
-      const explicitlyRejected =
-        rejectedPolicyTypes.has(policyType) || rejectedPolicyIds.has(policy.policyId);
-      if (explicitlyRejected || !params.accepted) {
-        throw new BadRequestException(
-          `Bệnh nhân chưa đồng ý chính sách bắt buộc: ${policyType} (cần consentAccepted = true hoặc gửi trong consents)`,
-        );
-      }
-
-      created.push(
-        await tx.consent.create({
-          data: {
-            patientId: params.patientId,
-            encounterId: params.encounterId,
-            policyId: policy.policyId,
-            signatureType: params.signatureType,
-            signatureDataUrl: params.signatureDataUrl ?? null,
-            signedAt: new Date(),
+            signedAt,
+            expiresAt: consentExpiresAt(signedAt),
             witnessedByUserId: params.witnessUserId,
             ipAddress: params.ipAddress ?? null,
             deviceInfo: params.deviceInfo ?? null,

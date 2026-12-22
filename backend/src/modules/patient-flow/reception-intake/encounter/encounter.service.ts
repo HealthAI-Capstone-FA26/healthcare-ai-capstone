@@ -6,10 +6,8 @@ import { EncounterStatus, isValidEncounterTransition } from '../../../../common/
 import { AppointmentStatus } from '../../../../common/utils/appointment-status.util';
 import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.constants';
 import { PatientStatus } from '../../../../common/constants/patient-status.constants';
-import { MANDATORY_CONSENT_POLICY_TYPES } from '../../../../common/constants/triage-queue.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { MailService } from '../../../platform/mail/mail.service';
-import { ConsentService } from '../consent/consent.service';
 import { TriageQueueService } from '../triage-queue/triage-queue.service';
 import { FindEncountersQueryDto } from './dto/find-encounter-query.dto';
 
@@ -21,7 +19,6 @@ export class EncounterService {
 
   constructor(
     private readonly prisma: PrismaService,
-    private readonly consentService: ConsentService,
     private readonly triageQueueService: TriageQueueService,
     @Optional() private readonly mailService?: MailService,
   ) { }
@@ -160,7 +157,7 @@ export class EncounterService {
   /**
    * Điểm nối Module 3 (reception-intake) -> hàng đợi triage cho Module vitals (module3.md mục 5
    * PHASE 1). Kiểm tra đủ 3 điều kiện "đã khai báo xong reception-intake" — ChiefComplaint,
-   * PatientIdentityVerification (verified) và Consent active cho từng policyType bắt buộc — rồi
+   * PatientIdentityVerification (verified) — rồi
    * chuyển Encounter.status arrived -> registered và xếp vào TriageQueueEntry. Việc chuyển tiếp
    * `waiting_for_doctor` sau khi đo sinh hiệu là TRÁCH NHIỆM CỦA MODULE VITALS, KHÔNG xử lý ở đây.
    *
@@ -218,16 +215,6 @@ export class EncounterService {
       missing.push('Bệnh nhân chưa thanh toán phí khám');
     }
 
-    for (const policyType of MANDATORY_CONSENT_POLICY_TYPES) {
-      const hasConsent = await this.consentService.hasActivePolicyConsent(
-        encounter.patientId,
-        policyType,
-      );
-      if (!hasConsent) {
-        missing.push(`Bệnh nhân chưa đồng ý chính sách bắt buộc: ${policyType}`);
-      }
-    }
-
     if (missing.length > 0) {
       throw new BadRequestException({
         message: 'Chưa hoàn tất thủ tục tiếp đón',
@@ -243,7 +230,7 @@ export class EncounterService {
   /**
    * Thân transaction DÙNG CHUNG của hoàn tất đăng ký (gọi từ completeRegistration và từ check-in online, phase 5):
    * lấy priority, CAS 'arrived' -> 'registered', patient 'draft' -> 'main' (đã 'main' thì giữ nguyên) rồi enqueue triage.
-   * Người gọi tự đảm bảo điều kiện đầu vào (chief complaint, danh tính, phí khám, consent) trước khi gọi.
+   * Người gọi tự đảm bảo điều kiện đầu vào (chief complaint, danh tính, phí khám) trước khi gọi.
    */
   async completeRegistrationInTx(
     tx: Prisma.TransactionClient,

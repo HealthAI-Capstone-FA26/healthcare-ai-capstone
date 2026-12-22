@@ -66,7 +66,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                 },
                 $transaction: jest.fn((cb: any) => cb(tx)),
             };
-            const service = new EncounterService(prisma as any, {} as any, {} as any);
+            const service = new EncounterService(prisma as any, {} as any);
             return { service, tx, prisma };
         };
 
@@ -307,7 +307,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
             } as any);
             const rxSvc = new PrescriptionService(sharedPrisma, docSvc, actorRole);
             const consSvc = new TreatmentConsultationService(sharedPrisma, actorRole, docSvc);
-            const encSvc = new EncounterService(sharedPrisma, {} as any, {} as any);
+            const encSvc = new EncounterService(sharedPrisma, {} as any);
 
             // Step 1: Confirm ICD-10 I20.9
             const finalDiag = await diagSvc.create(encounterId, { icd10Code: 'I20.9', notes: 'Đau thắt ngực' }, doctorUser.userId);
@@ -394,7 +394,7 @@ describe('WF-04 state transitions & E2E scenarios', () => {
                 { prepareWrite: jest.fn().mockResolvedValue({ doctor, encounter: { encounterId, status: encounterStatus } }) } as any,
                 { emit: jest.fn() } as any,
             );
-            const encSvc = new EncounterService(prisma, {} as any, {} as any);
+            const encSvc = new EncounterService(prisma, {} as any);
 
             await orderSvc.create(encounterId, { diagnosisId: 'diag-init', items: [{ serviceId: 'svc-cxr' }] } as any, doctorUser.userId);
             expect(encounterStatus).toBe(EncounterStatus.AWAITING_DIAGNOSTICS);

@@ -55,6 +55,9 @@ export class RuleBasedLabDetector implements LabResultDetector {
     }): string {
         const { parameterName, unit, value, isAbnormal, riskLevel, row } = params;
         const unitStr = unit ? ` ${unit}` : '';
+        if (!row) {
+            return `${parameterName} đo được ${value}${unitStr}, không khớp dải ngưỡng áp dụng nên chưa thể xác định bình thường hay bất thường.`;
+        }
         if (!isAbnormal) {
             return `${parameterName} đo được ${value}${unitStr}, trong khoảng an toàn.`;
         }
@@ -64,8 +67,8 @@ export class RuleBasedLabDetector implements LabResultDetector {
 
     /**
      * Đánh giá NHANH 1 giá trị số chưa lưu (preview realtime cho kết quả OCR) bằng ĐÚNG logic/ngưỡng của detect():
-     * cùng ResultThresholdResolver, cùng evaluateNumeric, cùng buildReason. `noMatchingBand` = có ngưỡng nhưng giá trị rơi vào
-     * KHE HỞ giữa 2 dải (detector sẽ không cảnh báo) — để giao diện nhắc bác sĩ tự đánh giá.
+     * cùng ResultThresholdResolver, cùng evaluateNumeric, cùng buildReason. `noMatchingBand` đánh dấu giá trị không được
+     * phân loại bởi bất kỳ dải ngưỡng nào để giao diện không mặc định kết luận là bình thường.
      */
     async previewNumeric(params: {
         parameterId: string;
