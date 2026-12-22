@@ -76,7 +76,6 @@ export async function seedLabAccount(prisma: PrismaService | PrismaClient): Prom
                 passwordHash: opts.passwordHash,
                 status: 'active',
                 emailVerified: true,
-                mfaEnabled: false,
                 failedLoginAttempts: 0,
                 lockedUntil: null,
                 roleId,
@@ -86,7 +85,6 @@ export async function seedLabAccount(prisma: PrismaService | PrismaClient): Prom
                 passwordHash: opts.passwordHash,
                 status: 'active',
                 emailVerified: true,
-                mfaEnabled: false,
                 roleId,
             },
         });

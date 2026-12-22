@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
+import { IsInt, IsOptional, Max, Min } from 'class-validator';
 
 /**
  * Dùng cho: PATCH /admin/security-settings
@@ -67,12 +67,4 @@ export class UpdateSecurityConfigDto {
     @Min(0, { message: 'lockoutDurationMins phải >= 0' })
     @Max(1440, { message: 'lockoutDurationMins phải <= 1440 (24 giờ)' })
     lockoutDurationMins?: number;
-
-    @ApiPropertyOptional({
-        description: 'Bắt buộc xác thực đa yếu tố (MFA) khi đăng nhập',
-        example: true,
-    })
-    @IsOptional()
-    @IsBoolean({ message: 'mfaRequired phải là boolean' })
-    mfaRequired?: boolean;
 }
