@@ -50,7 +50,6 @@ export class ProfileService {
       email: u.email,
       status: u.status,
       emailVerified: u.emailVerified,
-      mfaEnabled: u.mfaEnabled,
       createdAt: u.createdAt,
       updatedAt: u.updatedAt,
       lastLoginAt: u.lastLoginAt,
@@ -59,7 +58,6 @@ export class ProfileService {
       phoneNumber: u.profile?.phoneNumber,
       avatarUrl: u.profile?.avatarUrl,
       actorRole: u.role?.roleCode?.trim() || 'PATIENT',
-      additionalProfile: u.profile?.additionalProfile,
     }));
   }
 
@@ -81,7 +79,6 @@ export class ProfileService {
       email: user.email,
       status: user.status,
       emailVerified: user.emailVerified,
-      mfaEnabled: user.mfaEnabled,
       createdAt: user.createdAt,
       updatedAt: user.updatedAt,
       lastLoginAt: user.lastLoginAt,
@@ -90,7 +87,6 @@ export class ProfileService {
       phoneNumber: user.profile?.phoneNumber,
       avatarUrl: user.profile?.avatarUrl,
       actorRole: user.role?.roleCode?.trim() || 'PATIENT',
-      additionalProfile: user.profile?.additionalProfile,
     };
   }
 

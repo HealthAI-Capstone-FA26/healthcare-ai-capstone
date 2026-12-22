@@ -1,4 +1,6 @@
 /** Kiểu dữ liệu đi qua 4 bước. */
+import type { BBox } from '../lab-ocr.types';
+
 export interface LocalLine {
     text: string;
     confidence: number; // 0..100
@@ -25,4 +27,6 @@ export interface ExtractedRow {
     unit: string;
     referenceText: string;
     flag: 'H' | 'L' | 'NONE';
+    confidence: number;
+    bbox: BBox;
 }

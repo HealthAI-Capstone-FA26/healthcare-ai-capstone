@@ -24,7 +24,7 @@ import { CurrentUser } from 'src/common/decorators/current-user.decorator';
 export class SecurityConfigController {
     constructor(private readonly securityConfigService: SecurityConfigService) { }
 
-    @ApiOperation({ summary: 'Lấy các thông số bảo mật hiện tại (token TTL, session, lockout, MFA...)' })
+    @ApiOperation({ summary: 'Lấy các thông số bảo mật hiện tại (token TTL, session, lockout)' })
     @ApiOkResponse({ description: 'Cấu hình bảo mật hiện tại' })
     @RequirePermissions('security-config:read:all')
     @Get()

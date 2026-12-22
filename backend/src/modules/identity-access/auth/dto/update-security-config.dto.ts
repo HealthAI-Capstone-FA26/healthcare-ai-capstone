@@ -69,14 +69,6 @@ export class UpdateSecurityConfigDto {
     lockoutDurationMins?: number;
 
     @ApiPropertyOptional({
-        description: 'Bắt buộc xác thực đa yếu tố (MFA) khi đăng nhập',
-        example: true,
-    })
-    @IsOptional()
-    @IsBoolean({ message: 'mfaRequired phải là boolean' })
-    mfaRequired?: boolean;
-
-    @ApiPropertyOptional({
         description: 'Số chỗ extra mỗi ngày cho bệnh nhân walk-in (tính chung toàn phòng khám, dùng ở mọi khung giờ)',
         example: 5,
         minimum: 0,

@@ -80,7 +80,7 @@ const MIN_KEYWORDS = 2;
 const MIN_RECOGNIZED_FIELDS = 3;
 const MIN_AVG_CONFIDENCE_REJECT = 40;
 const WARN_AVG_CONFIDENCE = 60;
-const FIELD_CONF_REVIEW = 70;
+export const FIELD_CONF_REVIEW = 70;
 const FIELD_CONF_REJECT = 35;
 const SLIP_SENSITIVE = new Set(['HGB', 'WBC', 'GLU', 'CREA', 'NA', 'K', 'TC', 'HDLC']);
 
@@ -141,7 +141,7 @@ export function checkPatient(sheet: Pick<ParsedSheet, 'patient'>, ctx: Pick<Vali
         issues.push(issue('warning', 'PATIENT_GENDER_MISMATCH', 'Giới tính trên phiếu khác hồ sơ bệnh nhân — ngưỡng cảnh báo dùng theo HỒ SƠ.'));
     }
     if (!verifiedAny) {
-        issues.push(issue('warning', 'PATIENT_NOT_VERIFIED', 'Không đọc được họ tên/năm sinh trên phiếu để đối chiếu bệnh nhân — KTV tự kiểm tra bằng mắt trước khi lưu.'));
+        issues.push(issue('warning', 'PATIENT_NOT_VERIFIED', 'Chưa thể xác minh bệnh nhân từ họ tên hoặc năm sinh trên phiếu; vui lòng đối chiếu ảnh với hồ sơ trước khi lưu kết quả.'));
     }
     return {
         status: mismatch ? 'mismatch' : verifiedAny ? 'match' : 'unverified',

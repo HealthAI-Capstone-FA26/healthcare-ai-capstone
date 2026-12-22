@@ -407,7 +407,7 @@ export class QueueTicketService {
         appointment: {
           include: {
             patient: true,
-            // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+            // Không include doctor.user: tránh lộ dữ liệu xác thực của bác sĩ ra HTTP
             doctor: true,
             slot: true,
           },
@@ -435,7 +435,7 @@ export class QueueTicketService {
         appointment: {
           include: {
             patient: true,
-            // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+            // Không include doctor.user: tránh lộ dữ liệu xác thực của bác sĩ ra HTTP
             doctor: true,
             slot: true,
             encounter: {

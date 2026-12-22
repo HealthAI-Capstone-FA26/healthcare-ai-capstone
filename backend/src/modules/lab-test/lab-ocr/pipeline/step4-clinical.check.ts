@@ -5,37 +5,11 @@
  *  4.2 Gắn alert theo ngưỡng hệ thống: thực hiện ở LabOcrService qua RuleBasedLabDetector (ngưỡng của bạn, giữ nguyên).
  */
 import { BLOOD_PARAM_BY_CODE, SHEET_KEYWORDS } from '../blood-parameter.catalog';
-import { ValidationContext, ValidationResult, validateBloodLabSheet } from '../blood-lab-sheet.validator';
+import { FIELD_CONF_REVIEW, ValidationContext, ValidationResult, validateBloodLabSheet } from '../blood-lab-sheet.validator';
 import { parseReferenceRange } from '../blood-lab-sheet.parser';
 import { BBox, ParsedSheet, ParsedSheetField, ParsedSheetPatient } from '../lab-ocr.types';
 import { normalizeText, parseDecimal } from '../text-normalize.util';
 import { ExtractedRow, LocalLine } from './pipeline.types';
-
-const UNCONFIRMED = 50; // dưới ngưỡng review (70), trên ngưỡng loại (35)
-
-/** Tìm giá trị của dòng `rawName` trong OCR cục bộ. Trả null nếu không xác nhận được. */
-export function confirmLocally(row: ExtractedRow, value: number, lines: LocalLine[]): LocalLine | null {
-    const name = normalizeText(row.rawName);
-    if (!name) return null;
-    for (const anchor of lines.filter((l) => normalizeText(l.text).includes(name))) {
-        const [, y0, , y1] = anchor.bbox;
-        for (const l of lines) {
-            const cy = (l.bbox[1] + l.bbox[3]) / 2;
-            if (cy < y0 || cy > y1) continue;
-            // cùng khung với tên thì bỏ phần tên trước khi dò số
-            const text = l === anchor ? normalizeText(l.text).replace(name, ' ') : l.text;
-            // chỉ lấy số ĐẦU TIÊN của khung và bỏ các ô KHÔNG phải ô kết quả (nếu không, số trùng hợp ở ô khác sẽ "xác nhận nhầm"):
-            //  - khoảng tham chiếu "3.9 - 6.4"; - giới hạn tham chiếu "< 5.2" / "≤ 200" (trừ khi chính giá trị API cũng là dạng bị chặn);
-            //  - đơn vị luỹ thừa "10^9/L", "10*3/uL", "10³/µL".
-            if (/\d\s*[-–]\s*\d/.test(text)) continue;
-            if (!/^\s*[<>≤≥]/.test(row.valueText) && /^\s*[<>≤≥]/.test(text)) continue;
-            if (/^\s*\d+\s*(?:[\^*x×]|[⁰¹²³⁴-⁹])\s*\d*\s*\//i.test(text) || /^\s*10\s*[\^*]\s*\d/.test(text) || /^\s*10[⁰¹²³⁴-⁹]/.test(text)) continue;
-            const token = /\d[\d.,]*/.exec(text)?.[0].replace(/[.,]$/, '');
-            if (token && parseDecimal(token) === value) return l;
-        }
-    }
-    return null;
-}
 
 /**
  * `referenceGender` = giới tính trong HỒ SƠ bệnh nhân, dùng để chọn khoảng tham chiếu khi phiếu in 2 khoảng "Nam .. / Nữ ..".
@@ -59,9 +33,10 @@ export function toParsedSheet(rows: ExtractedRow[], patient: ParsedSheetPatient,
             if (first.value !== value) duplicates.push({ parameterCode: row.parameterCode, values: [first.value, value] });
             continue;
         }
-        const local = confirmLocally(row, value, tableLines);
-        if (!local) unconfirmed.push(row.parameterCode);
-        const [x0, y0, x1, y1] = local?.bbox ?? [0, 0, 0, 0];
+        if (row.confidence < FIELD_CONF_REVIEW) {
+            unconfirmed.push(row.parameterCode);
+            continue;
+        }
         fields.push({
             parameterCode: row.parameterCode,
             rawName: row.rawName,
@@ -71,8 +46,8 @@ export function toParsedSheet(rows: ExtractedRow[], patient: ParsedSheetPatient,
             rawUnit: row.unit || null,
             sheetFlag: row.flag === 'NONE' ? null : row.flag,
             reference: parseReferenceRange(row.referenceText, referenceGender ?? patient.gender),
-            confidence: local ? local.confidence : UNCONFIRMED,
-            bbox: { x0, y0, x1, y1 },
+            confidence: row.confidence,
+            bbox: row.bbox,
             lineText: `${row.rawName} ${row.valueText} ${row.unit} ${row.referenceText}`.trim(),
         });
     }
@@ -87,14 +62,13 @@ export function toParsedSheet(rows: ExtractedRow[], patient: ParsedSheetPatient,
 
 export function checkClinical(parsed: ParsedSheet, unconfirmed: string[], ctx: ValidationContext): ValidationResult {
     const result = validateBloodLabSheet(parsed, ctx);
-    for (const f of result.fields.filter((x) => unconfirmed.includes(x.parameterCode))) {
-        const issue = {
-            severity: 'warning' as const, code: 'VALUE_NOT_CONFIRMED_LOCALLY', parameterCode: f.parameterCode,
-            message: 'OCR cục bộ không thấy giá trị này trên cùng hàng — đối chiếu kỹ với ảnh.',
-        };
-        f.issues.push(issue);
-        result.issues.push(issue);
-        if (f.status === 'ok') f.status = 'needs_review';
+    const omitted = [...new Set(unconfirmed)];
+    if (omitted.length > 0) {
+        result.issues.unshift({
+            severity: 'warning',
+            code: 'UNCONFIRMED_VALUES_OMITTED',
+            message: `Không tự điền ${omitted.length} giá trị OCR (${omitted.join(', ')}) vì độ tin cậy của ô kết quả dưới ${FIELD_CONF_REVIEW}%.`,
+        });
     }
     return result;
 }
