@@ -32,7 +32,7 @@ export class AppointmentController {
   @Post()
   @RequirePermissions(`${Resource.APPOINTMENT}:${Action.CREATE}:${Scope.OWN}`)
   @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @ApiOperation({ summary: 'Đặt lịch online trả trước: pending + invoice + QR; giữ chỗ khi tiền về' })
+  @ApiOperation({ summary: 'Đặt lịch online qua 1 slot còn trống và tạo hoá đơn phí khám để thanh toán online' })
   create(@Body() dto: CreateAppointmentDto, @CurrentUser() user: RequestUser) {
     return this.appointmentService.createOnline(dto, user);
   }

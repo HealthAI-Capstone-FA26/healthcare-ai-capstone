@@ -2,8 +2,11 @@ import { BadRequestException, ConflictException, Injectable, Logger, NotFoundExc
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RedisService } from '../../../../redis/redis.service';
+import { MailService } from '../../../platform/mail/mail.service';
 import { PaymentService } from '../../../payment/payment/payment.service';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
+import { generateOtp, hashOtp, otpExpiryDate } from '../../../identity-access/auth/common/otp.util';
+import { assertOtpValid } from '../../../identity-access/auth/common/otp-validation.util';
 import { AppointmentStatus } from '../../../../common/utils/appointment-status.util';
 import { assertSlotOpenForOnline } from '../../../../common/utils/online-prepay.util';
 import { verifyGuestToken } from '../../../../common/utils/guest-token.util';
@@ -11,6 +14,8 @@ import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock
 import { PatientService } from '../patient/patient.service';
 import { AppointmentPriority } from './dto/create-appointment.dto';
 import { GuestBookingDto } from './dto/guest-booking.dto';
+import { GuestVerifyOtpDto } from './dto/guest-verify-otp.dto';
+import { GuestAppointmentOtpStore } from './guest-appointment-otp.store';
 import {
   BOOKING_EMAIL_TTL_SECONDS,
   bookingEmailKey,
@@ -19,6 +24,8 @@ import {
 } from './booking-access.util';
 
 const APPOINTMENT_CODE_PREFIX = 'LH';
+const GUEST_OTP_RATE_LIMIT = 5;
+const GUEST_OTP_RATE_LIMIT_WINDOW_SECONDS = 10 * 60; // 10 phút
 
 function normalizeFullName(name: string): string {
   return name.normalize('NFC').trim().replace(/\s+/g, ' ').toLowerCase();
@@ -32,11 +39,99 @@ export class GuestAppointmentService {
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
     private readonly configService: ConfigService,
+    private readonly mailService: MailService,
+    private readonly guestOtpStore: GuestAppointmentOtpStore,
     private readonly patientService: PatientService,
     private readonly paymentService: PaymentService,
-  ) { }
+  ) {}
 
-  // POST /appointments/guest — tạo lịch 'pending' CHƯA giữ chỗ, lập invoice, trả QR + accessToken.
+  private getOtpExpiryMinutes(): number {
+    return Number(this.configService.get<string>('OTP_EXPIRES_MINUTES') ?? 5);
+  }
+
+  private async enforceRateLimit(phoneNumber: string) {
+    const client = this.redis.getClient();
+    const key = `guest-appointment-otp-rl:${phoneNumber}`;
+
+    const attempts = await client.incr(key);
+    if (attempts === 1) {
+      await client.expire(key, GUEST_OTP_RATE_LIMIT_WINDOW_SECONDS);
+    }
+    if (attempts > GUEST_OTP_RATE_LIMIT) {
+      throw new BadRequestException('Bạn thao tác quá nhiều lần, vui lòng thử lại sau ít phút');
+    }
+  }
+
+  // POST /appointments/guest/request-otp — Bước 1: validate slot + CCCD, lưu tạm thông tin đặt lịch và gửi OTP qua email.
+  async requestOtp(dto: GuestBookingDto) {
+    requireGuestTokenSecret(this.configService);
+
+    const slot = await this.prisma.appointmentSlot.findUnique({
+      where: { slotId: dto.slotId },
+      include: { schedule: true },
+    });
+    assertSlotOpenForOnline(slot, dto.doctorId);
+
+    const identityNumber = dto.identityNumber.trim();
+    const existing = await this.prisma.patient.findUnique({ where: { identityNumber } });
+    if (existing && normalizeFullName(existing.fullName) !== normalizeFullName(dto.fullName)) {
+      throw new ConflictException('Số CCCD đã tồn tại với họ tên khác, vui lòng kiểm tra lại thông tin');
+    }
+
+    await this.enforceRateLimit(dto.phoneNumber);
+
+    const otp = generateOtp();
+    const otpCodeHash = await hashOtp(otp);
+    const otpExpiresAt = otpExpiryDate(this.getOtpExpiryMinutes());
+
+    await this.guestOtpStore.upsert(GuestAppointmentOtpStore.id(dto.phoneNumber), {
+      phoneNumber: dto.phoneNumber,
+      email: dto.email,
+      appointmentData: dto,
+      otpCodeHash,
+      otpExpiresAt,
+    });
+
+    await this.mailService.sendGuestAppointmentOtpMail(dto.email, otp);
+
+    return {
+      message: `Đã gửi mã OTP xác thực tới email ${dto.email}`,
+      email: dto.email,
+    };
+  }
+
+  // POST /appointments/guest/verify-otp — Bước 2: xác thực OTP qua email -> tạo lịch pending, invoice, QR PayOS + accessToken.
+  async verifyOtp(dto: GuestVerifyOtpDto) {
+    const otpId = GuestAppointmentOtpStore.id(dto.phoneNumber);
+    const pending = await this.guestOtpStore.find(otpId);
+    if (!pending) {
+      throw new BadRequestException('Không tìm thấy yêu cầu xác thực, vui lòng gửi lại mã OTP');
+    }
+
+    await assertOtpValid(
+      pending,
+      dto.otp,
+      {
+        expired: 'Mã OTP đã hết hạn, vui lòng gửi lại mã OTP',
+        maxAttemptsExceeded: 'Bạn đã nhập sai OTP quá số lần cho phép, vui lòng gửi lại mã OTP',
+        invalidOtp: 'Mã OTP không chính xác',
+      },
+      {
+        onExpiredOrMaxAttempts: () => this.guestOtpStore.delete(otpId),
+        onWrongAttempt: () => this.guestOtpStore.incrementAttempts(otpId).then(() => undefined),
+      },
+    );
+
+    if (dto.email && dto.email.toLowerCase() !== pending.email.toLowerCase()) {
+      throw new BadRequestException('Email không trùng với email đã dùng để gửi yêu cầu OTP');
+    }
+
+    const booked = await this.book(pending.appointmentData);
+    await this.guestOtpStore.delete(otpId);
+    return booked;
+  }
+
+  // Tạo lịch 'pending' CHƯA giữ chỗ, lập invoice, trả QR + accessToken (được gọi sau khi verify-otp thành công).
   async book(dto: GuestBookingDto) {
     const secret = requireGuestTokenSecret(this.configService); // thiếu cấu hình thì dừng trước khi tạo gì
 

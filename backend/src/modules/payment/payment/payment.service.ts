@@ -38,6 +38,7 @@ import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../common/constants/acto
 import { CreateCashPaymentDto } from './dtos/create-cash-payment.dto';
 import { ConfirmCashPaymentDto } from './dtos/confirm-cash-payment.dto';
 import { CreateBankTransferPaymentDto } from './dtos/create-bank-transfer-payment.dto';
+import { CreateGuestBankTransferPaymentDto } from './dtos/create-guest-bank-transfer-payment.dto';
 import { PayOsWebhookDto } from './dtos/payos-webhook.dto';
 import { PAYMENT_GATEWAY_PORT, PaymentGatewayPort } from './ports/payment-gateway.port';
 
@@ -189,6 +190,75 @@ export class PaymentService {
       }
     }
 
+    return this.createPayOsBankTransferForInvoice(invoice);
+  }
+
+  /**
+   * POST /payments/bank-transfer/guest — Khách vãng lai (không có JWT) tạo link/QR thanh toán PayOS
+   * cho hoá đơn đặt lịch online vừa tạo sau khi xác thực OTP. Xác thực bằng cặp (invoiceId + appointmentCode).
+   */
+  async createGuestBankTransferPayment(dto: CreateGuestBankTransferPaymentDto) {
+    const invoice = await this.invoiceService.findById(dto.invoiceId);
+    if (!invoice.appointmentId) {
+      throw new ForbiddenException('Hoá đơn này không gắn với lịch hẹn đặt online của khách vãng lai.');
+    }
+
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId: invoice.appointmentId },
+      select: { appointmentCode: true, bookingChannel: true, bookedByUserId: true },
+    });
+
+    if (
+      !appointment ||
+      appointment.bookingChannel !== 'online' ||
+      appointment.bookedByUserId !== null ||
+      appointment.appointmentCode !== dto.appointmentCode.trim()
+    ) {
+      throw new ForbiddenException('Mã lịch hẹn không khớp hoặc không phải lịch đặt online của khách vãng lai.');
+    }
+
+    return this.createPayOsBankTransferForInvoice(invoice);
+  }
+
+  /**
+   * GET /payments/bank-transfer/guest/:id?appointmentCode=... — Khách vãng lai kiểm tra trạng thái thanh toán.
+   */
+  async getGuestPaymentById(paymentId: string, appointmentCode: string) {
+    if (!appointmentCode?.trim()) {
+      throw new BadRequestException('Cần cung cấp appointmentCode để tra cứu giao dịch thanh toán.');
+    }
+
+    const payment = await this.prisma.payment.findUnique({
+      where: { paymentId },
+      include: {
+        invoice: {
+          include: {
+            appointment: {
+              select: { appointmentCode: true, bookingChannel: true, bookedByUserId: true },
+            },
+          },
+        },
+      },
+    });
+
+    if (!payment) {
+      throw new NotFoundException(`Không tìm thấy giao dịch thanh toán ${paymentId}`);
+    }
+
+    const appointment = payment.invoice.appointment;
+    if (
+      !appointment ||
+      appointment.bookingChannel !== 'online' ||
+      appointment.bookedByUserId !== null ||
+      appointment.appointmentCode !== appointmentCode.trim()
+    ) {
+      throw new ForbiddenException('Mã lịch hẹn không khớp với giao dịch thanh toán này.');
+    }
+
+    return this.getById(paymentId);
+  }
+
+  private async createPayOsBankTransferForInvoice(invoice: Awaited<ReturnType<InvoiceService['findById']>>) {
     if (invoice.status !== 'pending') {
       throw new BadRequestException(
         `Chỉ có thể thanh toán hoá đơn đang ở trạng thái 'pending', hoá đơn này đang '${invoice.status}'.`,

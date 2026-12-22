@@ -5,6 +5,7 @@ import { AppointmentService } from './appointment/appointment.service';
 import { AppointmentCheckInService } from './appointment/appointment-check-in.service';
 import { GuestAppointmentController } from './appointment/guest-appointment.controller';
 import { GuestAppointmentService } from './appointment/guest-appointment.service';
+import { GuestAppointmentOtpStore } from './appointment/guest-appointment-otp.store';
 import { StuckPaymentService } from './appointment/stuck-payment.service';
 import { BookingConfirmationListener } from './appointment/booking-confirmation.listener';
 
@@ -62,6 +63,7 @@ import { PaymentModule } from '../../payment/payment.module'; // InvoiceService:
     AppointmentService,
     AppointmentCheckInService,
     GuestAppointmentService,
+    GuestAppointmentOtpStore,
     StuckPaymentService,
     BookingConfirmationListener, // mail bill + giấy hẹn sau khi trả trước
     QueueTicketService,

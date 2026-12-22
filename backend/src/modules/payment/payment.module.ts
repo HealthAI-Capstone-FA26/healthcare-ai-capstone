@@ -16,6 +16,7 @@ import { InvoicePaidListener } from './invoice/listeners/invoice-paid.listener';
 
 import { PaymentController } from './payment/payment.controller';
 import { PaymentWebhookController } from './payment/payment-webhook.controller';
+import { GuestPaymentController } from './payment/guest-payment.controller';
 import { PaymentService } from './payment/payment.service';
 import { PaymentReconciliationCron } from './payment/payment-reconciliation.cron';
 import {
@@ -50,7 +51,13 @@ import { NotificationDispatcherService } from './notification/notification-dispa
  */
 @Module({
   imports: [UserModule, LabTestModule],
-  controllers: [ExaminationFeeController, InvoiceController, PaymentController, PaymentWebhookController],
+  controllers: [
+    ExaminationFeeController,
+    InvoiceController,
+    PaymentController,
+    PaymentWebhookController,
+    GuestPaymentController,
+  ],
   providers: [
     PrismaService,
     ExaminationFeeService,

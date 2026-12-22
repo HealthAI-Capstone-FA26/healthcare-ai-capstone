@@ -513,9 +513,9 @@ export class AppointmentService {
       const currentInTx =
         typeof tx.appointment?.findUnique === 'function'
           ? await tx.appointment.findUnique({
-              where: { appointmentId },
-              select: { slotId: true, seatCounted: true },
-            })
+            where: { appointmentId },
+            select: { slotId: true, seatCounted: true },
+          })
           : null;
       const effectiveSlotId = currentInTx ? currentInTx.slotId : appointment.slotId;
       const effectiveSeatCounted = currentInTx ? currentInTx.seatCounted : appointment.seatCounted;

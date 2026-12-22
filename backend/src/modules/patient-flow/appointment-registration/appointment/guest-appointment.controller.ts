@@ -1,15 +1,17 @@
-import { Body, Controller, Post, UploadedFile, UseInterceptors } from '@nestjs/common';
+import { BadRequestException, Body, Controller, Post, UploadedFile, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { ApiBody, ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { paymentProofUploadConfig } from '../../../../common/configs/upload.config';
 import { GuestAppointmentService } from './guest-appointment.service';
 import { StuckPaymentService } from './stuck-payment.service';
 import { GuestBookingDto } from './dto/guest-booking.dto';
+import { GuestVerifyOtpDto } from './dto/guest-verify-otp.dto';
 import { GuestPaymentQrDto } from './dto/guest-payment-qr.dto';
 import { UploadPaymentProofDto } from './dto/upload-payment-proof.dto';
 
 // Đặt lịch cho khách vãng lai (chưa có tài khoản) — KHÔNG gắn JwtAuthGuard, ai cũng gọi được.
-// Flow: đặt lịch (pending, chưa giữ chỗ) -> trả QR -> tiền về thì tự 'confirmed' + gửi mail giấy hẹn.
+// Flow: request-otp (nhập thông tin đặt lịch + email nhận OTP) -> verify-otp (xác thực OTP -> tạo lịch pending,
+// invoice, QR PayOS và accessToken) -> tiền về thì tự 'confirmed' + gửi mail giấy hẹn.
 @ApiTags('Guest Appointment')
 @Controller('appointments/guest')
 export class GuestAppointmentController {
@@ -18,12 +20,32 @@ export class GuestAppointmentController {
     private readonly stuckPaymentService: StuckPaymentService,
   ) {}
 
+  @Post('request-otp')
+  @ApiOperation({
+    summary:
+      'Bước 1: Khách vãng lai nhập thông tin đặt lịch + email để nhận mã OTP xác thực qua email',
+  })
+  requestOtp(@Body() dto: GuestBookingDto) {
+    return this.guestAppointmentService.requestOtp(dto);
+  }
+
+  @Post('verify-otp')
+  @ApiOperation({
+    summary:
+      'Bước 2: Nhập OTP để xác nhận — verify đúng sẽ tạo lịch pending, invoice, QR PayOS và accessToken',
+  })
+  verifyOtp(@Body() dto: GuestVerifyOtpDto) {
+    return this.guestAppointmentService.verifyOtp(dto);
+  }
+
   @Post()
   @ApiOperation({
-    summary: 'Đặt lịch trả trước: trả lịch pending, invoice, QR PayOS (hoặc QR tĩnh) và accessToken',
+    summary: 'Đã ngưng đặt trực tiếp — khách vãng lai bắt buộc xác thực OTP qua email (request-otp -> verify-otp)',
   })
-  book(@Body() dto: GuestBookingDto) {
-    return this.guestAppointmentService.book(dto);
+  book(@Body() _dto: GuestBookingDto) {
+    throw new BadRequestException(
+      'Đặt lịch online cho khách vãng lai yêu cầu xác thực OTP qua email. Vui lòng gọi POST /appointments/guest/request-otp rồi POST /appointments/guest/verify-otp',
+    );
   }
 
   @Post('payment-qr')
