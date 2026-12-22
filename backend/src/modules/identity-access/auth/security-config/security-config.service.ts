@@ -9,6 +9,8 @@ export interface SecurityConfig {
   maxSessionHours: number;
   maxLoginAttempts: number;
   lockoutDurationMins: number;
+  extraSlotCapacity: number; // số chỗ extra walk-in mỗi ngày
+  extraSlotBlock: boolean; // true = khoá, không cấp vé extra mới
 }
 
 // Đọc cấu hình bảo mật từ bảng security_settings (admin có thể chỉnh),
@@ -32,6 +34,8 @@ export class SecurityConfigService {
         maxSessionHours: setting.maxSessionHours,
         maxLoginAttempts: setting.maxLoginAttempts,
         lockoutDurationMins: setting.lockoutDurationMins,
+        extraSlotCapacity: setting.extraSlotCapacity,
+        extraSlotBlock: setting.extraSlotBlock,
       };
     }
 
@@ -41,6 +45,8 @@ export class SecurityConfigService {
       maxSessionHours: Number(this.configService.get('MAX_SESSION_HOURS') ?? 8),
       maxLoginAttempts: Number(this.configService.get('MAX_LOGIN_ATTEMPTS') ?? 5),
       lockoutDurationMins: Number(this.configService.get('LOCKOUT_DURATION_MINUTES') ?? 15),
+      extraSlotCapacity: 0,
+      extraSlotBlock: true,
     };
   }
 
@@ -61,6 +67,8 @@ export class SecurityConfigService {
           maxSessionHours: dto.maxSessionHours ?? existing.maxSessionHours,
           maxLoginAttempts: dto.maxLoginAttempts ?? existing.maxLoginAttempts,
           lockoutDurationMins: dto.lockoutDurationMins ?? existing.lockoutDurationMins,
+          extraSlotCapacity: dto.extraSlotCapacity ?? existing.extraSlotCapacity,
+          extraSlotBlock: dto.extraSlotBlock ?? existing.extraSlotBlock,
         },
       });
 
@@ -70,6 +78,8 @@ export class SecurityConfigService {
         maxSessionHours: updated.maxSessionHours,
         maxLoginAttempts: updated.maxLoginAttempts,
         lockoutDurationMins: updated.lockoutDurationMins,
+        extraSlotCapacity: updated.extraSlotCapacity,
+        extraSlotBlock: updated.extraSlotBlock,
       };
     }
 
@@ -82,6 +92,8 @@ export class SecurityConfigService {
         maxSessionHours: dto.maxSessionHours ?? defaults.maxSessionHours,
         maxLoginAttempts: dto.maxLoginAttempts ?? defaults.maxLoginAttempts,
         lockoutDurationMins: dto.lockoutDurationMins ?? defaults.lockoutDurationMins,
+        extraSlotCapacity: dto.extraSlotCapacity ?? defaults.extraSlotCapacity,
+        extraSlotBlock: dto.extraSlotBlock ?? defaults.extraSlotBlock,
         updatedByUser: {
           connect: { userId: userId }, // Đảm bảo truyền userId của Admin đang gọi API này
         }
@@ -94,6 +106,8 @@ export class SecurityConfigService {
       maxSessionHours: created.maxSessionHours,
       maxLoginAttempts: created.maxLoginAttempts,
       lockoutDurationMins: created.lockoutDurationMins,
+      extraSlotCapacity: created.extraSlotCapacity,
+      extraSlotBlock: created.extraSlotBlock,
     };
   }
 }

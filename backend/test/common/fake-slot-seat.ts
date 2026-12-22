@@ -11,15 +11,20 @@ export function installFakeSlotSeat(prisma: any, slots: Record<string, FakeSlotR
     const sql = strings.join('?');
     const row = slots[slotId];
     if (!row) return [];
-    if (sql.includes('booked_count + 1')) {
+    if (sql.includes("IN ('free', 'full')")) {
+      // reserveExtraSlotSeat: giữ được khi free/full, được vượt capacity; full khi chạm/vượt capacity
+      if (row.status !== 'free' && row.status !== 'full') return [];
+      row.bookedCount += 1;
+      if (row.bookedCount >= row.capacity) row.status = 'full';
+    } else if (sql.includes('booked_count + 1')) {
       // reserveSlotSeat: chỉ giữ được khi free và còn chỗ
       if (row.status !== 'free' || row.bookedCount >= row.capacity) return [];
       row.bookedCount += 1;
       if (row.bookedCount >= row.capacity) row.status = 'full';
     } else {
-      // releaseSlotSeat: không xuống dưới 0, full -> free, blocked/cancelled giữ nguyên
+      // releaseSlotSeat: không xuống dưới 0, full -> free chỉ khi bookedCount sau giảm < capacity, blocked/cancelled giữ nguyên
       row.bookedCount = Math.max(row.bookedCount - 1, 0);
-      if (row.status === 'full') row.status = 'free';
+      if (row.status === 'full' && row.bookedCount < row.capacity) row.status = 'free';
     }
     return [{ slot_id: slotId, booked_count: row.bookedCount, capacity: row.capacity, status: row.status }];
   });
