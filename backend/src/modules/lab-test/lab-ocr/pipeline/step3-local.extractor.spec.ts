@@ -1,9 +1,9 @@
 import { extractLocalRows } from './step3-local.extractor';
 import { LocalLine } from './pipeline.types';
 
-const line = (text: string, x0: number, y0: number, x1: number, y1: number): LocalLine => ({
+const line = (text: string, x0: number, y0: number, x1: number, y1: number, confidence = 95): LocalLine => ({
     text,
-    confidence: 95,
+    confidence,
     bbox: [x0, y0, x1, y1],
 });
 
@@ -33,6 +33,8 @@ describe('extractLocalRows', () => {
                 unit: 'mmol/L',
                 referenceText: '3.9 - 6.4',
                 flag: 'H',
+                confidence: 95,
+                bbox: { x0: 600, y0: 162, x1: 700, y1: 182 },
             },
             {
                 parameterCode: 'HGB',
@@ -41,8 +43,21 @@ describe('extractLocalRows', () => {
                 unit: 'g/dL',
                 referenceText: '12.0 - 16.0',
                 flag: 'NONE',
+                confidence: 95,
+                bbox: { x0: 600, y0: 205, x1: 700, y1: 225 },
             },
         ]);
+    });
+
+    it('uses the result cell confidence instead of the average confidence of the whole row', () => {
+        const rows = extractLocalRows([
+            line('Glucose', 100, 160, 450, 180),
+            line('5.2', 600, 162, 700, 182, 55),
+            line('mmol/L', 850, 160, 1000, 180),
+            line('3.9 - 6.4', 1150, 160, 1450, 180),
+        ]);
+
+        expect(rows[0]).toMatchObject({ parameterCode: 'GLU', confidence: 55, bbox: { x0: 600, y0: 162, x1: 700, y1: 182 } });
     });
 
     it('ignores rows that do not match a supported lab parameter', () => {

@@ -34,6 +34,10 @@ class PiiRemainsError(Exception):
 class TooMuchMaskedError(Exception):
     """Ảnh sau khi che gần như đen -> không còn giá trị phân loại; caller coi như 'không kiểm tra được'."""
 
+    def __init__(self, fraction: float):
+        super().__init__()
+        self.fraction = fraction
+
 
 def decode(data: bytes):
     arr = np.frombuffer(data, np.uint8)
@@ -83,9 +87,11 @@ def has_text(line) -> bool:
     return chars >= MIN_TEXT_CHARS and line["confidence"] >= MIN_TEXT_CONF
 
 
-def masked_fraction(img) -> float:
-    """Tỉ lệ pixel đen tuyệt đối (ước lượng phần đã bị che; ảnh X-quang gốc hiếm khi có nhiều pixel đen hẳn)."""
-    return float(np.count_nonzero(img.max(axis=2) == 0)) / (img.shape[0] * img.shape[1])
+def masked_fraction(img, original) -> float:
+    """Tỉ lệ pixel nội dung bị chuyển thành đen, không tính vùng đen vốn có trong ảnh X-quang."""
+    was_visible = np.any(original != 0, axis=2)
+    is_masked = img.max(axis=2) == 0
+    return float(np.count_nonzero(was_visible & is_masked)) / (img.shape[0] * img.shape[1])
 
 
 def redact_medical_image(data: bytes, detect_bboxes, read_lines, *, top=0.12, bottom=0.10, side=0.05,
@@ -95,6 +101,7 @@ def redact_medical_image(data: bytes, detect_bboxes, read_lines, *, top=0.12, bo
     Trả (jpeg_bytes, stats). Ném ValueError('IMAGE_INVALID') / PiiRemainsError."""
     img = decode(data)
     h, w = img.shape[:2]
+    original = img.copy()
     pad = max(8, round(0.008 * max(h, w)))
     stats = {"edgeBands": 0, "codesMasked": 0, "textBoxesMasked": 0, "oversizeBoxesSkipped": 0, "verifyRounds": 0}
 
@@ -124,9 +131,9 @@ def redact_medical_image(data: bytes, detect_bboxes, read_lines, *, top=0.12, bo
         stats["textBoxesMasked"] += len(residual)
         img = mask(img, [padded(l["bbox"], pad * 2) for l in residual])
 
-    stats["maskedFraction"] = round(masked_fraction(img), 3)
+    stats["maskedFraction"] = round(masked_fraction(img, original), 3)
     if stats["maskedFraction"] > MAX_MASKED_FRACTION:
-        raise TooMuchMaskedError()
+        raise TooMuchMaskedError(stats["maskedFraction"])
     gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
     side_now = max(gray.shape)
     if side_now > out_side:
