@@ -1,6 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { PrismaPg } from '@prisma/adapter-pg';
-import { releaseSlotSeat, reserveSlotSeat } from '../../src/common/utils/slot-seat.util';
+import { releaseSlotSeat, reserveExtraSlotSeat, reserveSlotSeat } from '../../src/common/utils/slot-seat.util';
 
 /**
  * Kiểm chứng câu SQL thật của reserveSlotSeat/releaseSlotSeat trên Postgres, gồm cả đặt đồng thời.
@@ -81,6 +81,24 @@ maybeDescribe('slot-seat.util (Postgres thật)', () => {
     const results = await Promise.all(Array.from({ length: 30 }, () => reserve(id)));
     expect(results.filter(Boolean)).toHaveLength(3);
     expect(await readSlot(id)).toMatchObject({ booked_count: 10, status: 'full' });
+  });
+
+  const reserveExtra = (id: string) => prisma.$transaction((tx) => reserveExtraSlotSeat(tx, id));
+
+  it('reserveExtra: vượt capacity được, giữ full; slot blocked/cancelled -> null', async () => {
+    const full = await newSlot(10, 10, 'full');
+    const blocked = await newSlot(10, 3, 'blocked');
+    const cancelled = await newSlot(10, 3, 'cancelled');
+    expect(await reserveExtra(full)).toMatchObject({ bookedCount: 11, capacity: 10, status: 'full' });
+    expect(await reserveExtra(blocked)).toBeNull();
+    expect(await reserveExtra(cancelled)).toBeNull();
+    expect(await readSlot(blocked)).toMatchObject({ booked_count: 3, status: 'blocked' });
+  });
+
+  it('release: slot 11/10 trả 1 chỗ -> 10/10 vẫn full; trả tiếp -> 9/10 về free', async () => {
+    const id = await newSlot(10, 11, 'full');
+    expect(await release(id)).toMatchObject({ bookedCount: 10, status: 'full' });
+    expect(await release(id)).toMatchObject({ bookedCount: 9, status: 'free' });
   });
 
   it('release: giảm bookedCount và đưa full về free', async () => {

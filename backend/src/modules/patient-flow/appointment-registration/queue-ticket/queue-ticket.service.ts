@@ -26,7 +26,7 @@ import {
 import { combineDateWithTimeOfDay } from '../../../../common/utils/schedule-time.util';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
-import { reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
+import { reserveExtraSlotSeat, reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
 import { combineDateAndTime, getDaySlotWindows } from '../../../../common/constants/schedule-session.constants';
 import { AuditLogService } from '../../../platform/audit-log/audit-log.service';
 import { AUDIT_ACTION } from '../../../platform/audit-log/audit-log.constants';
@@ -138,22 +138,23 @@ export class QueueTicketService {
 
       const current = windows[currentIndex];
       let chosen = current;
+      let isExtraSlot = false;
       if ((await this.countSeatsLeftInWindow(tx, ticketDate, current.start)) <= 0) {
         const next = windows[currentIndex + 1];
         const closeToNext = next && next.start.getTime() - nowMs <= NEXT_WINDOW_LOOKAHEAD_MS;
-        if (
-          !next ||
-          !closeToNext ||
-          (await this.countSeatsLeftInWindow(tx, ticketDate, next.start)) <= 0
-        ) {
+        if (next && closeToNext && (await this.countSeatsLeftInWindow(tx, ticketDate, next.start)) > 0) {
+          chosen = next;
+        } else if (await this.canIssueExtraTicket(tx, ticketDate, current.start)) {
+          // Khung hiện tại đầy, không nhận được khung kế tiếp -> cấp vé dùng chỗ extra của khung hiện tại.
+          isExtraSlot = true;
+        } else {
           throw new ConflictException(
             'Khung giờ hiện tại đã hết chỗ và chưa thể nhận số của khung giờ kế tiếp, vui lòng liên hệ quầy tiếp đón',
           );
         }
-        chosen = next;
       }
 
-      const created = await this.createTicket(tx, QueueTicketPrefix.AT_HOSPITAL, null, chosen.start);
+      const created = await this.createTicket(tx, QueueTicketPrefix.AT_HOSPITAL, null, chosen.start, isExtraSlot);
       return { ticket: created, slotEndTime: chosen.end };
     });
     await this.emitQueueEvent(QUEUE_TICKET_EVENT.ISSUED, ticket);
@@ -181,11 +182,73 @@ export class QueueTicketService {
         select: { capacity: true, bookedCount: true },
       }),
       tx.queueTicket.count({
-        where: { ticketDate, slotStartTime, status: { in: SEAT_HOLDING_TICKET_STATUSES } },
+        // Vé extra không chiếm chỗ thường của khung
+        where: { ticketDate, slotStartTime, isExtraSlot: false, status: { in: SEAT_HOLDING_TICKET_STATUSES } },
       }),
     ]);
     const freeSeats = slots.reduce((sum, s) => sum + Math.max(0, s.capacity - s.bookedCount), 0);
     return freeSeats - holdingTickets;
+  }
+
+  // Số chỗ extra còn lại trong ngày = max(0, k - số vé extra trong ngày). Không tính vé đã huỷ hoặc vé có
+  // appointment đã huỷ (đếm trực tiếp từ queue_tickets, không có cột "đã dùng"). Gọi sau advisory lock theo ngày.
+  private async countExtraSeatsLeft(tx: Prisma.TransactionClient, ticketDate: Date, capacity: number): Promise<number> {
+    const used = await tx.queueTicket.count({
+      where: {
+        ticketDate,
+        isExtraSlot: true,
+        status: { not: QueueTicketStatus.CANCELLED },
+        OR: [{ appointmentId: null }, { appointment: { status: { not: AppointmentStatus.CANCELLED } } }],
+      },
+    });
+    return Math.max(0, capacity - used);
+  }
+
+  // Có được cấp vé extra không: đang mở (extraSlotBlock = false), còn chỗ extra, và khung hiện tại có ít nhất
+  // 1 slot không blocked/cancelled của bác sĩ đang active. Đọc cấu hình trong cùng transaction với lúc đếm.
+  private async canIssueExtraTicket(
+    tx: Prisma.TransactionClient,
+    ticketDate: Date,
+    slotStartTime: Date,
+  ): Promise<boolean> {
+    const setting = await tx.securitySetting.findFirst({
+      orderBy: { updatedAt: 'desc' },
+      select: { extraSlotCapacity: true, extraSlotBlock: true },
+    });
+    if (!setting || setting.extraSlotBlock || setting.extraSlotCapacity <= 0) return false;
+    if ((await this.countExtraSeatsLeft(tx, ticketDate, setting.extraSlotCapacity)) <= 0) return false;
+    const slots = await this.listExtraSlotsForWindow(tx, slotStartTime);
+    return slots.length > 0;
+  }
+
+  // Slot dùng được cho vé extra: free hoặc full (loại blocked/cancelled), schedule active, bác sĩ active.
+  private async listExtraSlotsForWindow(
+    client: Prisma.TransactionClient | PrismaService,
+    slotStartTime: Date,
+  ): Promise<AvailableDoctorSlot[]> {
+    const slots = await client.appointmentSlot.findMany({
+      where: {
+        slotStartTime,
+        status: { in: ['free', 'full'] },
+        schedule: { status: 'active', doctor: { isActive: true } },
+      },
+      include: {
+        schedule: {
+          select: {
+            doctorId: true,
+            doctor: { select: { doctorCode: true, fullName: true, title: true } },
+          },
+        },
+      },
+    });
+    return slots
+      .map((s) => ({
+        doctorId: s.schedule.doctorId,
+        slotId: s.slotId,
+        remainingSeats: Math.max(0, s.capacity - s.bookedCount),
+        doctor: s.schedule.doctor,
+      }))
+      .sort((a, b) => a.doctor.doctorCode.localeCompare(b.doctor.doctorCode));
   }
 
   // Slot còn chỗ đúng khung giờ của vé: bác sĩ active, schedule chưa huỷ, slot free và bookedCount < capacity.
@@ -224,12 +287,14 @@ export class QueueTicketService {
   async getAvailableDoctors(ticketId: string): Promise<AvailableDoctorSlot[]> {
     const ticket = await this.prisma.queueTicket.findUnique({
       where: { ticketId },
-      select: { slotStartTime: true },
+      select: { slotStartTime: true, isExtraSlot: true },
     });
     if (!ticket) {
       throw new NotFoundException('Không tìm thấy số thứ tự');
     }
     if (!ticket.slotStartTime) return [];
+    // Vé extra: liệt kê cả slot free và full
+    if (ticket.isExtraSlot) return this.listExtraSlotsForWindow(this.prisma, ticket.slotStartTime);
     return this.listAvailableSlotsForWindow(this.prisma, ticket.slotStartTime);
   }
 
@@ -260,6 +325,7 @@ export class QueueTicketService {
     prefix: QueueTicketPrefix,
     appointmentId: string | null,
     slotStartTime: Date | null = null,
+    isExtraSlot = false,
   ): Promise<QueueTicket> {
     // Ticket luôn đại diện cho hàng đợi CỦA NGÀY BỆNH NHÂN THẬT SỰ CÓ MẶT tại khoa, không phải
     // ngày tạo appointment. Với at_hospital 2 mốc này trùng nhau (tạo lúc nào đến lúc đó) nên
@@ -284,6 +350,7 @@ export class QueueTicketService {
             ticketNumber,
             status: QueueTicketStatus.WAITING,
             slotStartTime,
+            isExtraSlot,
           },
         });
       } catch (error) {
@@ -758,14 +825,19 @@ export class QueueTicketService {
         // trước khi tạo gì khác (hết chỗ -> ném lỗi và rollback toàn bộ transaction).
         let reservedSlot: { slotId: string; slotStartTime: Date } | null = null;
         if (windowStart) {
-          const available = await this.listAvailableSlotsForWindow(tx, windowStart);
+          const available = ticket.isExtraSlot
+            ? await this.listExtraSlotsForWindow(tx, windowStart)
+            : await this.listAvailableSlotsForWindow(tx, windowStart);
           const target = available.find((a) => a.doctorId === doctorId);
           if (!target) {
             throw new ConflictException(
               'Bác sĩ này không còn chỗ trong khung giờ của số thứ tự, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
             );
           }
-          const reserved = await reserveSlotSeat(tx, target.slotId);
+          // Vé extra giữ chỗ được vượt capacity; không phụ thuộc cấu hình hiện tại (vé đã cấp vẫn được khám dù đã khoá/giảm k).
+          const reserved = ticket.isExtraSlot
+            ? await reserveExtraSlotSeat(tx, target.slotId)
+            : await reserveSlotSeat(tx, target.slotId);
           if (!reserved) {
             throw new ConflictException(
               'Slot của bác sĩ vừa hết chỗ, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',

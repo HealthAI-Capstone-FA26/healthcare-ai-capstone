@@ -43,7 +43,7 @@ export class GuestAppointmentService {
     private readonly guestOtpStore: GuestAppointmentOtpStore,
     private readonly patientService: PatientService,
     private readonly paymentService: PaymentService,
-  ) {}
+  ) { }
 
   private getOtpExpiryMinutes(): number {
     return Number(this.configService.get<string>('OTP_EXPIRES_MINUTES') ?? 5);

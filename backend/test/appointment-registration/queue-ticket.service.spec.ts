@@ -37,6 +37,8 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
       appointmentSlot: {
         findMany: jest.fn(async ({ where }: any) => slotsByWindow[where.slotStartTime.getTime()] ?? []),
       },
+      // Cấu hình chỗ extra: mặc định chưa có dòng cấu hình -> khoá, không cấp vé extra (chi tiết xem queue-ticket-extra-slot.spec.ts)
+      securitySetting: { findFirst: jest.fn().mockResolvedValue(null) },
       appointment: { findUnique: jest.fn().mockResolvedValue(null), create: jest.fn(), update: jest.fn() },
       doctor: { findUnique: jest.fn() },
       doctorSchedule: { findMany: jest.fn().mockResolvedValue([]) },
