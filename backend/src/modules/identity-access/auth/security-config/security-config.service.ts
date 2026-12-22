@@ -9,7 +9,6 @@ export interface SecurityConfig {
   maxSessionHours: number;
   maxLoginAttempts: number;
   lockoutDurationMins: number;
-  mfaRequired: boolean;
 }
 
 // Đọc cấu hình bảo mật từ bảng security_settings (admin có thể chỉnh),
@@ -33,7 +32,6 @@ export class SecurityConfigService {
         maxSessionHours: setting.maxSessionHours,
         maxLoginAttempts: setting.maxLoginAttempts,
         lockoutDurationMins: setting.lockoutDurationMins,
-        mfaRequired: setting.mfaRequired,
       };
     }
 
@@ -43,7 +41,6 @@ export class SecurityConfigService {
       maxSessionHours: Number(this.configService.get('MAX_SESSION_HOURS') ?? 8),
       maxLoginAttempts: Number(this.configService.get('MAX_LOGIN_ATTEMPTS') ?? 5),
       lockoutDurationMins: Number(this.configService.get('LOCKOUT_DURATION_MINUTES') ?? 15),
-      mfaRequired: true,
     };
   }
 
@@ -64,7 +61,6 @@ export class SecurityConfigService {
           maxSessionHours: dto.maxSessionHours ?? existing.maxSessionHours,
           maxLoginAttempts: dto.maxLoginAttempts ?? existing.maxLoginAttempts,
           lockoutDurationMins: dto.lockoutDurationMins ?? existing.lockoutDurationMins,
-          mfaRequired: dto.mfaRequired ?? existing.mfaRequired,
         },
       });
 
@@ -74,7 +70,6 @@ export class SecurityConfigService {
         maxSessionHours: updated.maxSessionHours,
         maxLoginAttempts: updated.maxLoginAttempts,
         lockoutDurationMins: updated.lockoutDurationMins,
-        mfaRequired: updated.mfaRequired,
       };
     }
 
@@ -87,8 +82,6 @@ export class SecurityConfigService {
         maxSessionHours: dto.maxSessionHours ?? defaults.maxSessionHours,
         maxLoginAttempts: dto.maxLoginAttempts ?? defaults.maxLoginAttempts,
         lockoutDurationMins: dto.lockoutDurationMins ?? defaults.lockoutDurationMins,
-        mfaRequired: dto.mfaRequired ?? defaults.mfaRequired,
-        idleTimeoutMins: Number(this.configService.get('IDLE_TIMEOUT_MINUTES') ?? 30),
         updatedByUser: {
           connect: { userId: userId }, // Đảm bảo truyền userId của Admin đang gọi API này
         }
@@ -101,7 +94,6 @@ export class SecurityConfigService {
       maxSessionHours: created.maxSessionHours,
       maxLoginAttempts: created.maxLoginAttempts,
       lockoutDurationMins: created.lockoutDurationMins,
-      mfaRequired: created.mfaRequired,
     };
   }
 }

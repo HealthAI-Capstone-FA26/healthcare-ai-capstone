@@ -2,11 +2,9 @@ import {
   IsString,
   IsOptional,
   IsUrl,
-  IsObject,
   MaxLength,
 } from 'class-validator';
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { Transform } from 'class-transformer';
 
 export class UpdateProfileDto {
   @ApiPropertyOptional({
@@ -56,32 +54,4 @@ export class UpdateProfileDto {
   @IsUrl()
   @MaxLength(255)
   avatarUrl?: string;
-
-  @ApiPropertyOptional({
-    example: '{}',
-    description: 'Thông tin profile bổ sung',
-  })
-  @IsOptional()
-  @Transform(({ value }) => {
-    if (typeof value === 'string') {
-      try {
-        return JSON.parse(value);
-      } catch {
-        return value;
-      }
-    }
-    return value;
-  })
-  @IsObject()
-  additionalProfile?: Record<string, any>;
-
-  @ApiPropertyOptional({
-    // example: 'Patient/123456',
-    // description: 'FHIR Resource ID',
-    // maxLength: 255,
-  })
-  @IsOptional()
-  @IsString()
-  @MaxLength(255)
-  fhirResourceId?: string;
 }

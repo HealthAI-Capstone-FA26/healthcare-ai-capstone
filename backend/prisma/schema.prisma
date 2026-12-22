@@ -25,8 +25,6 @@ model User {
   passwordHash        String    @map("password_hash") @db.VarChar(255)
   status              String    @db.VarChar(20) // active | inactive | locked | pending_verification
   emailVerified       Boolean   @default(false) @map("email_verified")
-  mfaEnabled          Boolean   @default(false) @map("mfa_enabled")
-  mfaSecret           String?   @map("mfa_secret") @db.VarChar(255)
   failedLoginAttempts Int       @default(0) @map("failed_login_attempts")
   lockedUntil         DateTime? @map("locked_until")
   lastLoginAt         DateTime? @map("last_login_at")
@@ -89,8 +87,6 @@ model UserProfile {
   fullName          String   @map("full_name") @db.VarChar(255)
   phoneNumber       String?  @map("phone_number") @db.VarChar(20)
   avatarUrl         String?  @map("avatar_url") @db.VarChar(255)
-  additionalProfile Json?    @map("additional_profile") @db.JsonB
-  fhirResourceId    String?  @map("fhir_resource_id") @db.VarChar(255)
   createdAt         DateTime @default(now()) @map("created_at")
   updatedAt         DateTime @updatedAt @map("updated_at")
 
@@ -148,13 +144,11 @@ model RolePermission {
 
 model SecuritySetting {
   settingId            String   @id @default(uuid()) @map("setting_id") @db.Char(36)
-  idleTimeoutMins      Int      @unique @map("idle_timeout_mins")
   accessTokenTtlMins   Int      @map("access_token_ttl_mins")
   refreshTokenTtlHours Int      @map("refresh_token_ttl_hours")
   maxSessionHours      Int      @map("max_session_hours")
   maxLoginAttempts     Int      @map("max_login_attempts")
   lockoutDurationMins  Int      @map("lockout_duration_mins")
-  mfaRequired          Boolean  @default(false) @map("mfa_required")
   updatedAt            DateTime @updatedAt @map("updated_at")
   updatedBy            String   @map("updated_by") @db.Char(36)
 
@@ -490,7 +484,6 @@ model Consent {
   signatureType     String    @map("signature_type") @db.VarChar(20) // e_signature_draw | otp_confirmed | checkbox_click
   signatureDataUrl  String?   @map("signature_data_url") @db.Text
   signedAt          DateTime  @default(now()) @map("signed_at")
-  checkedAt         DateTime? @map("checked_at")
   witnessedByUserId String    @map("witnessed_by_user_id") @db.Char(36)
   ipAddress         String?   @map("ip_address") @db.VarChar(45)
   deviceInfo        String?   @map("device_info") @db.VarChar(255)
@@ -779,7 +772,6 @@ model Invoice {
   currency       String    @default("VND") @db.VarChar(3)
   status         String    @default("pending") @db.VarChar(20) // pending | paid | cancelled | refunded
   issuedAt       DateTime  @map("issued_at")
-  dueAt          DateTime? @map("due_at")
   pdfFileUrl     String?   @map("pdf_file_url") @db.VarChar(255)
   createdAt      DateTime  @default(now()) @map("created_at")
   updatedAt      DateTime  @updatedAt @map("updated_at")
@@ -1155,7 +1147,6 @@ model AiModelVersion {
   evaluationMetrics Json?     @map("evaluation_metrics") @db.JsonB // AUROC, sensitivity, specificity, dataset...
   artifactUrl       String?   @map("artifact_url") @db.VarChar(255)
   status            String    @default("candidate") @db.VarChar(20) // candidate | active | deprecated
-  trainedAt         DateTime? @map("trained_at")
   deployedAt        DateTime? @map("deployed_at")
   createdAt         DateTime  @default(now()) @map("created_at")
 
@@ -1211,7 +1202,6 @@ model EcgAnomalyEvent {
   endOffsetMs          Int       @map("end_offset_ms")
   affectedLeads        String[]  @default([]) @map("affected_leads")
   heartRateBpm         Int?      @map("heart_rate_bpm")
-  snippetUrl           String?   @map("snippet_url") @db.VarChar(255) // ảnh/JSON đoạn tín hiệu quanh sự kiện
   details              Json?     @db.JsonB // điểm theo từng lead, vị trí đỉnh R, saliency...
   detectedAt           DateTime  @map("detected_at")
   alertStatus          String    @default("active") @map("alert_status") @db.VarChar(20) // active | acknowledged | resolved | auto_dismissed

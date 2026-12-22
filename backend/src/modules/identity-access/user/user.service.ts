@@ -100,7 +100,6 @@ export class UserService {
         passwordHash: input.passwordHash,
         status: 'active',
         emailVerified: true,
-        mfaEnabled: true,
         roleId: input.roleId, // schema v2: mỗi user có đúng 1 role ngay trên cột roleId
         profile: { // kết hợp tạo lun profile
           create: {
@@ -127,7 +126,6 @@ export class UserService {
       email: user.email,
       status: user.status,
       emailVerified: user.emailVerified,
-      mfaEnabled: user.mfaEnabled,
       createdAt: user.createdAt,
       fullName: user.profile?.fullName || user.email,
       actorRole: assignedRole,

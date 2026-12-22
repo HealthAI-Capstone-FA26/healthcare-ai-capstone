@@ -3,7 +3,6 @@ export class UserResponseDto {
   email!: string;
   status!: string;
   emailVerified!: boolean;
-  mfaEnabled!: boolean;
   createdAt!: Date;
   fullName?: string;
   actorRole?: string;
