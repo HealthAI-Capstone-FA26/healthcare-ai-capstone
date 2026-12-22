@@ -1,7 +1,10 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { installBigIntJsonSerializer } from '../../common/utils/bigint-json.util';
 import { UserModule } from '../identity-access/user/user.module';
+import { ReceptionIntakeModule } from '../patient-flow/reception-intake/reception-intake.module';
 
 import { LabRoomController } from './lab-room-catalog/lab-room.controller';
 import { LabRoomService } from './lab-room-catalog/lab-room.service';
@@ -14,6 +17,14 @@ import { LabTaskOrderCancellationListener } from './lab-task-intake/listeners/la
 
 import { LabResultController } from './lab-result-entry/lab-result.controller';
 import { LabResultService } from './lab-result-entry/lab-result.service';
+
+import { LabOcrController } from './lab-ocr/lab-ocr.controller';
+import { LabOcrService } from './lab-ocr/lab-ocr.service';
+import { LabOcrEngine } from './lab-ocr/ocr-engine.port';
+import { LabXrayScanService } from './lab-ocr/lab-xray-scan.service';
+import { ChestXrayClassifier } from './lab-ocr/chest-xray-classifier.port';
+import { VlmChestXrayClassifier } from './lab-ocr/vlm/vlm-chest-xray.classifier';
+import { TesseractOcrEngine } from './lab-ocr/tesseract-ocr.engine';
 
 import { LabResultAlertController } from './lab-anomaly/lab-result-alert.controller';
 import { LabResultAlertService } from './lab-anomaly/lab-result-alert.service';
@@ -28,17 +39,24 @@ import { LabReferenceRangeService } from './lab-reference-range/lab-reference-ra
 import { ResultThresholdResolver } from './lab-reference-range/result-threshold.resolver';
 
 import { EcgRecordingController } from './ecg-recording/ecg-recording.controller';
+import { EcgDatasetCatalog } from './ecg-stream/ecg-dataset.catalog';
+import { EcgStreamGateway } from './ecg-stream/ecg-stream.gateway';
+import { EcgStreamService } from './ecg-stream/ecg-stream.service';
 import { EcgRecordingService } from './ecg-recording/ecg-recording.service';
 import { ECG_SIGNAL_STORAGE, MinioEcgSignalStorage } from './ecg-recording/ecg-signal-storage.port';
 
 import { EcgAnalysisController } from './ecg-ai-analysis/ecg-analysis.controller';
 import { EcgAnalysisService } from './ecg-ai-analysis/ecg-analysis.service';
 import { EcgAnalysisListener } from './ecg-ai-analysis/ecg-analysis.listener';
+import { EcgModelService } from './ecg-ai-analysis/ecg-model.service';
 import { EcgAnomalyEventService } from './ecg-ai-analysis/ecg-anomaly-event.service';
+import { AiTrainingDataService } from './ecg-ai-analysis/ai-training-data.service';
 import { ECG_ANOMALY_PROVIDER } from './ecg-ai-analysis/ecg-anomaly-provider.port';
 import { HttpEcgAnomalyProvider, readEcgAiConfigFromEnv } from './ecg-ai-analysis/http-ecg-anomaly.provider';
 
 import { LabCompletionNotificationService } from './lab-completion/lab-completion-notification.service';
+import { LabResultZaloDeliveryService } from './lab-completion/lab-result-zalo-delivery.service';
+import { LabZaloTestController } from './lab-completion/lab-zalo-test.controller';
 
 import { DefaultEmailSenderAdapter, EMAIL_SENDER_PORT } from './notification/ports/email-sender.port';
 import { InAppNotificationStrategy } from './notification/strategies/in-app-notification.strategy';
@@ -59,7 +77,8 @@ installBigIntJsonSerializer();
  *     task 'ready', ghi readyAt.
  *  3. KTV (phân quyền theo DiagnosticStaffRoomAssignment) tiếp nhận (POST /lab-tasks/:id/receive) -> 'in_progress';
  *     Order 'in_progress', Encounter 'diagnostics_in_progress'.
- *  4. KTV nhập kết quả (POST /lab-tasks/:id/results) -> task 'completed'. Cùng transaction,
+ *  4. KTV (blood: có thể quét ảnh phiếu POST /lab-tasks/:id/ocr-scan) nhập NHÁP kết quả (POST /lab-tasks/:id/results) -> Complete
+ *     (POST /lab-results/:id/complete) -> KÝ bằng mật khẩu (POST /lab-results/:id/sign) -> task 'completed'. Cùng transaction,
  *     DiagnosticProgressService tính lại Order ('completed' + completedAt) và Encounter ('awaiting_review' khi mọi
  *     task không-cancelled đã xong).
  *  5. Chạy nền (event 'lab-result.submitted'): phát hiện bất thường theo ngưỡng -> ResultValueAlert (+ thông báo
@@ -75,19 +94,30 @@ installBigIntJsonSerializer();
  * hình chỉ làm analysis 'failed'/'skipped' — nhập kết quả ECG thủ công không bị chặn. Cấu hình: ECG_AI_BASE_URL,
  * ECG_AI_TIMEOUT_MS, ECG_AI_API_KEY.
  *
+ * ECG stream realtime: socket '/ecg-stream' phát lại bản ghi ECG theo từng điểm — 'stream-ecg' (ecg-point) và
+ * 'stream-ecg-anomaly' (ecg-point-anomaly, kèm isAnomaly 0/1 từ kết quả AI). Nguồn: file upload (.npy/.csv) · dataset
+ * ECG_A..F (ECG_DATASET_DIR) · recordingId. Xem ecg-stream/ecg-stream.gateway.ts.
+ *
  * AUTH: mọi controller gắn JwtAuthGuard cấp class. Actor lấy từ JWT, vai trò assert qua ActorRoleService
  * (LAB_STAFF cho API phòng thực hiện, DOCTOR cho resolve-exception/review, ADMIN cho phân công nhân sự).
  */
 @Module({
-    imports: [UserModule],
+    imports: [
+        UserModule,
+        ReceptionIntakeModule, // ConsentService cho cổng kiểm tra ai_assisted_analysis trước khi phân tích ECG AI
+        // Xác thực JWT khi kết nối socket /lab-alerts (cùng JWT_SECRET với AuthModule).
+        JwtModule.registerAsync({ inject: [ConfigService], useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_SECRET') }) }),
+    ],
     controllers: [
         LabRoomController,
         LabTaskController,
         LabResultController,
+        LabOcrController,
         LabResultAlertController,
         LabReferenceRangeController,
         EcgRecordingController,
         EcgAnalysisController,
+        LabZaloTestController,
     ],
     providers: [
         PrismaService,
@@ -97,6 +127,10 @@ installBigIntJsonSerializer();
         LabTaskOrderCancellationListener,
         { provide: PAYMENT_VERIFICATION_PORT, useClass: DefaultPaymentVerificationAdapter },
         LabResultService,
+        LabOcrService,
+        LabXrayScanService,
+        { provide: ChestXrayClassifier, useClass: VlmChestXrayClassifier }, // tắt (LAB_VLM_ENABLED != true) -> hành xử như Noop
+        { provide: LabOcrEngine, useClass: TesseractOcrEngine }, // còn dùng cho X-ray
         ResultThresholdResolver,
         RuleBasedLabDetector,
         LabPatientContextResolver,
@@ -106,12 +140,18 @@ installBigIntJsonSerializer();
         LabResultDetectionListener,
         LabReferenceRangeService,
         LabCompletionNotificationService,
+        LabResultZaloDeliveryService,
         { provide: ECG_SIGNAL_STORAGE, useClass: MinioEcgSignalStorage },
         { provide: ECG_ANOMALY_PROVIDER, useFactory: () => new HttpEcgAnomalyProvider(readEcgAiConfigFromEnv()) },
         EcgRecordingService,
+        EcgDatasetCatalog,
+        EcgStreamService,
+        EcgStreamGateway,
         EcgAnalysisService,
         EcgAnalysisListener,
         EcgAnomalyEventService,
+        AiTrainingDataService,
+        EcgModelService,
         { provide: EMAIL_SENDER_PORT, useClass: DefaultEmailSenderAdapter },
         InAppNotificationStrategy,
         EmailNotificationStrategy,
@@ -119,6 +159,6 @@ installBigIntJsonSerializer();
         ZaloOaNotificationStrategy,
         NotificationDispatcherService,
     ],
-    exports: [LabTaskService, LabResultService, EcgRecordingService, EcgAnalysisService, LabResultDetectionOrchestrator, LabAlertGateway],
+    exports: [LabTaskService, LabResultService, EcgRecordingService, EcgAnalysisService, AiTrainingDataService, LabResultDetectionOrchestrator, LabAlertGateway],
 })
-export class LabTestModule {}
+export class LabTestModule { }

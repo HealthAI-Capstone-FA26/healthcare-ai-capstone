@@ -1,4 +1,4 @@
-import { IsArray, IsDateString, IsIn, IsOptional, IsString, MaxLength, ValidateNested } from 'class-validator';
+import { IsArray, IsDateString, IsIn, IsOptional, IsString, IsUUID, MaxLength, ValidateNested } from 'class-validator';
 import { Type } from 'class-transformer';
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { LabResultValueDto } from './lab-result-value.dto';
@@ -40,6 +40,14 @@ export class SubmitLabResultDto {
     @IsOptional()
     @IsIn(LAB_RESULT_STATUSES)
     resultStatus?: LabResultStatus;
+
+    @ApiPropertyOptional({
+        description: 'ID lần quét OCR (POST /lab-tasks/:id/ocr-scan) làm nguồn — ảnh phiếu được đính kèm làm bằng chứng. Giá trị vẫn được validate lại hoàn toàn.',
+        format: 'uuid',
+    })
+    @IsOptional()
+    @IsUUID()
+    ocrScanId?: string;
 
     @ApiPropertyOptional({ description: 'Thời điểm thực hiện thủ thuật (ISO 8601) — mặc định thời điểm nhận task' })
     @IsOptional()

@@ -1,10 +1,12 @@
-import { BadRequestException, ConflictException, ForbiddenException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, UnauthorizedException } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { assertFileSignature, isExternalUrl } from '../../src/modules/lab-test/lab-result-entry/diagnostic-upload.config';
 import { LabResultService } from '../../src/modules/lab-test/lab-result-entry/lab-result.service';
 import { LAB_RESULT_SUBMITTED_EVENT } from '../../src/modules/lab-test/lab-anomaly/events/lab-result-submitted.event';
 import { buildPublicReadPolicy, PUBLIC_READ_PREFIXES } from '../../src/common/configs/upload.config';
 
 // @nestjs/event-emitter phát hành ESM — Jest (CJS) không nạp được; chỉ cần kiểu cho constructor nên mock rỗng.
+jest.mock('../../src/modules/lab-test/lab-ocr/lab-ocr.service', () => ({ LabOcrService: class {} }));
 jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: () => () => undefined }));
 jest.mock('../../src/modules/lab-test/lab-task-intake/lab-task.service', () => ({ LabTaskService: class {} }));
 jest.mock('../../src/modules/lab-test/lab-task-intake/diagnostic-progress.service', () => ({ DiagnosticProgressService: class {} }));
@@ -69,47 +71,35 @@ describe('bucket policy — ảnh y khoa không còn công khai', () => {
     });
 });
 
-/** Dựng LabResultService với mock — tập trung vào luồng hoàn tất image_report. */
-function makeService(opts: { resultKind?: string; taskStatus?: string; attachments?: { fileType: string }[]; role?: 'LAB_STAFF' | 'DOCTOR' | 'PATIENT' } = {}) {
-    const state = {
-        taskCompleted: false,
-        findings: 'Mô tả TTE',
-        events: [] as any[],
-        taskStatus: opts.taskStatus ?? 'in_progress',
-    };
-    const tx = {
-        diagnosticResult: {
-            create: jest.fn(async () => ({ resultId: 'r1' })),
-            update: jest.fn(async ({ data }: any) => { if (data.findings) state.findings = data.findings; }),
-        },
+/** Dựng LabResultService với mock — tập trung vào vòng đời nhập -> Complete -> ký. */
+function makeService(opts: {
+    resultKind?: string; modality?: string; taskStatus?: string; attachments?: { fileType: string }[];
+    role?: 'LAB_STAFF' | 'DOCTOR' | 'PATIENT'; completedAt?: Date | null; completedBy?: string | null; signedAt?: Date | null;
+    savedValues?: number; passwordHash?: string; labOcr?: any;
+} = {}) {
+    const state = { events: [] as any[] };
+    const service = { serviceId: 's1', resultKind: opts.resultKind ?? 'image_report', modality: opts.modality ?? 'echo', serviceName: 'Siêu âm tim' };
+    const resultRow = () => ({
+        resultId: 'r1', taskId: 't1', findings: 'Mô tả TTE', overallConclusion: null, resultStatus: 'preliminary',
+        completedAt: opts.completedAt ?? null, completedByUserId: opts.completedBy ?? null, signedAt: opts.signedAt ?? null, updatedAt: new Date('2026-12-12'),
+        attachments: opts.attachments ?? [],
+        values: Array.from({ length: opts.savedValues ?? 0 }, () => ({ resultValueId: 'v', valueNumeric: null, valueBoolean: null, valueText: null, parameter: { parameterCode: 'X' } })),
+        task: { taskId: 't1', status: opts.taskStatus ?? 'in_progress', orderItem: { serviceId: 's1', service } },
+    });
+    const tx: any = {
+        diagnosticResult: { create: jest.fn(async () => ({ resultId: 'r1' })), update: jest.fn(async () => ({})), updateMany: jest.fn(async () => ({ count: 1 })) },
+        diagnosticResultAttachment: { create: jest.fn() },
     };
     const prisma: any = {
-        diagnosticTask: {
-            findUniqueOrThrow: jest.fn(async () => ({
-                taskId: 't1', startedAt: new Date(), result: null,
-                orderItem: { service: { serviceId: 's1', resultKind: opts.resultKind ?? 'image_report', serviceName: 'Siêu âm tim' } },
-            })),
-        },
-        diagnosticResult: {
-            findUnique: jest.fn(async () => ({
-                resultId: 'r1', taskId: 't1', findings: state.findings, resultStatus: 'preliminary',
-                attachments: opts.attachments ?? [],
-                task: { status: state.taskStatus, orderItem: { service: { resultKind: opts.resultKind ?? 'image_report', serviceName: 'Siêu âm tim' } } },
-            })),
-        },
-        diagnosticResultAttachment: {
-            findMany: jest.fn(async () => [
-                { attachmentId: 'a1', resultId: 'r1', fileUrl: 'diagnostic-attachments/r1/1.jpg' },
-                { attachmentId: 'a2', resultId: 'r1', fileUrl: 'https://pacs.example.com/x.dcm' },
-            ]),
-            findUnique: jest.fn(async ({ where }: any) => (where.attachmentId === 'a1' ? { attachmentId: 'a1', resultId: 'r1', fileUrl: 'diagnostic-attachments/r1/1.jpg' } : null)),
-        },
+        diagnosticTask: { findUniqueOrThrow: jest.fn(async () => ({ taskId: 't1', startedAt: new Date(), result: null, orderItem: { service } })) },
+        diagnosticResult: { findUnique: jest.fn(async () => resultRow()), update: jest.fn(async () => ({})) },
+        resultParameter: { findMany: jest.fn(async () => [{ parameterId: 'p1', parameterCode: 'HGB' }, { parameterId: 'p2', parameterCode: 'WBC' }]) },
+        resultValue: { findMany: jest.fn(async () => []) },
+        user: { findUnique: jest.fn(async () => ({ passwordHash: opts.passwordHash ?? '' })) },
+        ecgRecording: { count: jest.fn(async () => 0) },
         $transaction: jest.fn(async (fn: any) => fn(tx)),
     };
-    const labTaskService: any = {
-        assertReadyForResultEntry: jest.fn(async () => ({})),
-        markCompleted: jest.fn(async () => { state.taskCompleted = true; state.taskStatus = 'completed'; }),
-    };
+    const labTaskService: any = { assertReadyForResultEntry: jest.fn(async () => ({})), markCompleted: jest.fn(async () => ({})) };
     const progress: any = { recomputeForTask: jest.fn(async () => ({ encounterBecameAwaitingReview: true })) };
     const emitter: any = { emit: jest.fn((name: string, payload: any) => state.events.push({ name, payload })) };
     const roles: any = {
@@ -117,74 +107,124 @@ function makeService(opts: { resultKind?: string; taskStatus?: string; attachmen
             if (!allowed.includes(opts.role ?? 'LAB_STAFF')) throw new ForbiddenException('role');
         }),
     };
-    const svc = new LabResultService(prisma, labTaskService, progress, emitter, roles);
+    const svc = new LabResultService(prisma, labTaskService, progress, emitter, roles, (opts.labOcr ?? {}) as any);
     jest.spyOn(svc, 'getById').mockResolvedValue({ resultId: 'r1' } as any);
-    return { svc, state, labTaskService, progress, tx };
+    return { svc, state, labTaskService, progress, tx, prisma };
 }
 
-describe('LabResultService — báo cáo hình ảnh (siêu âm tim, X-quang ngực)', () => {
-    it('submit image_report: lưu kết quả nhưng KHÔNG hoàn tất task, không phát event', async () => {
-        const { svc, state, labTaskService, progress } = makeService();
+describe('LabResultService — nhập nháp -> Complete -> ký số', () => {
+    it('submit chỉ lưu NHÁP: không chốt task, không cho resultStatus final', async () => {
+        const { svc, labTaskService } = makeService();
         await svc.submitResult('t1', { findings: 'EF 60%' } as any, 'u1');
         expect(labTaskService.markCompleted).not.toHaveBeenCalled();
-        expect(progress.recomputeForTask).not.toHaveBeenCalled();
-        expect(state.events).toHaveLength(0);
+        await expect(svc.submitResult('t1', { findings: 'x', resultStatus: 'final' } as any, 'u1')).rejects.toThrow(/bản nháp/);
     });
 
-    it('submit dịch vụ parametric vẫn hoàn tất ngay như cũ', async () => {
-        const { svc, state, labTaskService } = makeService({ resultKind: 'parametric' });
-        jest.spyOn(svc as any, 'resolveAndValidateValues').mockResolvedValue([]);
-        await svc.submitResult('t1', { values: [{ parameterId: 'p', valueNumeric: 1 }] } as any, 'u1');
-        expect(labTaskService.markCompleted).toHaveBeenCalledTimes(1);
+    it('submit có chỉ số: phát event detection (cảnh báo realtime) nhưng notifyCompletion = false', async () => {
+        const { svc, state, prisma } = makeService({ resultKind: 'parametric', modality: 'blood_test' });
+        prisma.resultParameter.findMany.mockResolvedValue([{ parameterId: 'p1', parameterCode: 'HGB', serviceId: 's1', dataType: 'numeric' }]);
+        await svc.submitResult('t1', { values: [{ parameterId: 'p1', valueNumeric: 12.5 }] } as any, 'u1');
         expect(state.events).toHaveLength(1);
-        expect(state.events[0].name).toBe(LAB_RESULT_SUBMITTED_EVENT);
+        expect(state.events[0].payload.notifyCompletion).toBe(false);
     });
 
-    it('complete: chưa có hình và không có lý do -> từ chối', async () => {
-        const { svc, labTaskService } = makeService({ attachments: [{ fileType: 'pdf' }] }); // PDF không tính là hình
-        await expect(svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/Chưa có hình ảnh/);
-        expect(labTaskService.markCompleted).not.toHaveBeenCalled();
+    it('nhập tay chỉ số máu ngoài khoảng sinh lý bị chặn (Hb 112 g/dL)', async () => {
+        const { svc, prisma } = makeService({ resultKind: 'parametric', modality: 'blood_test' });
+        prisma.resultParameter.findMany.mockResolvedValue([{ parameterId: 'p1', parameterCode: 'HGB', serviceId: 's1', dataType: 'numeric' }]);
+        await expect(svc.submitResult('t1', { values: [{ parameterId: 'p1', valueNumeric: 112 }] } as any, 'u1')).rejects.toThrow(/khoảng sinh lý/);
     });
 
-    it('complete: đã có ảnh -> hoàn tất, tính lại encounter, phát event "có kết quả"', async () => {
-        const { svc, state, labTaskService, progress } = makeService({ attachments: [{ fileType: 'image' }] });
-        await svc.completeResult('r1', {}, 'u1');
-        expect(labTaskService.markCompleted).toHaveBeenCalledWith('t1', expect.anything());
-        expect(progress.recomputeForTask).toHaveBeenCalled();
-        expect(state.events).toHaveLength(1);
-        expect(state.events[0].payload).toMatchObject({ labResultId: 'r1', notifyCompletion: true }); // notifyCompletion = báo bác sĩ có kết quả
+    it('Complete báo cáo hình ảnh: cần hình hoặc lý do; KHÔNG chốt task', async () => {
+        const noImg = makeService();
+        await expect(noImg.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/Chưa có hình ảnh/);
+        const ok = makeService({ attachments: [{ fileType: 'image' }] });
+        await ok.svc.completeResult('r1', {}, 'u1');
+        expect(ok.prisma.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedByUserId: 'u1' }) }));
+        expect(ok.labTaskService.markCompleted).not.toHaveBeenCalled();
     });
 
-    it('complete: không có hình nhưng nêu lý do -> hoàn tất và ghi lý do vào findings', async () => {
-        const { svc, state } = makeService();
-        await svc.completeResult('r1', { noImageReason: 'Máy siêu âm hỏng, bệnh nhân từ chối' }, 'u1');
-        expect(state.taskCompleted).toBe(true);
-        expect(state.findings).toContain('Mô tả TTE');
-        expect(state.findings).toContain('[Không có hình ảnh đính kèm: Máy siêu âm hỏng, bệnh nhân từ chối]');
+    it('Complete panel máu thiếu chỉ số bị chặn', async () => {
+        const { svc } = makeService({ resultKind: 'parametric', modality: 'blood_test', savedValues: 1 });
+        await expect(svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/đủ 2 chỉ số/);
     });
 
-    it('complete: gọi lần 2 -> 409; dịch vụ không phải image_report -> 400; sai vai trò -> 403', async () => {
-        const done = makeService({ attachments: [{ fileType: 'dicom' }], taskStatus: 'completed' });
-        await expect(done.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(ConflictException);
-        const wrongKind = makeService({ resultKind: 'parametric', attachments: [{ fileType: 'image' }] });
-        await expect(wrongKind.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/báo cáo hình ảnh/);
-        const patient = makeService({ role: 'PATIENT' });
-        await expect(patient.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(ForbiddenException);
+    it('chỉ LAB_STAFF được Complete / ký', async () => {
+        const { svc } = makeService({ role: 'PATIENT' });
+        await expect(svc.completeResult('r1', {}, 'u1')).rejects.toThrow(ForbiddenException);
+        await expect(svc.signResult('r1', { password: 'x' }, 'u1')).rejects.toThrow(ForbiddenException);
     });
 
-    it('listAttachments: trả presigned URL cho object key, giữ nguyên URL ngoài; PATIENT bị chặn', async () => {
+    describe('ký số', () => {
+        const hash = bcrypt.hashSync('Secret#123', 4);
+
+        it('sai mật khẩu -> 401; chưa Complete -> 400; người khác Complete -> 403', async () => {
+            const wrongPw = makeService({ passwordHash: hash, completedAt: new Date(), completedBy: 'u1' });
+            await expect(wrongPw.svc.signResult('r1', { password: 'bad' }, 'u1')).rejects.toThrow(UnauthorizedException);
+            const notCompleted = makeService({ passwordHash: hash });
+            await expect(notCompleted.svc.signResult('r1', { password: 'Secret#123' }, 'u1')).rejects.toThrow(/chưa được Complete/);
+            const other = makeService({ passwordHash: hash, completedAt: new Date(), completedBy: 'u2' });
+            await expect(other.svc.signResult('r1', { password: 'Secret#123' }, 'u1')).rejects.toThrow(ForbiddenException);
+        });
+
+        it('khoá sau 5 lần sai mật khẩu', async () => {
+            const { svc } = makeService({ passwordHash: hash, completedAt: new Date(), completedBy: 'u1' });
+            for (let i = 0; i < 5; i++) await expect(svc.signResult('r1', { password: 'bad' }, 'u1')).rejects.toThrow(UnauthorizedException);
+            await expect(svc.signResult('r1', { password: 'Secret#123' }, 'u1')).rejects.toThrow(/quá nhiều lần/);
+        });
+
+        it('ký thành công: final + hash + task completed + tính lại encounter + event notifyCompletion', async () => {
+            const { svc, tx, labTaskService, progress, state } = makeService({ passwordHash: hash, completedAt: new Date(), completedBy: 'u1' });
+            await svc.signResult('r1', { password: 'Secret#123' }, 'u1');
+            const call = tx.diagnosticResult.updateMany.mock.calls[0][0];
+            expect(call.data).toMatchObject({ resultStatus: 'final', signedByUserId: 'u1' });
+            expect(call.data.signatureHash).toMatch(/^[0-9a-f]{64}$/);
+            expect(labTaskService.markCompleted).toHaveBeenCalledWith('t1', tx);
+            expect(progress.recomputeForTask).toHaveBeenCalled();
+            expect(state.events[0].payload.notifyCompletion).toBe(true);
+        });
+
+        it('CAS thất bại (nội dung vừa bị sửa) -> 409, không chốt task', async () => {
+            const { svc, tx, labTaskService } = makeService({ passwordHash: hash, completedAt: new Date(), completedBy: 'u1' });
+            tx.diagnosticResult.updateMany.mockResolvedValue({ count: 0 });
+            await expect(svc.signResult('r1', { password: 'Secret#123' }, 'u1')).rejects.toThrow(ConflictException);
+            expect(labTaskService.markCompleted).not.toHaveBeenCalled();
+        });
+    });
+
+    it('đã ký thì khoá: sửa / đính kèm bị 409; chưa ký thì sửa được', async () => {
+        const signed = makeService({ signedAt: new Date(), taskStatus: 'completed' });
+        await expect(signed.svc.updateResult('r1', { findings: 'x' }, 'u1')).rejects.toThrow(ConflictException);
+        await expect(signed.svc.addAttachment('r1', { fileType: 'image', fileUrl: 'k' } as any, 'u1')).rejects.toThrow(ConflictException);
+        const draft = makeService({ completedAt: new Date(), completedBy: 'u1' });
+        await draft.svc.updateResult('r1', { findings: 'sửa' }, 'u1');
+        expect(draft.tx.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedAt: null, completedByUserId: null }) }));
+    });
+
+    it('bác sĩ chỉ duyệt được kết quả đã ký', async () => {
         const { svc } = makeService({ role: 'DOCTOR' });
-        const rows = await svc.listAttachments('r1', 'doc1');
-        expect(rows[0].accessUrl).toContain('https://minio.local/signed/diagnostic-attachments/r1/1.jpg');
-        expect(rows[0].accessUrlExpiresInSeconds).toBe(900);
-        expect(rows[1].accessUrl).toBe('https://pacs.example.com/x.dcm');
-        expect(rows[1].accessUrlExpiresInSeconds).toBeNull();
-        await expect(makeService({ role: 'PATIENT' }).svc.listAttachments('r1', 'p1')).rejects.toThrow(ForbiddenException);
+        await expect(svc.reviewResult('r1', {}, 'd1')).rejects.toThrow(/chưa được kỹ thuật viên ký/);
     });
 
-    it('getAttachmentAccessUrl: 404 khi không có tệp', async () => {
-        const { svc } = makeService({ role: 'LAB_STAFF' });
-        expect((await svc.getAttachmentAccessUrl('a1', 'u1')).accessUrl).toContain('signed/');
-        await expect(svc.getAttachmentAccessUrl('nope', 'u1')).rejects.toThrow(/Không tìm thấy/);
+    describe('X-quang: upload + xác thực ảnh trước, lưu kèm ảnh', () => {
+        const scan = { scanId: 'sc1', scanKind: 'chest_xray', imageObjectName: 'xray/t1/a.png', extracted: { mimeType: 'image/png', sizeBytes: 1234 } };
+
+        it('submit không có ocrScanId bị chặn; có ocrScanId thì đính kèm ảnh chính (role primary)', async () => {
+            const labOcr = { getAcceptedScan: jest.fn(async () => scan) };
+            const x = makeService({ resultKind: 'image_report', modality: 'xray', labOcr });
+            await expect(x.svc.submitResult('t1', { findings: 'Bóng tim to' } as any, 'u1')).rejects.toThrow(/xray-scan/);
+            await x.svc.submitResult('t1', { findings: 'Bóng tim to', ocrScanId: 'sc1' } as any, 'u1');
+            expect(labOcr.getAcceptedScan).toHaveBeenCalledWith('sc1', 't1', 'chest_xray');
+            expect(x.tx.diagnosticResultAttachment.create).toHaveBeenCalledWith(
+                expect.objectContaining({ data: expect.objectContaining({ attachmentRole: 'primary', fileUrl: 'xray/t1/a.png', mimeType: 'image/png' }) }),
+            );
+        });
+
+        it('Complete X-quang bắt buộc có ảnh, không chấp nhận lý do "không có hình"', async () => {
+            const noImg = makeService({ resultKind: 'image_report', modality: 'xray' });
+            await expect(noImg.svc.completeResult('r1', { noImageReason: 'máy hỏng' }, 'u1')).rejects.toThrow(/bắt buộc có ảnh/);
+            const withImg = makeService({ resultKind: 'image_report', modality: 'xray', attachments: [{ fileType: 'image' }] });
+            await withImg.svc.completeResult('r1', {}, 'u1');
+            expect(withImg.prisma.diagnosticResult.update).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ completedByUserId: 'u1' }) }));
+        });
     });
 });

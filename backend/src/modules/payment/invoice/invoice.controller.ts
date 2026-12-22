@@ -4,6 +4,7 @@ import { JwtAuthGuard } from '../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
+import { CurrentUser } from '../../../common/decorators/current-user.decorator';
 import { InvoiceService } from './invoice.service';
 import { GenerateInvoiceDto } from './dtos/generate-invoice.dto';
 import { ListInvoicesQueryDto } from './dtos/list-invoices-query.dto';
@@ -36,21 +37,35 @@ export class InvoiceController {
   }
 
   @Get(':id')
+  @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Chi tiết hoá đơn + items + payments — đã login' })
   findOne(@Param('id', ParseUUIDPipe) id: string) {
     return this.invoiceService.findById(id);
   }
 
   @Get(':id/pdf')
+  @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'URL PDF hoá đơn (generate on-demand nếu chưa có) — đã login' })
   getPdf(@Param('id', ParseUUIDPipe) id: string) {
     return this.invoiceService.getOrGeneratePdfUrl(id);
   }
 
   @Post(':id/cancel')
-  // @RequirePermissions(`${Resource.INVOICE}:${Action.UPDATE}:${Scope.ALL}`)
+  @RequirePermissions(`${Resource.INVOICE}:${Action.UPDATE}:${Scope.ALL}`)
   @ApiOperation({ summary: "Huỷ hoá đơn (chỉ khi status='pending', chưa có payment success) — RECEPTIONIST/ADMIN" })
   cancel(@Param('id', ParseUUIDPipe) id: string, @Body() dto: CancelInvoiceDto) {
     return this.invoiceService.cancel(id, dto);
+  }
+
+  @Post(':id/confirm-paid')
+  @RequirePermissions(`${Resource.INVOICE}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Xác nhận thủ công hoá đơn đã thanh toán (khi PayOS lỗi nhưng khách đã chuyển tiền) — RECEPTIONIST/ADMIN',
+  })
+  confirmPaid(
+    @Param('id', ParseUUIDPipe) id: string,
+    @CurrentUser('userId') userId?: string,
+  ) {
+    return this.invoiceService.confirmManualPaid(id, userId);
   }
 }

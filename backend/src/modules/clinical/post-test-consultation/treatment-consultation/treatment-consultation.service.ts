@@ -11,6 +11,7 @@ import { ACTOR_ROLE } from "../../../../common/constants/actor-role.constant";
 import { AppointmentStatus } from "../../../../common/utils/appointment-status.util";
 import { generateUniqueCode } from "../../../../common/utils/code-generator.util";
 import { getHospitalWallClockNow } from "../../../../common/utils/hospital-clock.util";
+import { releaseSlotSeat, reserveSlotSeat } from "../../../../common/utils/slot-seat.util";
 import { assertEncounterAwaitingReview } from "../shared/encounter-lab-results.util";
 import { UpsertTreatmentConsultationDto } from "./dto/upsert-treatment-consultation.dto";
 
@@ -35,7 +36,7 @@ export class TreatmentConsultationService {
     private readonly prisma: PrismaService,
     private readonly actorRoleService: ActorRoleService,
     private readonly doctorService: DoctorService,
-  ) {}
+  ) { }
 
   async upsert(
     encounterId: string,
@@ -61,7 +62,7 @@ export class TreatmentConsultationService {
       if (finalDiagnosisCount === 0) {
         throw new BadRequestException(
           "Lượt khám chưa có chẩn đoán chính thức (final) nào — cần hoàn tất bước kết luận chuyên môn " +
-            "(post-test-consultation/.../diagnosis-conclusion) trước khi tư vấn điều trị.",
+          "trước khi tư vấn điều trị.",
         );
       }
     }
@@ -88,17 +89,17 @@ export class TreatmentConsultationService {
 
     const appointmentCode = followUpRequired
       ? await generateUniqueCode(APPOINTMENT_CODE_PREFIX, async (code) => {
-          const existingAppointment = await this.prisma.appointment.findUnique({
-            where: { appointmentCode: code },
-          });
-          return Boolean(existingAppointment);
-        })
+        const existingAppointment = await this.prisma.appointment.findUnique({
+          where: { appointmentCode: code },
+        });
+        return Boolean(existingAppointment);
+      })
       : null;
 
     return this.prisma.$transaction(async (tx) => {
       const existingFollowUp = await tx.appointment.findUnique({
         where: { sourceEncounterId: encounterId },
-        select: { appointmentId: true, slotId: true, status: true },
+        select: { appointmentId: true, slotId: true, status: true, seatCounted: true },
       });
 
       if (!followUpRequired) {
@@ -145,30 +146,17 @@ export class TreatmentConsultationService {
               "Lịch tái khám đã bắt đầu hoặc đã hoàn tất nên không thể đổi slot",
             );
           }
-          if (existingFollowUp.slotId !== slot.slotId) {
-            if (existingFollowUp.slotId) {
-              await tx.appointmentSlot.update({
-                where: { slotId: existingFollowUp.slotId },
-                data: { bookedCount: { decrement: 1 }, status: "free" },
-              });
+          // Đổi slot (hoặc lịch cũ chưa được tính chỗ) -> trả chỗ cũ nếu đã tính, rồi giữ chỗ slot mới.
+          if (existingFollowUp.slotId !== slot.slotId || !existingFollowUp.seatCounted) {
+            if (existingFollowUp.slotId && existingFollowUp.seatCounted) {
+              await releaseSlotSeat(tx, existingFollowUp.slotId);
             }
-            const reserved = await tx.appointmentSlot.updateMany({
-              where: {
-                slotId: slot.slotId,
-                bookedCount: { lt: slot.capacity },
-              },
-              data: { bookedCount: { increment: 1 } },
-            });
-            if (reserved.count === 0) {
+            // Giữ chỗ nguyên tử; null = slot đã đầy/bị khoá.
+            const reserved = await reserveSlotSeat(tx, slot.slotId);
+            if (!reserved) {
               throw new ConflictException(
                 "Slot tái khám đã đầy, vui lòng chọn slot khác",
               );
-            }
-            if (slot.bookedCount + 1 >= slot.capacity) {
-              await tx.appointmentSlot.update({
-                where: { slotId: slot.slotId },
-                data: { status: "full" },
-              });
             }
           }
           await tx.appointment.update({
@@ -178,23 +166,16 @@ export class TreatmentConsultationService {
               slotId: slot.slotId,
               appointmentDate: slot.slotStartTime,
               appointmentTime: slot.slotStartTime,
+              seatCounted: true,
             },
           });
         } else {
-          const reserved = await tx.appointmentSlot.updateMany({
-            where: { slotId: slot.slotId, bookedCount: { lt: slot.capacity } },
-            data: { bookedCount: { increment: 1 } },
-          });
-          if (reserved.count === 0) {
+          // Giữ chỗ nguyên tử; null = slot đã đầy/bị khoá.
+          const reserved = await reserveSlotSeat(tx, slot.slotId);
+          if (!reserved) {
             throw new ConflictException(
               "Slot tái khám đã đầy, vui lòng chọn slot khác",
             );
-          }
-          if (slot.bookedCount + 1 >= slot.capacity) {
-            await tx.appointmentSlot.update({
-              where: { slotId: slot.slotId },
-              data: { status: "full" },
-            });
           }
           await tx.appointment.create({
             data: {
@@ -208,6 +189,8 @@ export class TreatmentConsultationService {
               appointmentDate: slot.slotStartTime,
               appointmentTime: slot.slotStartTime,
               status: AppointmentStatus.PENDING,
+              // Lịch tái khám của bác sĩ giữ chỗ ngay lúc tạo.
+              seatCounted: true,
             },
           });
         }

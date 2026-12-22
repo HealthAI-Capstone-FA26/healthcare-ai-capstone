@@ -2,6 +2,7 @@ import {
     ECG_OVERALL_RESULTS,
     ECG_SEVERITIES,
     EcgAiError,
+    MAX_SCORE_SERIES_POINTS,
     EcgAnalyzeInput,
     EcgAnalyzeMetadata,
     EcgAnalyzeResult,
@@ -36,7 +37,7 @@ const MAX_ERROR_BODY_CHARS = 300;
  *   AI_NOT_CONFIGURED (skip) · AI_TIMEOUT · AI_UNAVAILABLE · AI_HTTP_<status> · AI_INVALID_RESPONSE
  */
 export class HttpEcgAnomalyProvider implements EcgAnomalyProvider {
-    constructor(private readonly config: HttpEcgProviderConfig) {}
+    constructor(private readonly config: HttpEcgProviderConfig) { }
 
     isConfigured(): boolean {
         return !!this.config.baseUrl;
@@ -61,38 +62,43 @@ export class HttpEcgAnomalyProvider implements EcgAnomalyProvider {
         form.append('metadata', JSON.stringify(metadata));
         form.append('signal', new Blob([new Uint8Array(input.signal)]), input.fileName);
 
+        // Timer bao trùm CẢ việc đọc body (không chỉ tới khi nhận header): AI gửi header rồi treo thì vẫn bị cắt đúng hạn.
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), this.config.timeoutMs);
+        const timeoutError = () => new EcgAiError('AI_TIMEOUT', `Dịch vụ AI không phản hồi trong ${this.config.timeoutMs}ms.`);
 
-        let response: Response;
         try {
-            response = await fetch(`${this.config.baseUrl.replace(/\/+$/, '')}${ENDPOINT_PATH}`, {
-                method: 'POST',
-                body: form,
-                headers: this.config.apiKey ? { Authorization: `Bearer ${this.config.apiKey}` } : undefined,
-                signal: controller.signal,
-            });
-        } catch (err) {
-            if ((err as Error)?.name === 'AbortError') {
-                throw new EcgAiError('AI_TIMEOUT', `Dịch vụ AI không phản hồi trong ${this.config.timeoutMs}ms.`);
+            let response: Response;
+            try {
+                response = await fetch(`${this.config.baseUrl.replace(/\/+$/, '')}${ENDPOINT_PATH}`, {
+                    method: 'POST',
+                    body: form,
+                    headers: this.config.apiKey ? { Authorization: `Bearer ${this.config.apiKey}` } : undefined,
+                    signal: controller.signal,
+                });
+            } catch (err) {
+                if ((err as Error)?.name === 'AbortError' || controller.signal.aborted) throw timeoutError();
+                throw new EcgAiError('AI_UNAVAILABLE', `Không kết nối được dịch vụ AI: ${(err as Error)?.message ?? err}`);
             }
-            throw new EcgAiError('AI_UNAVAILABLE', `Không kết nối được dịch vụ AI: ${(err as Error)?.message ?? err}`);
+
+            if (!response.ok) {
+                const body = (await response.text().catch(() => '')).slice(0, MAX_ERROR_BODY_CHARS);
+                if (controller.signal.aborted) throw timeoutError();
+                throw new EcgAiError(`AI_HTTP_${response.status}`, `Dịch vụ AI trả HTTP ${response.status}: ${body}`);
+            }
+
+            let json: unknown;
+            try {
+                json = await response.json();
+            } catch (err) {
+                // Body bị cắt vì hết hạn timeout -> AI_TIMEOUT; còn lại là nội dung không phải JSON.
+                if (controller.signal.aborted || (err as Error)?.name === 'AbortError') throw timeoutError();
+                throw new EcgAiError('AI_INVALID_RESPONSE', 'Dịch vụ AI trả về nội dung không phải JSON.');
+            }
+            return parseAnalyzeResult(json);
         } finally {
             clearTimeout(timer);
         }
-
-        if (!response.ok) {
-            const body = (await response.text().catch(() => '')).slice(0, MAX_ERROR_BODY_CHARS);
-            throw new EcgAiError(`AI_HTTP_${response.status}`, `Dịch vụ AI trả HTTP ${response.status}: ${body}`);
-        }
-
-        let json: unknown;
-        try {
-            json = await response.json();
-        } catch {
-            throw new EcgAiError('AI_INVALID_RESPONSE', 'Dịch vụ AI trả về nội dung không phải JSON.');
-        }
-        return parseAnalyzeResult(json);
     }
 }
 
@@ -125,6 +131,16 @@ function nullableObject(obj: Record<string, unknown>, key: string): Record<strin
     if (v === undefined || v === null) return null;
     if (!isObj(v)) invalid(`'${key}' phải là object hoặc null`);
     return v as Record<string, unknown>;
+}
+
+/** scoreSeries tuỳ chọn: bỏ qua phần tử sai định dạng; lấy mẫu đều nếu quá nhiều điểm. Không bao giờ làm hỏng cả kết quả. */
+function parseScoreSeries(raw: Record<string, unknown>): { tMs: number; score: number }[] | null {
+    const v = raw.scoreSeries;
+    if (!Array.isArray(v)) return null;
+    const points = v.flatMap((p) => (isObj(p) && num(p.tMs) && p.tMs >= 0 && num(p.score) && p.score >= 0 && p.score <= 1 ? [{ tMs: Math.round(p.tMs), score: p.score }] : []));
+    if (points.length <= MAX_SCORE_SERIES_POINTS) return points.length ? points : null;
+    const step = points.length / MAX_SCORE_SERIES_POINTS;
+    return Array.from({ length: MAX_SCORE_SERIES_POINTS }, (_, i) => points[Math.floor(i * step)]);
 }
 
 export function parseAnalyzeResult(raw: unknown): EcgAnalyzeResult {
@@ -176,5 +192,6 @@ export function parseAnalyzeResult(raw: unknown): EcgAnalyzeResult {
         summaryMetrics: nullableObject(raw, 'summaryMetrics'),
         inferenceLatencyMs: nullableInt(raw, 'inferenceLatencyMs', 0, 3_600_000),
         anomalies,
+        scoreSeries: parseScoreSeries(raw),
     };
 }

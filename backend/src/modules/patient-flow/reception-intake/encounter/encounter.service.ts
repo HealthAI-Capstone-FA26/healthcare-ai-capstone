@@ -1,4 +1,4 @@
-import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { Appointment, Prisma, ReceptionCheckin } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
@@ -8,6 +8,7 @@ import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.con
 import { PatientStatus } from '../../../../common/constants/patient-status.constants';
 import { MANDATORY_CONSENT_POLICY_TYPES } from '../../../../common/constants/triage-queue.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
+import { MailService } from '../../../platform/mail/mail.service';
 import { ConsentService } from '../consent/consent.service';
 import { TriageQueueService } from '../triage-queue/triage-queue.service';
 import { FindEncountersQueryDto } from './dto/find-encounter-query.dto';
@@ -16,10 +17,13 @@ const ENCOUNTER_CODE_PREFIX = 'LK'; // "Lượt Khám" — theo cùng quy ước
 
 @Injectable()
 export class EncounterService {
+  private readonly logger = new Logger(EncounterService.name);
+
   constructor(
     private readonly prisma: PrismaService,
     private readonly consentService: ConsentService,
     private readonly triageQueueService: TriageQueueService,
+    @Optional() private readonly mailService?: MailService,
   ) { }
 
   private generateEncounterCode(): Promise<string> {
@@ -51,11 +55,11 @@ export class EncounterService {
   ) {
     // Appointment ở case "matched nhưng chưa xác nhận" (guest booking, xem
     // GuestAppointmentService/Phase 1-2) có patientId = null cho tới khi lễ tân đối chiếu qua
-    // POST /appointment/sync-patient (Phase 3). Encounter.patientId là bắt buộc (not null) nên
+    // POST /appointments/:id/create-patient. Encounter.patientId là bắt buộc (not null) nên
     // KHÔNG được tạo encounter khi chưa có patientId thật.
     if (!appointment.patientId) {
       throw new BadRequestException(
-        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng đồng bộ (sync-patient) trước khi check-in',
+        'Lịch hẹn chưa xác nhận hồ sơ bệnh nhân, vui lòng tạo/gắn hồ sơ bệnh nhân trước khi check-in',
       );
     }
 
@@ -231,47 +235,79 @@ export class EncounterService {
       });
     }
 
-    return this.prisma.$transaction(async (tx) => {
-      const priority =
-        (
-          await tx.appointment.findUnique({
-            where: { appointmentId: encounter.appointmentId },
-            select: { priority: true },
-          })
-        )?.priority ?? 'normal';
+    return this.prisma.$transaction((tx) =>
+      this.completeRegistrationInTx(tx, { encounterId, appointmentId: encounter.appointmentId }),
+    );
+  }
 
-      // CAS: kiểm tra lại status = ARRIVED NGAY TRONG transaction. Check ở đầu hàm nằm ngoài
-      // transaction nên 2 request đồng thời đều có thể vượt qua; request đến sau sẽ chờ row lock,
-      // thấy status đã đổi -> không khớp where -> bị từ chối, không enqueue trùng.
-      const updatedEncounter = await tx.encounter
-        .update({
-          where: { encounterId, status: EncounterStatus.ARRIVED },
-          data: { status: EncounterStatus.REGISTERED, registeredAt: new Date() },
+  /**
+   * Thân transaction DÙNG CHUNG của hoàn tất đăng ký (gọi từ completeRegistration và từ check-in online, phase 5):
+   * lấy priority, CAS 'arrived' -> 'registered', patient 'draft' -> 'main' (đã 'main' thì giữ nguyên) rồi enqueue triage.
+   * Người gọi tự đảm bảo điều kiện đầu vào (chief complaint, danh tính, phí khám, consent) trước khi gọi.
+   */
+  async completeRegistrationInTx(
+    tx: Prisma.TransactionClient,
+    target: { encounterId: string; appointmentId: string },
+  ) {
+    const { encounterId, appointmentId } = target;
+    const priority =
+      (
+        await tx.appointment.findUnique({
+          where: { appointmentId },
+          select: { priority: true },
         })
-        .catch((error) => {
-          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
-            throw new BadRequestException(
-              "Encounter vừa được hoàn tất đăng ký bởi thao tác khác (không còn ở trạng thái 'arrived')",
-            );
-          }
-          throw error;
-        });
+      )?.priority ?? 'normal';
 
-      // Hoàn tất đăng ký -> hồ sơ bệnh nhân (draft) trở thành chính thức (main), cùng transaction
-      // với việc đưa vào triage queue. Chỉ đổi khi đang 'draft' (online đã main thì bỏ qua).
-      await tx.patient.updateMany({
-        where: { patientId: updatedEncounter.patientId, status: PatientStatus.DRAFT },
-        data: { status: PatientStatus.MAIN },
+    // CAS: kiểm tra lại status = ARRIVED NGAY TRONG transaction. Check ở đầu hàm nằm ngoài
+    // transaction nên 2 request đồng thời đều có thể vượt qua; request đến sau sẽ chờ row lock,
+    // thấy status đã đổi -> không khớp where -> bị từ chối, không enqueue trùng.
+    const updatedEncounter = await tx.encounter
+      .update({
+        where: { encounterId, status: EncounterStatus.ARRIVED },
+        data: { status: EncounterStatus.REGISTERED, registeredAt: new Date() },
+      })
+      .catch((error) => {
+        if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') {
+          throw new BadRequestException(
+            "Encounter vừa được hoàn tất đăng ký bởi thao tác khác (không còn ở trạng thái 'arrived')",
+          );
+        }
+        throw error;
       });
 
-      const triageQueueEntry = await this.triageQueueService.enqueue(
-        tx,
-        updatedEncounter,
-        priority,
-      );
-
-      return { encounter: updatedEncounter, triageQueueEntry };
+    // Hoàn tất đăng ký -> hồ sơ bệnh nhân (draft) trở thành chính thức (main), cùng transaction
+    // với việc đưa vào triage queue. Chỉ đổi khi đang 'draft' (online đã main thì bỏ qua).
+    await tx.patient.updateMany({
+      where: { patientId: updatedEncounter.patientId, status: PatientStatus.DRAFT },
+      data: { status: PatientStatus.MAIN },
     });
+
+    const triageQueueEntry = await this.triageQueueService.enqueue(tx, updatedEncounter, priority);
+
+    const nurseUser = tx.user?.findUnique
+      ? await tx.user.findUnique({
+          where: { userId: triageQueueEntry.assignedNurseUserId },
+          select: {
+            userId: true,
+            email: true,
+            profile: { select: { fullName: true } },
+          },
+        })
+      : null;
+
+    const assignedNurse = {
+      userId: triageQueueEntry.assignedNurseUserId,
+      email: nurseUser?.email ?? null,
+      fullName: nurseUser?.profile?.fullName ?? null,
+    };
+    const nurseDisplayName = assignedNurse.fullName ?? assignedNurse.email ?? assignedNurse.userId;
+
+    return {
+      encounter: updatedEncounter,
+      triageQueueEntry,
+      assignedNurse,
+      message: `Đã phân công bệnh nhân cho y tá ${nurseDisplayName} (thứ tự triage #${triageQueueEntry.queueOrder})`,
+    };
   }
 
   /**
@@ -305,6 +341,16 @@ export class EncounterService {
     if (!isValidEncounterTransition(encounter.status, EncounterStatus.FINISHED)) {
       throw new BadRequestException(
         `Không thể kết thúc lượt khám khi đang ở trạng thái '${encounter.status}' (chỉ hợp lệ khi đang '${EncounterStatus.IN_PROGRESS}' hoặc '${EncounterStatus.AWAITING_REVIEW}')`,
+      );
+    }
+
+    // Bắt buộc phải có đơn thuốc đã ký trước khi kết thúc lượt khám.
+    const signedRx = await this.prisma.prescription.count({
+      where: { encounterId, status: 'signed' },
+    });
+    if (signedRx === 0) {
+      throw new BadRequestException(
+        'Không thể kết thúc lượt khám: bắt buộc phải có đơn thuốc đã ký (prescription)',
       );
     }
 
@@ -354,6 +400,38 @@ export class EncounterService {
     });
   }
 
+  /**
+   * Gửi email hướng dẫn đăng ký tài khoản & liên kết hồ sơ cho bệnh nhân chưa có tài khoản web
+   * (best-effort: không bao giờ throw để không ảnh hưởng luồng kết thúc lượt khám).
+   */
+  async sendPortalGuideEmailIfUnlinked(patientId: string): Promise<{ sent: boolean; reason?: string }> {
+    try {
+      if (!this.mailService) {
+        return { sent: false, reason: 'MAIL_SERVICE_UNAVAILABLE' };
+      }
+      const patient = await this.prisma.patient.findUnique({
+        where: { patientId },
+        select: { email: true, userId: true },
+      });
+      if (!patient) {
+        return { sent: false, reason: 'PATIENT_NOT_FOUND' };
+      }
+      if (patient.userId) {
+        return { sent: false, reason: 'ALREADY_LINKED' };
+      }
+      const email = patient.email?.trim();
+      if (!email) {
+        return { sent: false, reason: 'NO_EMAIL' };
+      }
+
+      await this.mailService.sendPatientPortalGuideMail(email);
+      return { sent: true };
+    } catch (err) {
+      this.logger.warn(`Gửi email hướng dẫn cổng bệnh nhân thất bại (patientId=${patientId}): ${err}`);
+      return { sent: false, reason: err instanceof Error ? err.message : 'UNKNOWN_ERROR' };
+    }
+  }
+
   async findById(encounterId: string) {
     const encounter = await this.prisma.encounter.findUnique({
       where: { encounterId },
@@ -361,12 +439,35 @@ export class EncounterService {
         chiefComplaint: true,
         identityVerifications: { orderBy: { verifiedAt: 'desc' } },
         doctorQueueEntry: true,
+        triageQueueEntry: {
+          include: {
+            assignedNurseUser: {
+              select: {
+                userId: true,
+                email: true,
+                profile: { select: { fullName: true } },
+              },
+            },
+          },
+        },
         consents: true,
         patient: true,
         doctor: true,
         vitalSignSessions: {
           orderBy: { createdAt: 'desc' },
           include: { observations: { include: { item: true } } },
+        },
+        diagnosticOrders: {
+          select: {
+            orderId: true,
+            items: {
+              where: {
+                status: { not: 'cancelled' },
+                invoiceItem: { is: null },
+              },
+              select: { orderItemId: true },
+            },
+          },
         },
       },
     });
@@ -418,11 +519,34 @@ export class EncounterService {
       include: {
         chiefComplaint: true,
         doctorQueueEntry: true,
+        triageQueueEntry: {
+          include: {
+            assignedNurseUser: {
+              select: {
+                userId: true,
+                email: true,
+                profile: { select: { fullName: true } },
+              },
+            },
+          },
+        },
         patient: true,
         doctor: true,
         vitalSignSessions: {
           orderBy: { createdAt: 'desc' },
           include: { observations: { include: { item: true } } },
+        },
+        diagnosticOrders: {
+          select: {
+            orderId: true,
+            items: {
+              where: {
+                status: { not: 'cancelled' },
+                invoiceItem: { is: null },
+              },
+              select: { orderItemId: true },
+            },
+          },
         },
       },
     });

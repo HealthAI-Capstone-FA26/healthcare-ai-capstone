@@ -7,7 +7,10 @@ import {
 } from '@nestjs/common';
 import { AppointmentSlot, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
-import { InvoiceService } from '../../../payment/invoice/invoice.service';
+import { ConfigService } from '@nestjs/config';
+import { PaymentService } from '../../../payment/payment/payment.service';
+import { assertSlotOpenForOnline } from '../../../../common/utils/online-prepay.util';
+import { issueBookingToken, requireGuestTokenSecret } from './booking-access.util';
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import {
   AppointmentStatus,
@@ -17,19 +20,16 @@ import {
 import { EncounterStatus } from '../../../../common/utils/encounter-status.util';
 import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.constants';
 import { PatientService } from '../patient/patient.service';
-import { PatientGender } from '../patient/dto/create-patient.dto';
-import { QueueTicketService } from '../queue-ticket/queue-ticket.service';
-import { QueueTicketPrefix } from '../../../../common/constants/queue-ticket.constants';
+import { CreatePatientDto, PatientGender } from '../patient/dto/create-patient.dto';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { Action, Resource, Scope } from '../../../../common/constants/permissions.dictionary';
 import { hasPermissionScope } from '../../../../common/utils/permission.util';
 import { getHospitalWallClockNow } from '../../../../common/utils/hospital-clock.util';
-import { CreateAppointmentDto } from './dto/create-appointment.dto';
+import { releaseSlotSeat, reserveSlotSeat } from '../../../../common/utils/slot-seat.util';
+import { AppointmentPriority, CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
-import { UpdateAppointmentStatusDto } from './dto/update-appointment-status.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
-import { SyncPatientDto } from './dto/sync-patient.dto';
 import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../../common/constants/actor-role.constant';
 
 const APPOINTMENT_CODE_PREFIX = 'LH';
@@ -39,11 +39,21 @@ export class AppointmentService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly patientService: PatientService,
-    private readonly queueTicketService: QueueTicketService,
-    private readonly invoiceService: InvoiceService,
+    private readonly paymentService: PaymentService,
+    private readonly configService: ConfigService,
   ) { }
 
-  private async validatePatientAndSlotForOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
+  private generateAppointmentCode(): Promise<string> {
+    return generateUniqueCode(APPOINTMENT_CODE_PREFIX, async (code) => {
+      const existing = await this.prisma.appointment.findUnique({
+        where: { appointmentCode: code },
+      });
+      return Boolean(existing);
+    });
+  }
+
+  // POST /appointments (bookingChannel = online) — pending + invoice + trả trước; giữ chỗ khi tiền về.
+  async createOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
     // 1. patientId tồn tại.
     const patient = await this.prisma.patient.findUnique({ where: { patientId: dto.patientId } });
     if (!patient) {
@@ -58,90 +68,61 @@ export class AppointmentService {
       );
     }
 
-    // 3. AppointmentSlot tồn tại, thuộc đúng doctorId, status = free.
+    // 3. Slot còn chỗ, đúng bác sĩ, lịch chưa huỷ và còn ít nhất 60 phút.
+    const secret = requireGuestTokenSecret(this.configService);
     const slot = await this.prisma.appointmentSlot.findUnique({
       where: { slotId: dto.slotId },
       include: { schedule: true },
     });
-    if (!slot || slot.schedule.doctorId !== dto.doctorId || slot.status !== 'free') {
-      throw new BadRequestException('Slot không tồn tại, không thuộc bác sĩ này, hoặc đã hết chỗ');
-    }
-    if (slot.slotStartTime.getTime() <= getHospitalWallClockNow().getTime()) {
-      throw new BadRequestException('Khung giờ khám này đã kết thúc hoặc không còn khả dụng để đặt lịch');
-    }
-
-    return { patient, slot };
-  }
-
-  private generateAppointmentCode(): Promise<string> {
-    return generateUniqueCode(APPOINTMENT_CODE_PREFIX, async (code) => {
-      const existing = await this.prisma.appointment.findUnique({
-        where: { appointmentCode: code },
-      });
-      return Boolean(existing);
-    });
-  }
-
-  // POST /appointments (bookingChannel = online) — Patient đã đăng nhập đặt trực tiếp (không cần OTP)
-  // và tự động tạo hoá đơn phí khám để thanh toán online.
-  async createOnline(dto: CreateAppointmentDto, currentUser: RequestUser) {
-    const { slot } = await this.validatePatientAndSlotForOnline(dto, currentUser);
+    assertSlotOpenForOnline(slot, dto.doctorId);
 
     const appointmentCode = await this.generateAppointmentCode();
 
-    const appointment = await this.prisma.$transaction(async (tx) => {
-      const created = await tx.appointment.create({
-        data: {
-          appointmentCode,
-          bookingChannel: 'online',
-          status: AppointmentStatus.PENDING,
-          patientId: dto.patientId,
-          doctorId: dto.doctorId,
-          slotId: dto.slotId,
-          bookedByUserId: currentUser.userId,
-          appointmentDate: slot.slotStartTime,
-          appointmentTime: slot.slotStartTime,
-          reasonForVisit: dto.reasonForVisit,
-          priority: dto.priority,
-        },
-      });
+    // Chỉ nhân viên có quyền CREATE:ALL mới được đặt mức ưu tiên (urgent/emergency);
+    // bệnh nhân tự đặt online luôn mặc định 'normal' để tránh vượt hàng đợi.
+    const canSetPriority = hasPermissionScope(
+      currentUser.permissions,
+      Resource.APPOINTMENT,
+      Action.CREATE,
+      Scope.ALL,
+    );
+    const resolvedPriority = canSetPriority
+      ? (dto.priority ?? AppointmentPriority.NORMAL)
+      : AppointmentPriority.NORMAL;
 
-      const slotUpdateResult = await tx.appointmentSlot.updateMany({
-        where: { slotId: dto.slotId, bookedCount: { lt: slot.capacity } },
-        data: { bookedCount: { increment: 1 } },
-      });
-      if (slotUpdateResult.count === 0) {
-        throw new ConflictException('Slot đã đầy, vui lòng chọn slot khác');
-      }
-
-      const newBookedCount = slot.bookedCount + 1;
-      if (newBookedCount >= slot.capacity) {
-        await tx.appointmentSlot.update({
-          where: { slotId: dto.slotId },
-          data: { status: 'full' },
-        });
-      }
-
-      return created;
+    const createdAppointment = await this.prisma.appointment.create({
+      data: {
+        appointmentCode,
+        bookingChannel: 'online',
+        status: AppointmentStatus.PENDING,
+        patientId: dto.patientId,
+        doctorId: dto.doctorId,
+        slotId: dto.slotId,
+        bookedByUserId: currentUser.userId,
+        appointmentDate: slot.slotStartTime,
+        appointmentTime: slot.slotStartTime,
+        reasonForVisit: dto.reasonForVisit,
+        priority: resolvedPriority,
+        seatCounted: false, // chỉ giữ chỗ khi tiền về
+      },
     });
 
-    const invoice = await this.invoiceService.generate({
-      appointmentId: appointment.appointmentId,
-    });
+    const prepay = await this.paymentService.startOnlinePrepay(createdAppointment.appointmentId);
 
-    return { appointment, invoice };
+    return {
+      ...createdAppointment,
+      ...prepay,
+      accessToken: issueBookingToken(createdAppointment.appointmentId, slot.slotEndTime, secret),
+    };
   }
 
-  async findById(appointmentId: string) {
+  async findById(appointmentId: string, currentUser?: RequestUser) {
     const appointment = await this.prisma.appointment.findUnique({
       where: { appointmentId },
       include: {
         patient: true,
-        doctor: {
-          include: {
-            user: true,
-          },
-        },
+        // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+        doctor: true,
         slot: true,
         queueTicket: true,
       },
@@ -149,38 +130,138 @@ export class AppointmentService {
     if (!appointment) {
       throw new NotFoundException('Không tìm thấy lịch hẹn');
     }
+
+    if (currentUser) {
+      const isStaff =
+        hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.ALL) ||
+        hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.GROUP);
+
+      if (!isStaff) {
+        const isOwner =
+          appointment.bookedByUserId === currentUser.userId ||
+          appointment.patient?.userId === currentUser.userId;
+        if (!isOwner) {
+          throw new ForbiddenException('Bạn không có quyền xem lịch hẹn này');
+        }
+      }
+    }
+
     return appointment;
   }
 
-  // POST /appointments/sync-patient — chỉ áp dụng cho case matched nhưng chưa xác nhận.
-  // Lễ tân phải xác nhận đồng thời CCCD và số điện thoại của suggestedPatient.
-  async syncPatient(dto: SyncPatientDto) {
-    const appointment = await this.findById(dto.appointmentId);
-
-    if (appointment.patientId) {
-      throw new BadRequestException('Lịch hẹn này đã có hồ sơ bệnh nhân, không cần đồng bộ');
-    }
-    if (!appointment.suggestedPatientId) {
-      throw new BadRequestException('Lịch hẹn này không có hồ sơ bệnh nhân được gợi ý để đối chiếu');
-    }
-
-    const suggestedPatient = await this.prisma.patient.findUnique({
-      where: { patientId: appointment.suggestedPatientId },
+  /**
+   * Trả về bản tổng hợp đầy đủ của 1 lượt khám gắn với lịch hẹn cho chính chủ hồ sơ hoặc nhân viên.
+   */
+  async getVisitSummary(appointmentId: string, currentUser: RequestUser) {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      include: {
+        patient: true,
+        doctor: true,
+        slot: true,
+        queueTicket: true,
+        encounter: {
+          include: {
+            chiefComplaint: true,
+            vitalSignSessions: {
+              orderBy: { measuredAt: 'desc' },
+              take: 1,
+              include: {
+                observations: {
+                  include: { item: true },
+                },
+              },
+            },
+            diagnoses: {
+              orderBy: [
+                { diagnosisType: 'desc' },
+                { isPrimary: 'desc' },
+                { diagnosedAt: 'desc' },
+              ],
+            },
+            treatmentConsultation: true,
+            diagnosticOrders: {
+              orderBy: { orderedAt: 'asc' },
+              include: {
+                items: {
+                  where: { status: { not: 'cancelled' } },
+                  include: {
+                    service: true,
+                    task: {
+                      include: {
+                        result: {
+                          include: {
+                            values: {
+                              include: { parameter: true },
+                            },
+                            attachments: true,
+                          },
+                        },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+            prescriptions: {
+              where: { status: 'signed' },
+              orderBy: { signedAt: 'desc' },
+              include: {
+                items: {
+                  include: { drug: true },
+                },
+              },
+            },
+            followUpAppointment: {
+              include: {
+                doctor: true,
+                slot: true,
+              },
+            },
+          },
+        },
+      },
     });
-    if (!suggestedPatient) {
-      throw new NotFoundException('Không tìm thấy hồ sơ bệnh nhân được gợi ý');
+
+    if (!appointment) {
+      throw new NotFoundException('Không tìm thấy lịch hẹn');
     }
 
-    if (
-      suggestedPatient.fullName.trim().toLowerCase() !== dto.fullName.trim().toLowerCase() ||
-      suggestedPatient.phoneNumber !== dto.phoneNumber
-    ) {
-      throw new BadRequestException('Họ tên hoặc số điện thoại không khớp với hồ sơ bệnh nhân được gợi ý');
+    const isStaff =
+      hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.ALL) ||
+      hasPermissionScope(currentUser.permissions, Resource.APPOINTMENT, Action.READ, Scope.GROUP);
+
+    if (!isStaff) {
+      const isOwner =
+        appointment.bookedByUserId === currentUser.userId ||
+        appointment.patient?.userId === currentUser.userId;
+      if (!isOwner) {
+        throw new ForbiddenException('Bạn không có quyền xem kết quả khám này');
+      }
     }
 
-    return this.prisma.appointment.update({
-      where: { appointmentId: dto.appointmentId },
-      data: { patientId: suggestedPatient.patientId },
+    return appointment;
+  }
+
+  // POST /appointments/:id/create-patient — khi đối chiếu không trùng CCCD với suggestedPatient,
+  // lễ tân tạo hồ sơ bệnh nhân mới và gắn trực tiếp vào lịch hẹn đã đặt.
+  async createPatientForAppointment(appointmentId: string, dto: CreatePatientDto) {
+    const appointment = await this.findById(appointmentId);
+    if (appointment.patientId) {
+      throw new BadRequestException('Lịch hẹn này đã có hồ sơ bệnh nhân');
+    }
+
+    return this.prisma.$transaction(async (tx) => {
+      const patient = await this.patientService.createMainPatientRecord(dto, tx);
+      const updatedAppointment = await tx.appointment.update({
+        where: { appointmentId },
+        data: {
+          patientId: patient.patientId,
+          suggestedPatientId: null,
+        },
+        include: { patient: true },
+      });
+      return { appointment: updatedAppointment, patient };
     });
   }
 
@@ -259,11 +340,8 @@ export class AppointmentService {
       where,
       include: {
         patient: true,
-        doctor: {
-          include: {
-            user: true,
-          },
-        },
+        // Không include doctor.user: tránh lộ passwordHash/mfaSecret của bác sĩ ra HTTP
+        doctor: true,
         slot: true,
         queueTicket: true,
       },
@@ -310,59 +388,19 @@ export class AppointmentService {
   }
 
   // PATCH /appointments/:id/confirm — reception xác nhận lịch (pending -> confirmed).
+  // Lịch online chỉ xác nhận qua thanh toán PayOS hoặc API xử lý thanh toán kẹt (không xác nhận tay ở đây).
   async confirm(appointmentId: string) {
-    await this.findById(appointmentId);
+    const appointment = await this.findById(appointmentId);
+    if (appointment.bookingChannel === 'online') {
+      throw new BadRequestException(
+        'Lịch đặt online chỉ được xác nhận qua thanh toán PayOS hoặc API xử lý thanh toán kẹt',
+      );
+    }
 
     // Chặn nếu phòng khám chưa có điều dưỡng nào
     await this.assertNurseAvailable();
 
     return this.transitionTo(appointmentId, AppointmentStatus.CONFIRMED);
-  }
-
-  // PATCH /appointments/:id/check-in — bệnh nhân đặt lịch online ĐÃ CÓ MẶT tại bệnh viện.
-  //
-  // ReceptionCheckin + Encounter tại đây — SAI vì bỏ qua hoàn toàn cơ chế hàng đợi. Theo đúng
-  // thiết kế đã có sẵn nhưng chưa từng dùng tới (xem comment QueueTicketPrefix trong
-  // queue-ticket.constants.ts và compareQueueTickets — prefix A=online LUÔN ưu tiên hơn
-  // B=walk_in, trừ emergency), online và walk_in phải CÙNG đi qua 1 hàng đợi
-  // (QueueTicket) của khoa, chỉ khác thời điểm phát số: walk_in phát số ngay lúc tạo lịch
-  // (chưa biết bác sĩ), online phát số tại ĐÚNG THỜI ĐIỂM NÀY — lúc bệnh nhân thật sự có mặt
-  // (đã biết sẵn bác sĩ từ lúc đặt). Từ đây, ticket đi qua chung
-  // call() -> serve() -> done() với ticket walk_in — ReceptionCheckin/Encounter chỉ được
-  // tạo ở serve()/done() (đã có sẵn), KHÔNG tạo trùng ở check-in nữa.
-  // CHỈ ONLINE
-  async checkIn(appointmentId: string) {
-    const appointment = await this.findById(appointmentId);
-
-    if (appointment.bookingChannel === 'walk_in') {
-      throw new BadRequestException(
-        'Lịch hẹn at-hospital được tạo ngầm lúc lễ tân tiếp nhận số thứ tự (QueueTicket done), không dùng check-in',
-      );
-    }
-
-    // Chỉ cho phát số khi lịch đã được lễ tân xác nhận (confirmed) — chưa xác nhận thì chưa cho
-    // vào hàng đợi. Lưu ý: check-in KHÔNG đổi Appointment.status (giữ nguyên 'confirmed', giống
-    // hệt cách walk_in giữ 'pending' suốt lúc chờ) — status chỉ thật sự chuyển sang
-    // 'checked_in' ở bước serve(), cùng lúc với việc tạo ReceptionCheckin.
-    if (appointment.status !== AppointmentStatus.CONFIRMED) {
-      throw new BadRequestException(
-        `Chỉ có thể check-in khi lịch hẹn đang ở trạng thái 'confirmed', hiện tại là '${appointment.status}'`,
-      );
-    }
-
-    const existingTicket = await this.prisma.queueTicket.findUnique({ where: { appointmentId } });
-    if (existingTicket) {
-      throw new BadRequestException('Lịch hẹn này đã có số thứ tự, không thể check-in lại');
-    }
-
-    return this.prisma.$transaction(async (tx) => {
-      const queueTicket = await this.queueTicketService.issueTicketForAppointment(
-        tx,
-        appointment,
-        QueueTicketPrefix.ONLINE,
-      );
-      return { appointment, queueTicket };
-    });
   }
 
   // PATCH /appointments/:id/start — bác sĩ bắt đầu khám (checked_in -> in_progress).
@@ -377,6 +415,23 @@ export class AppointmentService {
     if (!isValidAppointmentTransition(appointment.status, AppointmentStatus.COMPLETED)) {
       throw new BadRequestException(
         `Không thể chuyển trạng thái từ '${appointment.status}' sang '${AppointmentStatus.COMPLETED}'`,
+      );
+    }
+
+    // Bắt buộc phải có đơn thuốc đã ký trước khi hoàn tất khám.
+    const encounterForRx = await this.prisma.encounter.findUnique({
+      where: { appointmentId },
+      select: { encounterId: true },
+    });
+    if (!encounterForRx) {
+      throw new BadRequestException('Không thể hoàn tất khám: lịch hẹn chưa có lượt khám (encounter)');
+    }
+    const signedRx = await this.prisma.prescription.count({
+      where: { encounterId: encounterForRx.encounterId, status: 'signed' },
+    });
+    if (signedRx === 0) {
+      throw new BadRequestException(
+        'Không thể hoàn tất khám: lượt khám bắt buộc phải có đơn thuốc đã ký (prescription)',
       );
     }
 
@@ -448,25 +503,65 @@ export class AppointmentService {
       );
     }
 
+    // Best-effort huỷ link PayOS đang mở (khi Payment vẫn còn 'pending') trước khi đóng invoice/payment trong tx,
+    // tránh bệnh nhân quét QR cũ sau khi đã huỷ lịch.
+    if (typeof this.paymentService?.cancelPendingLinksForAppointment === 'function') {
+      await this.paymentService.cancelPendingLinksForAppointment(appointmentId).catch(() => undefined);
+    }
+
     return this.prisma.$transaction(async (tx) => {
+      const currentInTx =
+        typeof tx.appointment?.findUnique === 'function'
+          ? await tx.appointment.findUnique({
+            where: { appointmentId },
+            select: { slotId: true, seatCounted: true },
+          })
+          : null;
+      const effectiveSlotId = currentInTx ? currentInTx.slotId : appointment.slotId;
+      const effectiveSeatCounted = currentInTx ? currentInTx.seatCounted : appointment.seatCounted;
+
       const cancelledAppointment = await tx.appointment.update({
         where: { appointmentId },
         data: {
           status: AppointmentStatus.CANCELLED,
           cancelledAt: new Date(),
           cancelReason: dto.cancelReason,
+          // Chỗ (nếu có) được trả ngay bên dưới nên bỏ cờ đã tính chỗ.
+          seatCounted: false,
         },
       });
 
-      // Nếu lịch hẹn có gắn slot (booking online) thì phải trả lại chỗ: giảm bookedCount
-      // và mở lại status='free' để slot có thể được đặt lại.
-      if (appointment.slotId) {
-        await tx.appointmentSlot.update({
-          where: { slotId: appointment.slotId },
-          data: {
-            bookedCount: { decrement: 1 },
-            status: 'free',
+      // Chỉ trả chỗ khi lịch hẹn THỰC SỰ đã được tính vào slot (seatCounted = true): giảm bookedCount
+      // và mở lại 'full' -> 'free'; slot 'blocked'/'cancelled' giữ nguyên (xem releaseSlotSeat).
+      if (effectiveSlotId && effectiveSeatCounted) {
+        await releaseSlotSeat(tx, effectiveSlotId);
+      }
+
+      // Huỷ các payment/invoice còn 'pending' của lịch hẹn (giữ nguyên invoice 'paid' / payment 'success'
+      // để bảo toàn đối soát tài chính nếu đã thu tiền).
+      if (tx.payment?.updateMany) {
+        await tx.payment.updateMany({
+          where: { invoice: { appointmentId }, status: 'pending' },
+          data: { status: 'failed' },
+        });
+      }
+      if (tx.paymentGatewayTransaction?.updateMany) {
+        await tx.paymentGatewayTransaction.updateMany({
+          where: {
+            payment: { invoice: { appointmentId } },
+            status: { in: ['initiated', 'pending'] },
           },
+          data: { status: 'failed', completedAt: new Date() },
+        });
+      }
+      if (tx.invoice?.updateMany) {
+        await tx.invoice.updateMany({
+          where: {
+            appointmentId,
+            status: 'pending',
+            payments: { none: { status: 'success' } },
+          },
+          data: { status: 'cancelled' },
         });
       }
 
@@ -512,6 +607,10 @@ export class AppointmentService {
       if (!slot || slot.schedule.doctorId !== appointment.doctorId || slot.status !== 'free') {
         throw new BadRequestException('Slot không tồn tại, không thuộc bác sĩ phụ trách, hoặc đã hết chỗ');
       }
+      // Lịch làm việc đã bị huỷ thì không cho đổi sang slot này
+      if (slot.schedule.status === 'cancelled') {
+        throw new BadRequestException('Lịch làm việc của bác sĩ đã bị huỷ, vui lòng chọn khung giờ khác');
+      }
       if (slot.slotStartTime.getTime() <= getHospitalWallClockNow().getTime()) {
         throw new BadRequestException('Khung giờ khám này đã kết thúc hoặc không còn khả dụng để đặt lịch');
       }
@@ -544,25 +643,16 @@ export class AppointmentService {
     }
 
     return this.prisma.$transaction(async (tx) => {
-      // Trả lại chỗ ở slot cũ (nếu có), giống logic của cancel()
-      if (appointment.slotId) {
-        await tx.appointmentSlot.update({
-          where: { slotId: appointment.slotId },
-          data: { bookedCount: { decrement: 1 }, status: 'free' },
-        });
+      // Trả lại chỗ ở slot cũ, giống logic của cancel(): chỉ khi lịch đã được tính chỗ (seatCounted).
+      if (appointment.slotId && appointment.seatCounted) {
+        await releaseSlotSeat(tx, appointment.slotId);
       }
 
-      // Giữ chỗ slot mới (chống đặt trùng khi đầy)
+      // Giữ chỗ slot mới (nguyên tử, chống đặt trùng khi đầy)
       if (newSlot) {
-        const updated = await tx.appointmentSlot.updateMany({
-          where: { slotId: newSlot.slotId, bookedCount: { lt: newSlot.capacity } },
-          data: { bookedCount: { increment: 1 } },
-        });
-        if (updated.count === 0) {
+        const reserved = await reserveSlotSeat(tx, newSlot.slotId);
+        if (!reserved) {
           throw new ConflictException('Slot đã đầy, vui lòng chọn slot khác');
-        }
-        if (newSlot.bookedCount + 1 >= newSlot.capacity) {
-          await tx.appointmentSlot.update({ where: { slotId: newSlot.slotId }, data: { status: 'full' } });
         }
       }
 
@@ -572,9 +662,40 @@ export class AppointmentService {
           appointmentDate: newDate,
           appointmentTime: newTime,
           slotId: newSlot ? newSlot.slotId : null, // đổi tay theo ngày thì không gắn slot
+          seatCounted: Boolean(newSlot), // chỉ có chỗ khi gắn slot mới (vừa giữ chỗ ở trên)
         },
         include: { patient: true, doctor: true, slot: true },
       });
     });
+  }
+
+  /**
+   * POST /appointments/:id/payment-qr — Tạo lại QR thanh toán PayOS (hạn 10 phút) cho lịch online
+   * của bệnh nhân đã đăng nhập trong thời gian hoá đơn còn hiệu lực (30 phút).
+   */
+  async regeneratePaymentQr(appointmentId: string, currentUser: RequestUser) {
+    const appointment = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      include: { patient: { select: { userId: true } } },
+    });
+    if (!appointment) {
+      throw new NotFoundException('Lịch hẹn không tồn tại');
+    }
+
+    const canManageAny = hasPermissionScope(
+      currentUser.permissions,
+      Resource.APPOINTMENT,
+      Action.UPDATE,
+      Scope.ALL,
+    );
+    const isOwner =
+      appointment.bookedByUserId === currentUser.userId ||
+      appointment.patient?.userId === currentUser.userId;
+
+    if (!canManageAny && !isOwner) {
+      throw new ForbiddenException('Bạn không có quyền tạo lại mã QR cho lịch hẹn này');
+    }
+
+    return this.paymentService.createOnlinePrepayQr(appointmentId);
   }
 }

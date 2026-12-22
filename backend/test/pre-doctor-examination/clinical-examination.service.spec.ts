@@ -263,4 +263,17 @@ describe('ClinicalExaminationService - Function 13: upsert', () => {
 
         expect(mockPrismaService.$transaction).not.toHaveBeenCalled();
     });
+
+    it('should reject edits after the examination is completed', async () => {
+        mockAccessService.prepareWrite.mockResolvedValue({
+            doctor: mockDoctor,
+            encounter: mockEncounter,
+        });
+        mockTx.clinicalExamination.findUnique.mockResolvedValue({ status: 'completed' });
+
+        await expect(
+            service.upsert(encounterId, fullCardiovascularDto, currentUserId),
+        ).rejects.toThrow(ConflictException);
+        expect(mockTx.clinicalExamination.upsert).not.toHaveBeenCalled();
+    });
 });

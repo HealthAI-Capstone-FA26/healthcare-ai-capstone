@@ -1,4 +1,4 @@
-import { BadRequestException, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { VitalSignItem, VitalSignObservation } from '@prisma/client';
 import { PrismaService } from '../../../../../../prisma/prisma.service';
@@ -7,6 +7,7 @@ import { RecordVitalSignsDto } from '../dtos/record-vital-signs.dto';
 import { UpdateVitalSignsDto } from '../dtos/update-vital-signs.dto';
 import { VitalMeasurementsDto } from '../dtos/vital-measurements.dto';
 import { VITAL_ITEM_CODE } from '../../../../../common/constants/vital-item-code.constant';
+import { EncounterStatus } from '../../../../../common/utils/encounter-status.util';
 import {
     VitalSessionCreatedEvent,
     VITAL_SESSION_CREATED_EVENT,
@@ -18,6 +19,18 @@ interface PendingObservation {
 }
 
 type ObservationWithItem = VitalSignObservation & { item: VitalSignItem };
+
+const isUuid = (str?: string) =>
+    Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str));
+
+const VITAL_LOCKED_ENCOUNTER_STATUSES: string[] = [
+    EncounterStatus.IN_PROGRESS,
+    EncounterStatus.AWAITING_DIAGNOSTICS,
+    EncounterStatus.DIAGNOSTICS_IN_PROGRESS,
+    EncounterStatus.AWAITING_REVIEW,
+    EncounterStatus.FINISHED,
+    EncounterStatus.CANCELLED,
+];
 
 /**
  * Ghi nhận chỉ số sinh hiệu / thể trạng của bệnh nhân (do Điều dưỡng thực hiện):
@@ -38,7 +51,16 @@ export class VitalInputService {
         private readonly triageQueueService: TriageQueueService,
     ) { }
 
-    async recordVitalSigns(dto: RecordVitalSignsDto) {
+    /**
+     * @param actorUserId userId của người đang đăng nhập (lấy từ JWT ở controller). Đây là NGUỒN DUY NHẤT của
+     *   `recordedByUserId`: giá trị `dto.recordedByUserId` do client gửi (nếu có) bị bỏ qua để không ai ghi sinh hiệu
+     *   dưới tên người khác.
+     */
+    async recordVitalSigns(dto: RecordVitalSignsDto, actorUserId: string) {
+        if (!isUuid(actorUserId)) {
+            throw new UnauthorizedException('Không xác định được người dùng thực hiện ghi nhận sinh hiệu.');
+        }
+
         const observations = this.buildObservations(dto);
 
         if (observations.length === 0) {
@@ -47,14 +69,7 @@ export class VitalInputService {
             );
         }
 
-        const isUuid = (str?: string) =>
-            Boolean(str && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(str));
-
-        let targetEncounterId = dto.encounterId;
-        let targetPatientId = dto.patientId;
-        let targetRecordedByUserId = isUuid(dto.recordedByUserId)
-            ? dto.recordedByUserId
-            : '00000000-0000-0000-0000-000000000000';
+        const targetRecordedByUserId = actorUserId;
 
         // Lookup encounter by UUID or encounterCode
         const encounter = await this.prisma.encounter.findFirst({
@@ -66,11 +81,14 @@ export class VitalInputService {
             },
         });
 
+        let targetEncounterId: string;
+        let targetPatientId: string;
+
         if (encounter) {
             targetEncounterId = encounter.encounterId;
             targetPatientId = encounter.patientId;
         } else {
-            // Lookup patient by UUID or patientCode if encounter was not found
+            // Không thấy encounter -> thử tra bệnh nhân (UUID hoặc patientCode).
             const patient = await this.prisma.patient.findFirst({
                 where: {
                     OR: [
@@ -80,27 +98,31 @@ export class VitalInputService {
                 },
             });
 
-            if (patient) {
-                targetPatientId = patient.patientId;
+            // Không có encounter lẫn bệnh nhân: trước đây rơi về UUID 0000... rồi lỗi FK (500). Nay trả 404 rõ ràng.
+            if (!patient) {
+                throw new NotFoundException(
+                    `Không tìm thấy lượt khám "${dto.encounterId}" hoặc bệnh nhân "${dto.patientId}".`,
+                );
+            }
+            targetPatientId = patient.patientId;
+
+            // encounterId là UUID hợp lệ nhưng không tồn tại -> không thể ghi (sẽ vi phạm FK).
+            if (isUuid(dto.encounterId)) {
+                throw new NotFoundException(`Không tìm thấy lượt khám ${dto.encounterId}.`);
             }
 
-            if (!isUuid(targetEncounterId)) {
-                // Check if patient has any existing encounter
-                const latestEnc = await this.prisma.encounter.findFirst({
-                    where: { patientId: targetPatientId },
-                    orderBy: { arrivedAt: 'desc' },
-                });
-                if (latestEnc) {
-                    targetEncounterId = latestEnc.encounterId;
-                } else {
-                    targetEncounterId = '00000000-0000-0000-0000-000000000000';
-                }
+            // encounterId là mã (encounterCode) không khớp: giữ hành vi cũ — gắn vào lượt khám gần nhất của bệnh nhân.
+            const latestEnc = await this.prisma.encounter.findFirst({
+                where: { patientId: targetPatientId },
+                orderBy: { arrivedAt: 'desc' },
+            });
+            if (!latestEnc) {
+                throw new NotFoundException(`Bệnh nhân ${targetPatientId} chưa có lượt khám nào để ghi nhận sinh hiệu.`);
             }
-
-            if (!isUuid(targetPatientId)) {
-                targetPatientId = '00000000-0000-0000-0000-000000000000';
-            }
+            targetEncounterId = latestEnc.encounterId;
         }
+
+        await this.assertEncounterAllowsVitalEdit(targetEncounterId);
 
         const itemCodes = observations.map((o) => o.itemCode);
         const items = await this.prisma.vitalSignItem.findMany({
@@ -177,12 +199,21 @@ export class VitalInputService {
     async updateVitalSigns(vitalSessionId: string, dto: UpdateVitalSignsDto) {
         const session = await this.prisma.vitalSignSession.findUnique({
             where: { vitalSessionId },
-            include: { observations: { include: { item: true } } },
+            include: {
+                observations: { include: { item: true } },
+                encounter: { select: { encounterId: true, status: true } },
+            },
         });
 
         if (!session) {
             throw new NotFoundException(`Không tìm thấy phiên ghi nhận sinh hiệu ${vitalSessionId}`);
         }
+
+        if (session.isLocked) {
+            throw new BadRequestException('Phiên sinh hiệu đã được xác nhận hoàn tất và khóa, không thể chỉnh sửa.');
+        }
+
+        await this.assertEncounterAllowsVitalEdit(session.encounterId);
 
         const existingByCode = new Map<string, ObservationWithItem>(
             session.observations.map((o) => [o.item.itemCode, o]),
@@ -264,6 +295,122 @@ export class VitalInputService {
             where: { vitalSessionId },
             include: { observations: { include: { item: true } } },
         });
+    }
+
+    /**
+     * Xác nhận hoàn tất đo sinh hiệu:
+     * - Khóa phiên sinh hiệu (`isLocked = true`, `confirmedAt`, `confirmedByUserId`).
+     * - Nếu còn triage queue entry chưa 'done' (từ `queueEntryId` truyền lên hoặc tự tìm theo encounter),
+     *   gọi `triageQueueService.complete` để chốt hàng đợi triage và chuyển encounter sang 'waiting_for_doctor'.
+     */
+    async confirmVitalSession(vitalSessionId: string, actorUserId: string, queueEntryId?: string) {
+        if (!isUuid(actorUserId)) {
+            throw new UnauthorizedException('Không xác định được người dùng xác nhận sinh hiệu.');
+        }
+
+        const session = await this.prisma.vitalSignSession.findUnique({
+            where: { vitalSessionId },
+            include: {
+                encounter: { select: { encounterId: true, status: true } },
+            },
+        });
+
+        if (!session) {
+            throw new NotFoundException(`Không tìm thấy phiên ghi nhận sinh hiệu ${vitalSessionId}`);
+        }
+
+        if (session.isLocked) {
+            throw new BadRequestException('Phiên sinh hiệu đã được xác nhận hoàn tất trước đó.');
+        }
+
+        if (
+            session.encounter.status === EncounterStatus.FINISHED ||
+            session.encounter.status === EncounterStatus.CANCELLED
+        ) {
+            throw new BadRequestException(
+                `Lượt khám đã ở trạng thái '${session.encounter.status}', không thể xác nhận sinh hiệu.`,
+            );
+        }
+
+        const confirmed = await this.prisma.$transaction(async (tx) => {
+            const updated = await tx.vitalSignSession.update({
+                where: { vitalSessionId },
+                data: {
+                    isLocked: true,
+                    confirmedAt: new Date(),
+                    confirmedByUserId: actorUserId,
+                },
+                include: {
+                    observations: { include: { item: true } },
+                },
+            });
+
+            let targetQueueEntryId = queueEntryId;
+            if (!targetQueueEntryId) {
+                const activeEntry = await tx.triageQueueEntry.findFirst({
+                    where: {
+                        encounterId: session.encounterId,
+                        status: { in: ['waiting', 'called', 'in_progress'] },
+                    },
+                    orderBy: { enteredQueueAt: 'desc' },
+                });
+                targetQueueEntryId = activeEntry?.queueEntryId;
+            }
+
+            if (targetQueueEntryId && session.encounter.status === EncounterStatus.REGISTERED) {
+                await this.triageQueueService.complete(
+                    tx,
+                    targetQueueEntryId,
+                    actorUserId,
+                    vitalSessionId,
+                    session.encounterId,
+                );
+            } else if (session.encounter.status === EncounterStatus.REGISTERED) {
+                await tx.encounter.updateMany({
+                    where: {
+                        encounterId: session.encounterId,
+                        status: EncounterStatus.REGISTERED,
+                    },
+                    data: { status: EncounterStatus.WAITING_FOR_DOCTOR },
+                });
+            }
+
+            return updated;
+        });
+
+        this.logger.log(
+            `Đã xác nhận & khóa phiên sinh hiệu ${vitalSessionId} cho encounter ${session.encounterId}`,
+        );
+
+        return confirmed;
+    }
+
+    private async assertEncounterAllowsVitalEdit(encounterId: string): Promise<void> {
+        const encounter = await this.prisma.encounter.findUnique({
+            where: { encounterId },
+            select: { encounterId: true, status: true },
+        });
+
+        if (!encounter) {
+            throw new NotFoundException(`Không tìm thấy lượt khám ${encounterId}.`);
+        }
+
+        if (VITAL_LOCKED_ENCOUNTER_STATUSES.includes(encounter.status)) {
+            throw new BadRequestException(
+                `Lượt khám đang ở trạng thái '${encounter.status}', không thể ghi nhận hoặc chỉnh sửa sinh hiệu.`,
+            );
+        }
+
+        const lockedSession = await this.prisma.vitalSignSession.findFirst({
+            where: { encounterId, isLocked: true },
+            select: { vitalSessionId: true },
+        });
+
+        if (lockedSession) {
+            throw new BadRequestException(
+                'Sinh hiệu của lượt khám này đã được xác nhận hoàn tất và khóa, không thể ghi nhận thêm hoặc chỉnh sửa.',
+            );
+        }
     }
 
     private getExistingValue(map: Map<string, ObservationWithItem>, itemCode: string): number | undefined {

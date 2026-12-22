@@ -31,7 +31,7 @@ export class PatientController {
   }
 
   @Get()
-  // @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.GROUP}`)
+  @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.GROUP}`)
   @ApiOperation({ summary: 'Tìm kiếm bệnh nhân theo tên/CCCD/mã bệnh nhân (lễ tân/admin)' })
   search(@Query() query: SearchPatientDto) {
     return this.patientService.search(query);
@@ -50,6 +50,7 @@ export class PatientController {
   }
 
   @Get('my')
+  @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({
     summary:
       'Hồ sơ bệnh nhân gắn với tài khoản hiện tại (Patient.userId)',
@@ -59,13 +60,14 @@ export class PatientController {
   }
 
   @Get(':id')
-  // @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.OWN}`)
+  @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Xem chi tiết hồ sơ bệnh nhân' })
   findOne(@Param('id') id: string) {
     return this.patientService.findById(id);
   }
 
   @Get(':id/full')
+  @RequirePermissions(`${Resource.PATIENT}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({
     summary:
       'Xem toàn bộ hồ sơ bệnh nhân — staff (read:group/all) hoặc chủ tài khoản của hồ sơ',
@@ -75,14 +77,15 @@ export class PatientController {
   }
 
   @Patch(':id')
-  // @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.GROUP}`)
-  @ApiOperation({ summary: 'Cập nhật hồ sơ bệnh nhân (lễ tân/admin)' })
+  // own là mức thấp nhất; group/all tự thoả. Service kiểm tra ownership cho user chỉ có scope own.
+  @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.OWN}`)
+  @ApiOperation({ summary: 'Cập nhật hồ sơ bệnh nhân (lễ tân: mọi hồ sơ; bệnh nhân: chỉ hồ sơ của mình)' })
   update(@Param('id') id: string, @Body() dto: UpdatePatientDto, @CurrentUser() user: RequestUser) {
     return this.patientService.update(id, dto, user);
   }
 
   @Patch(':id/confirm-main')
-  // @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.GROUP}`)
+  @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.GROUP}`)
   @ApiOperation({
     summary:
       'Lễ tân xác nhận danh tính bệnh nhân (thường là hồ sơ guest status=draft tạo từ đặt lịch OTP) -> chuyển status=main, không còn bị cronjob dọn dẹp',

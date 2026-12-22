@@ -151,7 +151,7 @@ export class CaseTimelineService {
         for (const recording of ecgRecordings) {
             events.push({
                 type: 'ecg_recording',
-                occurredAt: recording.startedAt ?? recording.createdAt,
+                occurredAt: recording.createdAt,
                 summary: `Bản ghi ECG (${recording.recordingType}, ${recording.numLeads} chuyển đạo, ${recording.sampleRateHz}Hz)`,
                 data: { ...recording, analyses: undefined },
             });

@@ -1,4 +1,5 @@
 import { INestApplication } from '@nestjs/common';
+import * as bcrypt from 'bcrypt';
 import { randomBytes } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../src/common/constants/actor-role.constant';
@@ -15,8 +16,11 @@ export interface E2EActor {
 export interface Fixtures {
   receptionist: E2EActor;
   nurse: E2EActor;
-  doctor: E2EActor & { doctorId: string };
+  doctor: E2EActor & { doctorId: string; password: string };
 }
+
+/** Mật khẩu của bác sĩ e2e — POST /prescriptions/:id/sign yêu cầu bác sĩ nhập lại mật khẩu để ký. */
+export const E2E_DOCTOR_PASSWORD = 'E2e-Doctor#2026';
 
 const randomDigits = (length: number) =>
   Array.from(randomBytes(length), (b) => b % 10).join('');
@@ -51,7 +55,7 @@ export async function seedFixtures(app: INestApplication): Promise<Fixtures> {
     data: { status: 'cancelled' },
   });
 
-  const createActor = async (actorRole: string, label: string): Promise<E2EActor & { roleId: string }> => {
+  const createActor = async (actorRole: string, label: string, password?: string): Promise<E2EActor & { roleId: string }> => {
     const role = await prisma.role.findFirst({ where: { roleCode: { in: roleCodesOfActorRole(actorRole) } } });
     if (!role) {
       throw new Error(`Chưa có role ${actorRole} trong DB — cần chạy "npx prisma db seed" trước khi chạy e2e.`);
@@ -59,7 +63,7 @@ export async function seedFixtures(app: INestApplication): Promise<Fixtures> {
     const user = await prisma.user.create({
       data: {
         email: `e2e-${label}-${runId}@example.test`,
-        passwordHash: 'e2e-not-used', // token được ký trực tiếp, không đi qua login/OTP
+        passwordHash: password ? bcrypt.hashSync(password, 4) : 'e2e-not-used', // token được ký trực tiếp; chỉ bác sĩ cần mật khẩu thật (ký đơn thuốc)
         status: 'active',
         emailVerified: true,
         roleId: role.roleId,
@@ -70,7 +74,7 @@ export async function seedFixtures(app: INestApplication): Promise<Fixtures> {
 
   const receptionist = await createActor(ACTOR_ROLE.RECEPTIONIST, 'reception');
   const nurse = await createActor(ACTOR_ROLE.NURSE, 'nurse');
-  const doctorUser = await createActor(ACTOR_ROLE.DOCTOR, 'doctor');
+  const doctorUser = await createActor(ACTOR_ROLE.DOCTOR, 'doctor', E2E_DOCTOR_PASSWORD);
 
   const doctor = await prisma.doctor.create({
     data: { userId: doctorUser.userId, doctorCode: `E2E${runId}`, fullName: 'BS E2E', isActive: true },
@@ -107,6 +111,6 @@ export async function seedFixtures(app: INestApplication): Promise<Fixtures> {
   return {
     receptionist,
     nurse,
-    doctor: { userId: doctorUser.userId, email: doctorUser.email, token: doctorUser.token, doctorId: doctor.doctorId },
+    doctor: { userId: doctorUser.userId, email: doctorUser.email, token: doctorUser.token, doctorId: doctor.doctorId, password: E2E_DOCTOR_PASSWORD },
   };
 }

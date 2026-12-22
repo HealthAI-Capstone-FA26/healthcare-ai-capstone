@@ -1,12 +1,17 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { IsBoolean, IsOptional, IsString } from 'class-validator';
+import { IsBoolean, IsIn, IsOptional } from 'class-validator';
+import { EXAMINATION_FEE_TYPES, type ExaminationFeeType } from './create-examination-fee.dto';
 
 export class FindExaminationFeesQueryDto {
-  @ApiPropertyOptional({ example: 'standard', description: "'standard' | 'follow_up' | 'online_booking'" })
+  @ApiPropertyOptional({
+    example: 'standard',
+    enum: EXAMINATION_FEE_TYPES,
+    description: "'standard' | 'follow_up'",
+  })
   @IsOptional()
-  @IsString()
-  feeType?: string;
+  @IsIn(EXAMINATION_FEE_TYPES, { message: "Phân loại phí khám chỉ được là 'standard' hoặc 'follow_up'" })
+  feeType?: ExaminationFeeType;
 
   @ApiPropertyOptional()
   @IsOptional()

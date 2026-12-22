@@ -10,6 +10,8 @@ import {
     composeTexts,
     normalizeStructured,
 } from './findings-composer';
+import { labelFindings } from './findings-labeler';
+import { EXAMINATION_STATUS, assertExaminationStatusEditable } from '../common/examination-status.guard';
 
 type TextKey = 'inspectionFindings' | 'palpationFindings' | 'percussionFindings' | 'auscultationFindings';
 const TEXT_KEYS: TextKey[] = ['inspectionFindings', 'palpationFindings', 'percussionFindings', 'auscultationFindings'];
@@ -66,12 +68,14 @@ export class ClinicalExaminationService {
 
             const existing = await tx.clinicalExamination.findUnique({ where: { encounterId } });
 
+            assertExaminationStatusEditable(existing?.status);
+
             const texts: Partial<Record<TextKey | 'clinicalNotes', string>> = {};
             for (const key of TEXT_KEYS) {
                 const generated = composed[key];
                 const free = trimmed(dto[key]);
                 if (generated === undefined && free === undefined) continue; // không đụng tới mục này
-                texts[key] = [generated, free].filter(Boolean).join('\n');
+                texts[key] = labelFindings(key, [generated, free].filter(Boolean).join('\n'));
             }
             const notes = trimmed(dto.clinicalNotes) ?? composed.clinicalNotes;
             if (notes !== undefined) texts.clinicalNotes = notes;
@@ -101,6 +105,51 @@ export class ClinicalExaminationService {
 
             await this.access.startExaminationIfNeeded(tx, encounter, doctor.doctorId);
             return examination;
+        });
+    }
+
+    /**
+     * Hoàn tất khám (draft -> completed): khoá phiếu khám và chẩn đoán ban đầu, không sửa được nữa.
+     * Không đổi trạng thái Encounter (đóng lượt khám vẫn là POST /encounters/:id/finish).
+     */
+    async complete(encounterId: string, currentUserId: string) {
+        const { doctor } = await this.access.prepareWrite(
+            encounterId,
+            currentUserId,
+            DOCTOR_WRITABLE_STATUSES,
+            'hoàn tất khám lâm sàng',
+        );
+
+        return this.prisma.$transaction(async (tx) => {
+            // Cùng 2 khoá với lưu phiếu và ghi chẩn đoán: không cho ghi chen vào giữa lúc hoàn tất.
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`clinical-exam:${encounterId}`}))`;
+            await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`diagnosis:${encounterId}`}))`;
+
+            const existing = await tx.clinicalExamination.findUnique({ where: { encounterId } });
+            if (!existing) {
+                throw new BadRequestException('Chưa có phiếu khám lâm sàng, hãy lưu phiếu trước khi hoàn tất.');
+            }
+            assertExaminationStatusEditable(existing.status);
+
+            const primary = await tx.diagnosis.findFirst({
+                where: { encounterId, diagnosisType: 'initial', isPrimary: true },
+                select: { diagnosisId: true },
+            });
+            if (!primary) {
+                throw new BadRequestException('Cần có chẩn đoán chính (ICD-10) trước khi hoàn tất khám.');
+            }
+
+            const completedAt = new Date();
+            await tx.diagnosis.updateMany({
+                where: { encounterId, diagnosisType: { in: ['initial', 'differential'] } },
+                data: { confirmedAt: completedAt, confirmedByDoctorId: doctor.doctorId },
+            });
+
+            return tx.clinicalExamination.update({
+                where: { encounterId },
+                data: { status: EXAMINATION_STATUS.COMPLETED, completedAt },
+                include: { doctor: { select: DOCTOR_PUBLIC_SELECT } },
+            });
         });
     }
 

@@ -7,5 +7,6 @@ export enum PatientStatus {
   MAIN = 'main',
 }
 
-// Số ngày 1 patient được phép ở trạng thái draft trước khi bị cronjob dọn dẹp.
-export const DRAFT_PATIENT_RETENTION_DAYS = 1;
+// Số ngày tối thiểu giữ hồ sơ draft tính từ ngày hẹn của mọi appointment của bệnh nhân đó
+// (trước khi CleanupDraftPatientsCron dọn dẹp nếu chưa có tiền về / chưa có encounter).
+export const DRAFT_PATIENT_RETENTION_DAYS = 7;

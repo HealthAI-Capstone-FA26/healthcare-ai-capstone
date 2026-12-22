@@ -33,8 +33,8 @@ model User {
   createdAt           DateTime  @default(now()) @map("created_at")
   updatedAt           DateTime  @updatedAt @map("updated_at")
 
-  roleId          String    @map("role_id") @db.Char(36)
-  role            Role      @relation(fields: [roleId], references: [roleId])
+  roleId String @map("role_id") @db.Char(36)
+  role   Role   @relation(fields: [roleId], references: [roleId])
 
   // SE00
   profile                 UserProfile?
@@ -52,10 +52,11 @@ model User {
   consentsWitnessed            Consent[]                     @relation("ConsentWitnessedByUser")
 
   // SE02
-  allergiesRecorded        PatientAllergy[]        @relation("AllergyRecordedByUser")
-  medicalHistoriesRecorded PatientMedicalHistory[] @relation("MedicalHistoryRecordedByUser")
-  vitalSignSessionsRecorded VitalSignSession[]     @relation("VitalSessionRecordedByUser")
-  triageQueueEntriesAssigned TriageQueueEntry[]    @relation("TriageAssignedNurse")
+  allergiesRecorded          PatientAllergy[]        @relation("AllergyRecordedByUser")
+  medicalHistoriesRecorded   PatientMedicalHistory[] @relation("MedicalHistoryRecordedByUser")
+  vitalSignSessionsRecorded  VitalSignSession[]      @relation("VitalSessionRecordedByUser")
+  vitalSignSessionsConfirmed VitalSignSession[]      @relation("VitalSessionConfirmedByUser")
+  triageQueueEntriesAssigned TriageQueueEntry[]      @relation("TriageAssignedNurse")
 
   // SE03
   paymentsReceived Payment[] @relation("PaymentReceivedByUser")
@@ -65,15 +66,15 @@ model User {
   diagnosticTasksAssigned       DiagnosticTask[]                @relation("DiagnosticTaskAssignedStaff")
   diagnosticResultsEntered      DiagnosticResult[]              @relation("DiagnosticResultEnteredByUser")
   diagnosticResultsReviewed     DiagnosticResult[]              @relation("DiagnosticResultReviewedByUser")
+  diagnosticResultsCompleted    DiagnosticResult[]              @relation("DiagnosticResultCompletedByUser")
+  diagnosticResultsSigned       DiagnosticResult[]              @relation("DiagnosticResultSignedByUser")
+  labOcrScans                   LabOcrScan[]                    @relation("LabOcrScanUploadedByUser")
   diagnosticAttachmentsUploaded DiagnosticResultAttachment[]    @relation("DiagnosticAttachmentUploadedByUser")
   resultValueAlertsConfirmed    ResultValueAlert[]              @relation("ResultAlertConfirmedByUser")
   ecgEventsAcknowledged         EcgAnomalyEvent[]               @relation("EcgEventAcknowledgedByUser")
   ecgEventsReviewed             EcgAnomalyEvent[]               @relation("EcgEventReviewedByUser")
 
   // SE05
-
-  // SE06
-  prescriptionAlertsConfirmed PrescriptionSafetyAlert[] @relation("PrescriptionAlertConfirmedByUser")
 
   // SE07
   notificationsReceived   Notification[]           @relation("NotificationRecipientUser")
@@ -134,7 +135,6 @@ model Permission {
   @@map("permissions")
 }
 
-
 model RolePermission {
   roleId       String @map("role_id") @db.Char(36)
   permissionId String @map("permission_id") @db.Char(36)
@@ -188,11 +188,11 @@ model Patient {
   createdAt          DateTime  @default(now()) @map("created_at")
   updatedAt          DateTime  @updatedAt @map("updated_at")
 
-  user            User?            @relation(fields: [userId], references: [userId])
-  appointments    Appointment[]    @relation("AppointmentPatient")
+  user                  User?                   @relation(fields: [userId], references: [userId])
+  appointments          Appointment[]           @relation("AppointmentPatient")
   // Guest booking "matched nhưng chưa xác nhận": appointment.patientId = null, chỉ set suggestedPatientId;
   // lễ tân xác nhận (sync-patient) rồi mới set patientId thật.
-  suggestedAppointments Appointment[] @relation("AppointmentSuggestedPatient")
+  suggestedAppointments Appointment[]           @relation("AppointmentSuggestedPatient")
   encounters            Encounter[]
   consents              Consent[]
   allergies             PatientAllergy[]
@@ -217,7 +217,7 @@ model Doctor {
   isActive       Boolean  @default(true) @map("is_active")
   createdAt      DateTime @default(now()) @map("created_at")
 
-  user                   User                   @relation(fields: [userId], references: [userId])
+  user                   User                    @relation(fields: [userId], references: [userId])
   doctorSchedules        DoctorSchedule[]
   appointments           Appointment[]
   encounters             Encounter[]
@@ -227,7 +227,6 @@ model Doctor {
   diagnoses              Diagnosis[]
   treatmentConsultations TreatmentConsultation[]
   prescriptions          Prescription[]
-  certificates           DoctorCertificate[]
 
   @@map("doctors")
 }
@@ -241,7 +240,6 @@ model DoctorSchedule {
   endTime            DateTime @map("end_time") @db.Time
   slotDurationMins   Int      @map("slot_duration_mins")
   maxPatientsPerSlot Int      @map("max_patients_per_slot")
-  roomLocation       String?  @map("room_location") @db.VarChar(100) // phòng khám tim mạch
   status             String   @default("active") @db.VarChar(20) // active | cancelled
   createdAt          DateTime @default(now()) @map("created_at")
 
@@ -260,7 +258,7 @@ model AppointmentSlot {
   slotEndTime   DateTime @map("slot_end_time")
   capacity      Int
   bookedCount   Int      @default(0) @map("booked_count")
-  status        String   @default("free") @db.VarChar(20) // free | full | blocked
+  status        String   @default("free") @db.VarChar(20) // free | full | blocked | cancelled (ExpireSlotsCron đặt cancelled cho slot free của ngày đã qua)
 
   schedule     DoctorSchedule @relation(fields: [scheduleId], references: [scheduleId], onDelete: Cascade)
   appointments Appointment[]
@@ -271,26 +269,31 @@ model AppointmentSlot {
 }
 
 model Appointment {
-  appointmentId      String    @id @default(uuid()) @map("appointment_id") @db.Char(36)
-  appointmentCode    String    @unique @map("appointment_code") @db.VarChar(20)
-  patientId          String?   @map("patient_id") @db.Char(36) // null khi guest booking chờ lễ tân xác nhận
-  suggestedPatientId String?   @map("suggested_patient_id") @db.Char(36)
-  suggestedReason    String?   @map("suggested_reason") @db.VarChar(255)
-  doctorId           String?   @map("doctor_id") @db.Char(36) // walk-in có thể chưa chọn bác sĩ
-  slotId             String?   @map("slot_id") @db.Char(36)
-  bookedByUserId     String?   @map("booked_by_user_id") @db.Char(36) // patient | receptionist | bác sĩ (follow_up)
-  bookingChannel     String    @map("booking_channel") @db.VarChar(20) // online | walk_in | doctor_follow_up
-  appointmentType    String    @default("initial") @map("appointment_type") @db.VarChar(20) // initial | follow_up   [MỚI - SE06]
-  sourceEncounterId  String?   @unique @map("source_encounter_id") @db.Char(36) // follow_up: lượt khám sinh ra lịch tái khám (1 encounter tối đa 1 lịch tái khám) [MỚI - SE06]
-  appointmentDate    DateTime  @map("appointment_date") @db.Date
-  appointmentTime    DateTime? @map("appointment_time") @db.Time
-  status             String    @default("pending") @db.VarChar(20) // pending -> confirmed -> checked_in -> in_progress -> completed || cancelled || no_show
-  reasonForVisit     String?   @map("reason_for_visit") @db.VarChar(255)
-  priority           String    @default("normal") @db.VarChar(20) // normal | urgent | emergency
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
-  cancelledAt        DateTime? @map("cancelled_at")
-  cancelReason       String?   @map("cancel_reason") @db.VarChar(255)
+  appointmentId          String    @id @default(uuid()) @map("appointment_id") @db.Char(36)
+  appointmentCode        String    @unique @map("appointment_code") @db.VarChar(20)
+  patientId              String?   @map("patient_id") @db.Char(36) // null khi guest booking chờ lễ tân xác nhận
+  suggestedPatientId     String?   @map("suggested_patient_id") @db.Char(36)
+  doctorId               String?   @map("doctor_id") @db.Char(36) // walk-in có thể chưa chọn bác sĩ
+  slotId                 String?   @map("slot_id") @db.Char(36)
+  bookedByUserId         String?   @map("booked_by_user_id") @db.Char(36) // patient | receptionist | bác sĩ (follow_up)
+  bookingChannel         String    @map("booking_channel") @db.VarChar(20) // online | walk_in | doctor_follow_up
+  appointmentType        String    @default("initial") @map("appointment_type") @db.VarChar(20) // initial | follow_up   [MỚI - SE06]
+  sourceEncounterId      String?   @unique @map("source_encounter_id") @db.Char(36) // follow_up: lượt khám sinh ra lịch tái khám (1 encounter tối đa 1 lịch tái khám) [MỚI - SE06]
+  appointmentDate        DateTime  @map("appointment_date") @db.Date
+  appointmentTime        DateTime? @map("appointment_time") @db.Time
+  status                 String    @default("pending") @db.VarChar(20) // pending -> confirmed -> checked_in -> in_progress -> completed || cancelled || no_show
+  reasonForVisit         String?   @map("reason_for_visit") @db.VarChar(255)
+  priority               String    @default("normal") @db.VarChar(20) // normal | urgent | emergency
+  createdAt              DateTime  @default(now()) @map("created_at")
+  updatedAt              DateTime  @updatedAt @map("updated_at")
+  cancelledAt            DateTime? @map("cancelled_at")
+  cancelReason           String?   @map("cancel_reason") @db.VarChar(255)
+  // Chứng từ chuyển khoản do bệnh nhân upload khi thanh toán online bị kẹt (xem luồng patient-flow phase 4)
+  paymentProofUrl        String?   @map("payment_proof_url") @db.VarChar(500)
+  paymentProofReason     String?   @map("payment_proof_reason") @db.VarChar(500)
+  paymentProofUploadedAt DateTime? @map("payment_proof_uploaded_at")
+  // true = lịch này đã được tính vào slot.bookedCount; chỉ khi true mới được trả chỗ lúc huỷ/đổi slot
+  seatCounted            Boolean   @default(false) @map("seat_counted")
 
   patient          Patient?         @relation("AppointmentPatient", fields: [patientId], references: [patientId])
   suggestedPatient Patient?         @relation("AppointmentSuggestedPatient", fields: [suggestedPatientId], references: [patientId])
@@ -302,7 +305,7 @@ model Appointment {
   encounter         Encounter?
   queueTicket       QueueTicket?
   receptionCheckins ReceptionCheckin[]
-  invoices         Invoice[]
+  invoices          Invoice[]
 
   @@index([appointmentDate, status])
   @@index([doctorId, appointmentDate, status])
@@ -337,24 +340,24 @@ model Encounter {
   chiefComplaint        ChiefComplaint?
   identityVerifications PatientIdentityVerification[]
   doctorQueueEntry      DoctorQueueEntry?
-  followUpAppointment   Appointment?  @relation("FollowUpSource")
+  followUpAppointment   Appointment?                  @relation("FollowUpSource")
   // SE02
-  vitalSignSessions   VitalSignSession[]
-  triageQueueEntry    TriageQueueEntry?
-  clinicalExamination ClinicalExamination?
-  diagnosticOrders    DiagnosticOrder[]
+  vitalSignSessions     VitalSignSession[]
+  triageQueueEntry      TriageQueueEntry?
+  clinicalExamination   ClinicalExamination?
+  diagnosticOrders      DiagnosticOrder[]
   // SE03
-  invoices Invoice[]
+  invoices              Invoice[]
   // SE04
-  resultValueAlerts ResultValueAlert[]
-  ecgRecordings     EcgRecording[]
+  resultValueAlerts     ResultValueAlert[]
+  ecgRecordings         EcgRecording[]
   // SE05
-  diagnoses                 Diagnosis[]
-  treatmentConsultation     TreatmentConsultation?
+  diagnoses             Diagnosis[]
+  treatmentConsultation TreatmentConsultation?
   // SE06
-  prescriptions Prescription[]
+  prescriptions         Prescription[]
   // SE07
-  stageEvents EncounterStageEvent[]
+  stageEvents           EncounterStageEvent[]
 
   @@index([patientId, arrivedAt(sort: Desc)])
   @@index([status, arrivedAt])
@@ -384,7 +387,7 @@ model PatientIdentityVerification {
   verificationId     String   @id @default(uuid()) @map("verification_id") @db.Char(36)
   encounterId        String   @map("encounter_id") @db.Char(36)
   verifiedByUserId   String   @map("verified_by_user_id") @db.Char(36)
-  verificationMethod String   @map("verification_method") @db.VarChar(50) // national_id_card | health_insurance_card | patient_card | manual
+  verificationMethod String   @map("verification_method") @db.VarChar(50) // national_id_card | birth_certificate
   verificationStatus String   @map("verification_status") @db.VarChar(20) // verified | failed | pending
   mismatchNotes      String?  @map("mismatch_notes") @db.VarChar(255)
   verifiedAt         DateTime @map("verified_at")
@@ -408,11 +411,15 @@ model QueueTicket {
   issuedAt      DateTime  @default(now()) @map("issued_at")
   status        String    @default("waiting") @db.VarChar(20) // waiting | called | serving | done | skipped | cancelled
   counterNumber String?   @map("counter_number") @db.VarChar(20)
+  // Walk-in: khung giờ (giờ bệnh viện "UTC giả", trùng AppointmentSlot.slotStartTime) mà vé được cấp.
+  // null với vé cũ tạo trước migration -> đi đường cũ trong done()
+  slotStartTime DateTime? @map("slot_start_time")
 
   appointment Appointment? @relation(fields: [appointmentId], references: [appointmentId], onDelete: SetNull)
 
   @@unique([ticketPrefix, ticketDate, ticketNumber])
   @@index([ticketDate, status])
+  @@index([ticketDate, slotStartTime, status])
   @@map("queue_tickets")
 }
 
@@ -519,8 +526,8 @@ model PatientAllergy {
   status           String   @default("active") @db.VarChar(20) // active | resolved | entered_in_error
   createdAt        DateTime @default(now()) @map("created_at")
 
-  patient        Patient    @relation(fields: [patientId], references: [patientId])
-  recordedByUser User?      @relation("AllergyRecordedByUser", fields: [recordedByUserId], references: [userId])
+  patient        Patient @relation(fields: [patientId], references: [patientId])
+  recordedByUser User?   @relation("AllergyRecordedByUser", fields: [recordedByUserId], references: [userId])
 
   @@index([patientId, status])
   @@map("patient_allergies")
@@ -538,8 +545,8 @@ model PatientMedicalHistory {
   status           String    @default("active") @db.VarChar(20) // active | resolved | inactive
   createdAt        DateTime  @default(now()) @map("created_at")
 
-  patient        Patient    @relation(fields: [patientId], references: [patientId])
-  recordedByUser User?      @relation("MedicalHistoryRecordedByUser", fields: [recordedByUserId], references: [userId])
+  patient        Patient @relation(fields: [patientId], references: [patientId])
+  recordedByUser User?   @relation("MedicalHistoryRecordedByUser", fields: [recordedByUserId], references: [userId])
 
   @@index([patientId, historyType])
   @@map("patient_medical_history")
@@ -568,13 +575,17 @@ model VitalSignSession {
   encounterId      String   @map("encounter_id") @db.Char(36)
   recordedByUserId String   @map("recorded_by_user_id") @db.Char(36)
   measuredAt       DateTime @map("measured_at")
-  notes            String?  @db.VarChar(255)
-  createdAt        DateTime @default(now()) @map("created_at")
+  notes            String?   @db.VarChar(255)
+  isLocked         Boolean   @default(false) @map("is_locked")
+  confirmedAt      DateTime? @map("confirmed_at")
+  confirmedByUserId String?  @map("confirmed_by_user_id") @db.Char(36)
+  createdAt        DateTime  @default(now()) @map("created_at")
 
-  encounter      Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  recordedByUser User      @relation("VitalSessionRecordedByUser", fields: [recordedByUserId], references: [userId])
+  encounter       Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
+  recordedByUser  User      @relation("VitalSessionRecordedByUser", fields: [recordedByUserId], references: [userId])
+  confirmedByUser User?     @relation("VitalSessionConfirmedByUser", fields: [confirmedByUserId], references: [userId])
 
-  observations       VitalSignObservation[]
+  observations VitalSignObservation[]
 
   @@index([encounterId, measuredAt(sort: Desc)])
   @@map("vital_sign_sessions")
@@ -621,18 +632,18 @@ model VitalSignThreshold {
 
 // Cảnh báo sinh hiệu bất thường (rule-based). Không còn alertSource = 'ai'.
 model VitalSignAlert {
-  alertId           String    @id @default(uuid()) @map("alert_id") @db.Char(36)
-  observationId     String    @map("observation_id") @db.Char(36)
-  vitalThresholdId  String?   @map("vital_threshold_id") @db.Char(36)
-  alertLevel        String    @map("alert_level") @db.VarChar(20) // warning | critical
-  expectedMin       Decimal?  @map("expected_min") @db.Decimal(10, 2)
-  expectedMax       Decimal?  @map("expected_max") @db.Decimal(10, 2)
-  reason            String?   @db.VarChar(500)
-  status            String    @default("active") @db.VarChar(20) // active | resolved
-  createdAt         DateTime  @default(now()) @map("created_at")
+  alertId          String   @id @default(uuid()) @map("alert_id") @db.Char(36)
+  observationId    String   @map("observation_id") @db.Char(36)
+  vitalThresholdId String?  @map("vital_threshold_id") @db.Char(36)
+  alertLevel       String   @map("alert_level") @db.VarChar(20) // warning | critical
+  expectedMin      Decimal? @map("expected_min") @db.Decimal(10, 2)
+  expectedMax      Decimal? @map("expected_max") @db.Decimal(10, 2)
+  reason           String?  @db.VarChar(500)
+  status           String   @default("active") @db.VarChar(20) // active | resolved
+  createdAt        DateTime @default(now()) @map("created_at")
 
-  observation     VitalSignObservation @relation(fields: [observationId], references: [observationId], onDelete: Cascade)
-  vitalThreshold  VitalSignThreshold?  @relation(fields: [vitalThresholdId], references: [vitalThresholdId])
+  observation    VitalSignObservation @relation(fields: [observationId], references: [observationId], onDelete: Cascade)
+  vitalThreshold VitalSignThreshold?  @relation(fields: [vitalThresholdId], references: [vitalThresholdId])
 
   @@index([status, createdAt])
   @@index([observationId])
@@ -652,8 +663,8 @@ model TriageQueueEntry {
   startedAt           DateTime? @map("started_at")
   completedAt         DateTime? @map("completed_at")
 
-  encounter         Encounter         @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  assignedNurseUser User              @relation("TriageAssignedNurse", fields: [assignedNurseUserId], references: [userId])
+  encounter         Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
+  assignedNurseUser User      @relation("TriageAssignedNurse", fields: [assignedNurseUserId], references: [userId])
 
   @@unique([triageQueueDate, queueOrder])
   @@index([assignedNurseUserId, triageQueueDate, status])
@@ -676,6 +687,10 @@ model ClinicalExamination {
   structuredFindings   Json?    @map("structured_findings") @db.JsonB // dữ liệu có cấu trúc của phiếu: { inspection, palpation, percussion, auscultation, assessment }
   examinedAt           DateTime @map("examined_at")
   createdAt            DateTime @default(now()) @map("created_at")
+
+  // draft -> completed. Completed thì khoá phiếu khám và chẩn đoán ban đầu (không sửa được nữa).
+  status      String    @default("draft") @db.VarChar(20)
+  completedAt DateTime? @map("completed_at")
 
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
@@ -701,9 +716,9 @@ model DiagnosticOrder {
   notes              String?   @db.VarChar(255)
   createdAt          DateTime  @default(now()) @map("created_at")
 
-  encounter     Encounter  @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  doctor        Doctor     @relation(fields: [doctorId], references: [doctorId])
-  diagnosis     Diagnosis  @relation(fields: [diagnosisId], references: [diagnosisId])
+  encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
+  doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
+  diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
 
   items DiagnosticOrderItem[]
 
@@ -795,9 +810,9 @@ model InvoiceItem {
   amount           Decimal  @db.Decimal(14, 2)
   createdAt        DateTime @default(now()) @map("created_at")
 
-  invoice        Invoice                  @relation(fields: [invoiceId], references: [invoiceId], onDelete: Cascade)
-  examinationFee ExaminationFeeCatalog?   @relation(fields: [examinationFeeId], references: [feeId], onDelete: Restrict)
-  orderItem      DiagnosticOrderItem?     @relation(fields: [orderItemId], references: [orderItemId], onDelete: Restrict)
+  invoice        Invoice                @relation(fields: [invoiceId], references: [invoiceId], onDelete: Cascade)
+  examinationFee ExaminationFeeCatalog? @relation(fields: [examinationFeeId], references: [feeId], onDelete: Restrict)
+  orderItem      DiagnosticOrderItem?   @relation(fields: [orderItemId], references: [orderItemId], onDelete: Restrict)
 
   @@index([invoiceId])
   @@index([examinationFeeId])
@@ -875,20 +890,20 @@ model DiagnosticRoom {
 // ---------- Danh mục dịch vụ (ERD SE04: Room 1—0..N Service; Service 1—0..N ResultParameter / OrderItem) ----------
 // Thay TestCatalog: bao phủ 4 modality — blood_test | ecg | xray | echo
 model ServiceCatalog {
-  serviceId        String   @id @default(uuid()) @map("service_id") @db.Char(36)
-  serviceCode      String   @unique @map("service_code") @db.VarChar(20)
-  serviceName      String   @map("service_name") @db.VarChar(255)
-  modality         String   @db.VarChar(20) // blood_test | ecg | xray | echo
-  panelGroup       String?  @map("panel_group") @db.VarChar(50) // cardiac_biomarker | lipid_profile | chest_xray | resting_ecg | tte ...
-  resultKind       String   @map("result_kind") @db.VarChar(20) // parametric (blood/echo đo đạc) | waveform (ECG) | image_report (X-ray/echo)
-  specimenType     String?  @map("specimen_type") @db.VarChar(50) // blood: serum | plasma | whole_blood
-  requiresFasting  Boolean  @default(false) @map("requires_fasting") // lipid profile
-  preparationNote  String?  @map("preparation_note") @db.VarChar(255)
-  price            Decimal  @db.Decimal(12, 2)
-  turnaroundMins   Int?     @map("turnaround_mins") // phút (ECG ~15', blood ~ vài giờ => quy ra phút)
-  defaultRoomId    String   @map("default_room_id") @db.Char(36)
-  isActive         Boolean  @default(true) @map("is_active")
-  createdAt        DateTime @default(now()) @map("created_at")
+  serviceId       String   @id @default(uuid()) @map("service_id") @db.Char(36)
+  serviceCode     String   @unique @map("service_code") @db.VarChar(20)
+  serviceName     String   @map("service_name") @db.VarChar(255)
+  modality        String   @db.VarChar(20) // blood_test | ecg | xray | echo
+  panelGroup      String?  @map("panel_group") @db.VarChar(50) // full_blood_panel (blood_test) | chest_xray | resting_ecg | tte ...
+  resultKind      String   @map("result_kind") @db.VarChar(20) // parametric (blood/echo đo đạc) | waveform (ECG) | image_report (X-ray/echo)
+  specimenType    String?  @map("specimen_type") @db.VarChar(50) // blood: serum | plasma | whole_blood
+  requiresFasting Boolean  @default(false) @map("requires_fasting") // lipid profile
+  preparationNote String?  @map("preparation_note") @db.VarChar(255)
+  price           Decimal  @db.Decimal(12, 2)
+  turnaroundMins  Int?     @map("turnaround_mins") // phút (ECG ~15', blood ~ vài giờ => quy ra phút)
+  defaultRoomId   String   @map("default_room_id") @db.Char(36)
+  isActive        Boolean  @default(true) @map("is_active")
+  createdAt       DateTime @default(now()) @map("created_at")
 
   defaultRoom DiagnosticRoom @relation(fields: [defaultRoomId], references: [diagnosticRoomId])
 
@@ -934,12 +949,13 @@ model DiagnosticTask {
   completedAt         DateTime? @map("completed_at")
   createdAt           DateTime  @default(now()) @map("created_at")
 
-  orderItem     DiagnosticOrderItem @relation(fields: [orderItemId], references: [orderItemId], onDelete: Cascade)
-  diagnosticRoom DiagnosticRoom     @relation(fields: [diagnosticRoomId], references: [diagnosticRoomId])
-  assignedStaff User?               @relation("DiagnosticTaskAssignedStaff", fields: [assignedStaffUserId], references: [userId])
+  orderItem      DiagnosticOrderItem @relation(fields: [orderItemId], references: [orderItemId], onDelete: Cascade)
+  diagnosticRoom DiagnosticRoom      @relation(fields: [diagnosticRoomId], references: [diagnosticRoomId])
+  assignedStaff  User?               @relation("DiagnosticTaskAssignedStaff", fields: [assignedStaffUserId], references: [userId])
 
   result        DiagnosticResult?
   ecgRecordings EcgRecording[]
+  ocrScans      LabOcrScan[]
 
   @@index([diagnosticRoomId, status, priority, readyAt]) // hàng đợi của phòng
   @@index([assignedStaffUserId, status])
@@ -957,17 +973,27 @@ model DiagnosticResult {
   performedAt       DateTime? @map("performed_at")
   resultedAt        DateTime? @map("resulted_at")
   reviewedAt        DateTime? @map("reviewed_at")
+  // Vòng đời chốt kết quả: nhập (draft) -> KTV bấm Complete (completedAt) -> KTV ký bằng mật khẩu (signedAt). Chỉ khi ĐÃ KÝ
+  // task mới 'completed'. Chưa ký thì vẫn nhập lại được (sửa nội dung sẽ xoá completedAt, phải Complete lại).
+  completedAt       DateTime? @map("completed_at")
+  completedByUserId String?   @map("completed_by_user_id") @db.Char(36)
+  signedAt          DateTime? @map("signed_at")
+  signedByUserId    String?   @map("signed_by_user_id") @db.Char(36)
+  signatureHash     String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung kết quả tại thời điểm ký — chống sửa sau ký
   createdAt         DateTime  @default(now()) @map("created_at")
   updatedAt         DateTime  @updatedAt @map("updated_at")
 
-  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
-  enteredByUser  User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
-  reviewedByUser User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  task            DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  enteredByUser   User           @relation("DiagnosticResultEnteredByUser", fields: [enteredByUserId], references: [userId])
+  reviewedByUser  User?          @relation("DiagnosticResultReviewedByUser", fields: [reviewedByUserId], references: [userId])
+  completedByUser User?          @relation("DiagnosticResultCompletedByUser", fields: [completedByUserId], references: [userId])
+  signedByUser    User?          @relation("DiagnosticResultSignedByUser", fields: [signedByUserId], references: [userId])
 
   values      ResultValue[]
   attachments DiagnosticResultAttachment[]
 
   @@index([resultStatus, resultedAt])
+  @@index([signedAt])
   @@map("diagnostic_results")
 }
 
@@ -1003,8 +1029,8 @@ model ResultValue {
   isAbnormal    Boolean  @default(false) @map("is_abnormal")
   createdAt     DateTime @default(now()) @map("created_at")
 
-  result    DiagnosticResult  @relation(fields: [resultId], references: [resultId], onDelete: Cascade)
-  parameter ResultParameter   @relation(fields: [parameterId], references: [parameterId])
+  result    DiagnosticResult @relation(fields: [resultId], references: [resultId], onDelete: Cascade)
+  parameter ResultParameter  @relation(fields: [parameterId], references: [parameterId])
 
   alerts ResultValueAlert[]
 
@@ -1097,16 +1123,11 @@ model EcgRecording {
   numLeads        Int       @map("num_leads")
   leadNames       String[]  @default([]) @map("lead_names") // ['I','II','III','aVR','aVL','aVF','V1'..'V6']
   durationMs      Int?      @map("duration_ms")
-  startedAt       DateTime? @map("started_at")
-  endedAt         DateTime? @map("ended_at")
   signalFileUrl   String?   @map("signal_file_url") @db.VarChar(255)
   signalFormat    String?   @map("signal_format") @db.VarChar(20) // wfdb | edf | csv | json | dicom_ecg | scp_ecg
   signalSizeBytes BigInt?   @map("signal_size_bytes")
   signalChecksum  String?   @map("signal_checksum") @db.VarChar(64) // sha256
-  previewImageUrl String?   @map("preview_image_url") @db.VarChar(255) // ảnh render dải ECG cho UI
   signalQuality   Decimal?  @map("signal_quality") @db.Decimal(5, 4) // SQI 0..1
-  deviceModel     String?   @map("device_model") @db.VarChar(100)
-  deviceSerial    String?   @map("device_serial") @db.VarChar(100)
   acquisitionMeta Json?     @map("acquisition_meta") @db.JsonB // gain, filter, units, ADC resolution...
   createdAt       DateTime  @default(now()) @map("created_at")
   updatedAt       DateTime  @updatedAt @map("updated_at")
@@ -1124,19 +1145,19 @@ model EcgRecording {
 
 // Registry model AI — truy vết phiên bản model đã phân tích bản ghi nào
 model AiModelVersion {
-  modelVersionId   String    @id @default(uuid()) @map("model_version_id") @db.Char(36)
-  modelName        String    @map("model_name") @db.VarChar(100) // vd: ecg-anomaly-detector
-  version          String    @db.VarChar(30)
-  taskType         String    @default("ecg_anomaly_detection") @map("task_type") @db.VarChar(40)
-  architecture     String?   @db.VarChar(100) // vd: LSTM-Autoencoder | 1D-CNN | Transformer
-  inputSpec        Json?     @map("input_spec") @db.JsonB // {sampleRateHz, windowMs, strideMs, leads[]}
-  defaultThreshold Decimal?  @map("default_threshold") @db.Decimal(6, 5)
-  evaluationMetrics Json?    @map("evaluation_metrics") @db.JsonB // AUROC, sensitivity, specificity, dataset...
-  artifactUrl      String?   @map("artifact_url") @db.VarChar(255)
-  status           String    @default("candidate") @db.VarChar(20) // candidate | active | deprecated
-  trainedAt        DateTime? @map("trained_at")
-  deployedAt       DateTime? @map("deployed_at")
-  createdAt        DateTime  @default(now()) @map("created_at")
+  modelVersionId    String    @id @default(uuid()) @map("model_version_id") @db.Char(36)
+  modelName         String    @map("model_name") @db.VarChar(100) // vd: ecg-anomaly-detector
+  version           String    @db.VarChar(30)
+  taskType          String    @default("ecg_anomaly_detection") @map("task_type") @db.VarChar(40)
+  architecture      String?   @db.VarChar(100) // vd: LSTM-Autoencoder | 1D-CNN | Transformer
+  inputSpec         Json?     @map("input_spec") @db.JsonB // {sampleRateHz, windowMs, strideMs, leads[]}
+  defaultThreshold  Decimal?  @map("default_threshold") @db.Decimal(6, 5)
+  evaluationMetrics Json?     @map("evaluation_metrics") @db.JsonB // AUROC, sensitivity, specificity, dataset...
+  artifactUrl       String?   @map("artifact_url") @db.VarChar(255)
+  status            String    @default("candidate") @db.VarChar(20) // candidate | active | deprecated
+  trainedAt         DateTime? @map("trained_at")
+  deployedAt        DateTime? @map("deployed_at")
+  createdAt         DateTime  @default(now()) @map("created_at")
 
   analyses EcgAiAnalysis[]
 
@@ -1222,32 +1243,31 @@ model Icd10Code {
   icd10Name    String   @map("icd10_name") @db.VarChar(255)
   icd10NameVi  String?  @map("icd10_name_vi") @db.VarChar(255)
   chapter      String?  @db.VarChar(100)
-  isCardiology Boolean  @default(false) @map("is_cardiology") // ưu tiên hiển thị trong picklist của phòng khám tim mạch
   isActive     Boolean  @default(true) @map("is_active")
-  isCurable    Boolean? @map("is_curable")
 
-  diagnoses               Diagnosis[]
+  diagnoses Diagnosis[]
 
-  @@index([isCardiology, isActive])
   @@map("icd10_codes")
 }
 
 // Dùng cho cả SE02 (initial) và SE05 (final)
 model Diagnosis {
-  diagnosisId       String   @id @default(uuid()) @map("diagnosis_id") @db.Char(36)
-  encounterId       String   @map("encounter_id") @db.Char(36)
-  icd10Code         String   @map("icd10_code") @db.VarChar(10)
-  diagnosisName     String   @map("diagnosis_name") @db.VarChar(255)
-  diagnosisType     String   @map("diagnosis_type") @db.VarChar(20) // initial | differential | final
-  doctorId          String   @map("doctor_id") @db.Char(36)
-  isPrimary         Boolean  @default(false) @map("is_primary")
-  notes             String?  @db.VarChar(255)
-  diagnosedAt       DateTime @map("diagnosed_at")
-  createdAt         DateTime @default(now()) @map("created_at")
+  diagnosisId         String    @id @default(uuid()) @map("diagnosis_id") @db.Char(36)
+  encounterId         String    @map("encounter_id") @db.Char(36)
+  icd10Code           String    @map("icd10_code") @db.VarChar(10)
+  diagnosisName       String    @map("diagnosis_name") @db.VarChar(255)
+  diagnosisType       String    @map("diagnosis_type") @db.VarChar(20) // initial | differential | final
+  doctorId            String    @map("doctor_id") @db.Char(36)
+  isPrimary           Boolean   @default(false) @map("is_primary")
+  notes               String?   @db.VarChar(255)
+  confirmedAt         DateTime? @map("confirmed_at") // set khi bác sĩ hoàn tất khám lâm sàng
+  confirmedByDoctorId String?   @map("confirmed_by_doctor_id") @db.Char(36)
+  diagnosedAt         DateTime  @map("diagnosed_at")
+  createdAt           DateTime  @default(now()) @map("created_at")
 
-  encounter       Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  icd10           Icd10Code @relation(fields: [icd10Code], references: [icd10Code])
-  doctor          Doctor    @relation(fields: [doctorId], references: [doctorId])
+  encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
+  icd10     Icd10Code @relation(fields: [icd10Code], references: [icd10Code])
+  doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
 
   diagnosticOrders DiagnosticOrder[]
   prescriptions    Prescription[]
@@ -1277,39 +1297,24 @@ model TreatmentConsultation {
   @@map("treatment_consultations")
 }
 
-
 // ############################################################################
 // SE06 — PHARMACOTHERAPY PRESCRIPTION & FOLLOW-UP SCHEDULING
 // (Pharmacy/dispense không còn trong phạm vi; follow-up dùng bảng appointments ở SE01)
 // ############################################################################
 
-model AllergenCategory {
-  categoryId   String   @id @default(uuid()) @map("category_id") @db.Char(36)
-  categoryCode String   @unique @map("category_code") @db.VarChar(30)
-  categoryName String   @map("category_name") @db.VarChar(100)
-  createdAt    DateTime @default(now()) @map("created_at")
-
-  drugs DrugCatalog[]
-
-  @@map("allergen_categories")
-}
-
 model DrugCatalog {
-  drugId             String   @id @default(uuid()) @map("drug_id") @db.Char(36)
-  drugCode           String   @unique @map("drug_code") @db.VarChar(30)
-  nationalListCode   String?  @map("national_list_code") @db.VarChar(30) // mã trong Danh mục thuốc quốc gia
-  drugName           String   @map("drug_name") @db.VarChar(255)
-  genericName        String   @map("generic_name") @db.VarChar(255)
-  strength           String   @db.VarChar(50)
-  dosageForm         String   @map("dosage_form") @db.VarChar(50)
-  route              String   @db.VarChar(30)
-  unit               String   @db.VarChar(20)
-  therapeuticClass   String?  @map("therapeutic_class") @db.VarChar(100) // beta_blocker | ace_inhibitor | arb | statin | anticoagulant | antiplatelet | diuretic | ...
-  allergenCategoryId String?  @map("allergen_category_id") @db.Char(36)
-  isActive           Boolean  @default(true) @map("is_active")
-  createdAt          DateTime @default(now()) @map("created_at")
-
-  allergenCategory AllergenCategory? @relation(fields: [allergenCategoryId], references: [categoryId])
+  drugId           String   @id @default(uuid()) @map("drug_id") @db.Char(36)
+  drugCode         String   @unique @map("drug_code") @db.VarChar(30)
+  nationalListCode String?  @map("national_list_code") @db.VarChar(30) // mã trong Danh mục thuốc quốc gia
+  drugName         String   @map("drug_name") @db.VarChar(255)
+  genericName      String   @map("generic_name") @db.VarChar(255)
+  strength         String   @db.VarChar(50)
+  dosageForm       String   @map("dosage_form") @db.VarChar(50)
+  route            String   @db.VarChar(30)
+  unit             String   @db.VarChar(20)
+  therapeuticClass String?  @map("therapeutic_class") @db.VarChar(100) // beta_blocker | ace_inhibitor | arb | statin | anticoagulant | antiplatelet | diuretic | ...
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
 
   prescriptionItems PrescriptionItem[]
 
@@ -1319,86 +1324,28 @@ model DrugCatalog {
 }
 
 model Prescription {
-  prescriptionId     String    @id @default(uuid()) @map("prescription_id") @db.Char(36)
-  prescriptionCode   String    @unique @map("prescription_code") @db.VarChar(20)
-  encounterId        String    @map("encounter_id") @db.Char(36)
-  diagnosisId        String    @map("diagnosis_id") @db.Char(36) // diagnosis final => ICD-10
-  doctorId           String    @map("doctor_id") @db.Char(36)
-  status             String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
-  certificateSerial  String?   @map("certificate_serial") @db.VarChar(100) // serial X.509 (hex) của chứng thư số bác sĩ dùng để ký
-  signatureCertificateId String? @map("signature_certificate_id") @db.Char(36) // FK DoctorCertificate — truy vết chứng thư/CA đã ký
-  signedDocumentHash String?   @map("signed_document_hash") @db.VarChar(64) // sha256 của PDF đã ký (PAdES) — chống sửa sau ký
-  signedAt           DateTime? @map("signed_at")
-  pdfFileUrl         String?   @map("pdf_file_url") @db.VarChar(255)
-  printedAt          DateTime? @map("printed_at")
-  createdAt          DateTime  @default(now()) @map("created_at")
-  updatedAt          DateTime  @updatedAt @map("updated_at")
+  prescriptionId   String    @id @default(uuid()) @map("prescription_id") @db.Char(36)
+  prescriptionCode String    @unique @map("prescription_code") @db.VarChar(20)
+  encounterId      String    @map("encounter_id") @db.Char(36)
+  diagnosisId      String    @map("diagnosis_id") @db.Char(36) // diagnosis final => ICD-10
+  doctorId         String    @map("doctor_id") @db.Char(36)
+  status           String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
+  signedAt         DateTime? @map("signed_at")
+  signatureHash    String?   @map("signature_hash") @db.VarChar(64) // sha256 nội dung đơn thuốc tại thời điểm ký (xác thực bằng mật khẩu) — chống sửa sau ký
+  pdfFileUrl       String?   @map("pdf_file_url") @db.VarChar(255)
+  printedAt        DateTime? @map("printed_at")
+  createdAt        DateTime  @default(now()) @map("created_at")
+  updatedAt        DateTime  @updatedAt @map("updated_at")
 
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
-  signatureCertificate DoctorCertificate? @relation(fields: [signatureCertificateId], references: [certificateId])
 
-  items        PrescriptionItem[]
-  safetyAlerts PrescriptionSafetyAlert[]
+  items PrescriptionItem[]
 
   @@index([encounterId, status])
-  @@index([signatureCertificateId])
   @@index([doctorId, createdAt(sort: Desc)])
   @@map("prescriptions")
-}
-
-// ---------- PKI / CA — chữ ký số đơn thuốc (SE06 "Validation & Issuance") ----------
-// PkiAuthority: CA gốc nội bộ (internal_root, giữ private key đã mã hoá AES-256-GCM) hoặc CA/Root tin cậy bên ngoài
-// (trusted_external — vd. CA công cộng được cấp phép theo NĐ 130/2018/NĐ-CP; chỉ lưu chứng thư công khai).
-model PkiAuthority {
-  authorityId         String   @id @default(uuid()) @map("authority_id") @db.Char(36)
-  kind                String   @db.VarChar(20) // internal_root | trusted_external
-  subjectDn           String   @map("subject_dn") @db.VarChar(500)
-  serialNumber        String   @map("serial_number") @db.VarChar(64)
-  fingerprintSha256   String   @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String   @map("cert_pem") @db.Text
-  encryptedPrivateKey String?  @map("encrypted_private_key") @db.Text // chỉ internal_root: "v1.<iv>.<tag>.<ciphertext>"
-  notBefore           DateTime @map("not_before")
-  notAfter            DateTime @map("not_after")
-  status              String   @default("active") @db.VarChar(20) // active | retired
-  createdAt           DateTime @default(now()) @map("created_at")
-
-  certificates DoctorCertificate[]
-
-  @@index([kind, status])
-  @@map("pki_authorities")
-}
-
-// DoctorCertificate: chứng thư X.509 của bác sĩ + private key (mã hoá). source: internal_ca (CA nội bộ cấp) | imported (.p12 từ CA ngoài).
-model DoctorCertificate {
-  certificateId       String    @id @default(uuid()) @map("certificate_id") @db.Char(36)
-  doctorId            String    @map("doctor_id") @db.Char(36)
-  authorityId         String?   @map("authority_id") @db.Char(36) // null nếu import từ CA ngoài
-  source              String    @db.VarChar(20) // internal_ca | imported
-  serialNumber        String    @map("serial_number") @db.VarChar(64) // hex
-  subjectDn           String    @map("subject_dn") @db.VarChar(500)
-  issuerDn            String    @map("issuer_dn") @db.VarChar(500)
-  fingerprintSha256   String    @unique @map("fingerprint_sha256") @db.Char(64)
-  certPem             String    @map("cert_pem") @db.Text
-  chainPem            String?   @map("chain_pem") @db.Text // các chứng thư trung gian (nếu có)
-  encryptedPrivateKey String    @map("encrypted_private_key") @db.Text
-  notBefore           DateTime  @map("not_before")
-  notAfter            DateTime  @map("not_after")
-  status              String    @default("active") @db.VarChar(20) // active | revoked (hết hạn suy ra từ notAfter)
-  revokedAt           DateTime? @map("revoked_at")
-  revokeReason        String?   @map("revoke_reason") @db.VarChar(255)
-  revokedByUserId     String?   @map("revoked_by_user_id") @db.Char(36)
-  issuedByUserId      String?   @map("issued_by_user_id") @db.Char(36)
-  createdAt           DateTime  @default(now()) @map("created_at")
-
-  doctor        Doctor         @relation(fields: [doctorId], references: [doctorId])
-  authority     PkiAuthority?  @relation(fields: [authorityId], references: [authorityId])
-  prescriptions Prescription[]
-
-  @@index([doctorId, status])
-  @@index([serialNumber])
-  @@map("doctor_certificates")
 }
 
 model PrescriptionItem {
@@ -1418,35 +1365,9 @@ model PrescriptionItem {
   prescription Prescription @relation(fields: [prescriptionId], references: [prescriptionId], onDelete: Cascade)
   drug         DrugCatalog  @relation(fields: [drugId], references: [drugId])
 
-  relatedAlertsA PrescriptionSafetyAlert[] @relation("RelatedItemA")
-  relatedAlertsB PrescriptionSafetyAlert[] @relation("RelatedItemB")
-
   @@index([prescriptionId])
   @@index([drugId])
   @@map("prescription_items")
-}
-
-model PrescriptionSafetyAlert {
-  alertId           String    @id @default(uuid()) @map("alert_id") @db.Char(36)
-  prescriptionId    String    @map("prescription_id") @db.Char(36)
-  alertType         String    @map("alert_type") @db.VarChar(30) // duplicate_therapeutic_class | allergy_contraindication
-  relatedItemIdA    String?   @map("related_item_id_a") @db.Char(36)
-  relatedItemIdB    String?   @map("related_item_id_b") @db.Char(36)
-  severity          String    @db.VarChar(20) // mild | moderate | severe | contraindicated
-  description       String    @db.Text
-  status            String    @default("active") @db.VarChar(20) // active => confirmed
-  confirmedByUserId String?   @map("confirmed_by_user_id") @db.Char(36)
-  confirmedAt       DateTime? @map("confirmed_at")
-  overrideReason    String?   @map("override_reason") @db.Text
-  createdAt         DateTime  @default(now()) @map("created_at")
-
-  prescription    Prescription      @relation(fields: [prescriptionId], references: [prescriptionId], onDelete: Cascade)
-  relatedItemA    PrescriptionItem? @relation("RelatedItemA", fields: [relatedItemIdA], references: [prescriptionItemId])
-  relatedItemB    PrescriptionItem? @relation("RelatedItemB", fields: [relatedItemIdB], references: [prescriptionItemId])
-  confirmedByUser User?             @relation("PrescriptionAlertConfirmedByUser", fields: [confirmedByUserId], references: [userId])
-
-  @@index([prescriptionId, status])
-  @@map("prescription_safety_alerts")
 }
 
 // ############################################################################
@@ -1553,17 +1474,17 @@ model EncounterStageEvent {
 
 // Rollup theo ngày/giờ, job đêm tính từ EncounterStageEvent — dùng cho dashboard & ước lượng thời gian chờ
 model StageStatistic {
-  statId         String   @id @default(uuid()) @map("stat_id") @db.Char(36)
-  statDate       DateTime @map("stat_date") @db.Date
-  hourOfDay      Int?     @map("hour_of_day") // 0-23, null = cả ngày
-  stage          String   @db.VarChar(30)
-  serviceId      String?  @map("service_id") @db.Char(36)
-  sampleCount    Int      @map("sample_count")
-  avgWaitSec     Int?     @map("avg_wait_sec")
-  p90WaitSec     Int?     @map("p90_wait_sec")
-  avgProcessSec  Int?     @map("avg_process_sec")
-  p90ProcessSec  Int?     @map("p90_process_sec")
-  computedAt     DateTime @default(now()) @map("computed_at")
+  statId        String   @id @default(uuid()) @map("stat_id") @db.Char(36)
+  statDate      DateTime @map("stat_date") @db.Date
+  hourOfDay     Int?     @map("hour_of_day") // 0-23, null = cả ngày
+  stage         String   @db.VarChar(30)
+  serviceId     String?  @map("service_id") @db.Char(36)
+  sampleCount   Int      @map("sample_count")
+  avgWaitSec    Int?     @map("avg_wait_sec")
+  p90WaitSec    Int?     @map("p90_wait_sec")
+  avgProcessSec Int?     @map("avg_process_sec")
+  p90ProcessSec Int?     @map("p90_process_sec")
+  computedAt    DateTime @default(now()) @map("computed_at")
 
   service ServiceCatalog? @relation(fields: [serviceId], references: [serviceId])
 
@@ -1571,4 +1492,39 @@ model StageStatistic {
   @@index([statDate, stage])
   @@index([stage, serviceId, statDate])
   @@map("stage_statistics")
+}
+
+model PatientZaloLink {
+  linkId    String   @id @default(uuid()) @map("link_id") @db.Char(36)
+  patientId String   @unique @map("patient_id") @db.Char(36)
+  chatId    String   @map("chat_id") @db.VarChar(100)
+  linkedAt  DateTime @default(now()) @map("linked_at")
+
+  @@index([chatId])
+  @@map("patient_zalo_links")
+}
+
+// Lần quét OCR phiếu xét nghiệm máu (audit + truy vết): ảnh gốc trong MinIO, text OCR, kết quả backend đã validate.
+// Không phải kết quả chính thức — chỉ là bản nháp gợi ý cho KTV; dữ liệu chính thức nằm ở DiagnosticResult/ResultValue.
+model LabOcrScan {
+  scanId           String   @id @default(uuid()) @map("scan_id") @db.Char(36)
+  taskId           String   @map("task_id") @db.Char(36)
+  uploadedByUserId String   @map("uploaded_by_user_id") @db.Char(36)
+  imageObjectName  String   @map("image_object_name") @db.VarChar(255)
+  imageSha256      String   @map("image_sha256") @db.VarChar(64)
+  scanKind         String   @default("blood_sheet") @map("scan_kind") @db.VarChar(20) // blood_sheet | chest_xray
+  status           String   @db.VarChar(20) // accepted | rejected | superseded (ảnh bị thay bằng lần quét mới, đã xoá khỏi kho)
+  rejectReason     String?  @map("reject_reason") @db.VarChar(255)
+  avgConfidence    Decimal? @map("avg_confidence") @db.Decimal(5, 2)
+  rawText          String?  @map("raw_text") @db.Text
+  extracted        Json?    @db.JsonB // các field đã qua validate backend (parameterCode, value, unit gốc, cờ cảnh báo...)
+  issues           Json?    @db.JsonB // lỗi/cảnh báo validate
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  task           DiagnosticTask @relation(fields: [taskId], references: [taskId], onDelete: Cascade)
+  uploadedByUser User           @relation("LabOcrScanUploadedByUser", fields: [uploadedByUserId], references: [userId])
+
+  @@index([taskId, createdAt])
+  @@index([imageSha256])
+  @@map("lab_ocr_scans")
 }

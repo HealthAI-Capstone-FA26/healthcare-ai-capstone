@@ -84,13 +84,13 @@ export class PatientService {
 
     const duplicatePatient = duplicateConditions.length
       ? await tx.patient.findFirst({
-          where: { OR: duplicateConditions },
-          select: {
-            identityNumber: true,
-            insuranceNumber: true,
-            email: true,
-          },
-        })
+        where: { OR: duplicateConditions },
+        select: {
+          identityNumber: true,
+          insuranceNumber: true,
+          email: true,
+        },
+      })
       : null;
 
     if (duplicatePatient) {
@@ -152,6 +152,14 @@ export class PatientService {
     return this.createPatientRecord(dto, null, tx, PatientStatus.DRAFT);
   }
 
+  /** Tạo hồ sơ bệnh nhân chính thức (status='main') trong transaction khi lễ tân tạo mới tại quầy. */
+  async createMainPatientRecord(
+    dto: CreatePatientDto,
+    tx: Prisma.TransactionClient | PrismaService = this.prisma,
+  ) {
+    return this.createPatientRecord(dto, null, tx, PatientStatus.MAIN);
+  }
+
   async findById(patientId: string) {
     const patient = await this.prisma.patient.findUnique({ where: { patientId } });
     if (!patient) {
@@ -178,8 +186,19 @@ export class PatientService {
     });
   }
 
-  async update(patientId: string, dto: UpdatePatientDto, _currentUser?: RequestUser) {
+  async update(patientId: string, dto: UpdatePatientDto, currentUser: RequestUser) {
     const patient = await this.findById(patientId);
+
+    // Nhân viên (scope >= group) sửa được mọi hồ sơ; user chỉ có scope own chỉ sửa hồ sơ gắn với tài khoản của mình.
+    const isStaff = hasPermissionScope(
+      currentUser.permissions,
+      Resource.PATIENT,
+      Action.UPDATE,
+      Scope.GROUP,
+    );
+    if (!isStaff && patient.userId !== currentUser.userId) {
+      throw new ForbiddenException('Bạn chỉ được chỉnh sửa hồ sơ của chính mình');
+    }
 
     const duplicateConditions: Prisma.PatientWhereInput[] = [];
     if (dto.identityNumber && dto.identityNumber !== patient.identityNumber) {
@@ -236,8 +255,8 @@ export class PatientService {
       const profile = await this.prisma.userProfile.findUnique({
         where: { userId: currentUser.userId }
       })
-      phoneNumber = profile?.phoneNumber ?? undefined
-    } console.log(currentUser.userId, currentUser.permissions);
+      phoneNumber = profile?.phoneNumber ?? undefined;
+    }
 
     if (!query.identityNumber && !query.insuranceNumber && !phoneNumber) {
       throw new BadRequestException(

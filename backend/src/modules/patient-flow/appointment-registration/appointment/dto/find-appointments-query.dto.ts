@@ -1,5 +1,6 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsDateString, IsOptional, IsString, IsUUID } from 'class-validator';
+import { IsDateString, IsEnum, IsOptional, IsString, IsUUID } from 'class-validator';
+import { AppointmentStatus } from '../../../../../common/utils/appointment-status.util';
 
 export class FindAppointmentsQueryDto {
   @ApiPropertyOptional()
@@ -7,10 +8,10 @@ export class FindAppointmentsQueryDto {
   @IsUUID()
   patientId?: string;
 
-  @ApiPropertyOptional()
+  @ApiPropertyOptional({ enum: AppointmentStatus })
   @IsOptional()
-  @IsString()
-  status?: string;
+  @IsEnum(AppointmentStatus)
+  status?: AppointmentStatus;
 
   @ApiPropertyOptional({ example: '2026-09-01' })
   @IsOptional()

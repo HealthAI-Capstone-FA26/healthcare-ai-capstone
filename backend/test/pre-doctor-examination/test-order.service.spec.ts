@@ -59,12 +59,17 @@ describe('TestOrderService - Function 15: create', () => {
     beforeEach(() => {
         mockTx = {
             $executeRaw: jest.fn().mockResolvedValue(1),
+            clinicalExamination: {
+                findUnique: jest.fn().mockResolvedValue({ status: 'completed' }),
+            },
             diagnosticOrderItem: {
                 findMany: jest.fn(),
                 createMany: jest.fn(),
             },
             diagnosticOrder: {
+                findFirst: jest.fn().mockResolvedValue(null),
                 create: jest.fn(),
+                update: jest.fn(),
             },
             diagnosticTask: {
                 createMany: jest.fn(),
@@ -83,6 +88,9 @@ describe('TestOrderService - Function 15: create', () => {
             },
             diagnosticOrder: {
                 findUnique: jest.fn(),
+            },
+            invoice: {
+                findMany: jest.fn().mockResolvedValue([]),
             },
             $transaction: jest.fn((callback: (tx: any) => Promise<unknown>) =>
                 callback(mockTx),
@@ -190,6 +198,20 @@ describe('TestOrderService - Function 15: create', () => {
         expect(result).toEqual(fullCreatedOrder);
     });
 
+    it('should reject order creation until the clinical examination is completed', async () => {
+        const dto: CreateTestOrderDto = {
+            diagnosisId,
+            items: [{ serviceId: 'srv-ecg' }],
+        };
+        mockPrismaService.diagnosis.findUnique.mockResolvedValue(validInitialDiagnosis);
+        mockPrismaService.serviceCatalog.findMany.mockResolvedValue([activeServices[0]]);
+        mockPrismaService.diagnosticOrder.findUnique.mockResolvedValueOnce(null);
+        mockTx.clinicalExamination.findUnique.mockResolvedValue({ status: 'draft' });
+
+        await expect(service.create(encounterId, dto, currentUserId)).rejects.toThrow(BadRequestException);
+        expect(mockTx.diagnosticOrder.create).not.toHaveBeenCalled();
+    });
+
     // UTCID02: Abnormal - Chẩn đoán được tham chiếu không tồn tại hoặc không thuộc lượt khám này -> BadRequestException
     it('UTCID02: should throw BadRequestException when referenced diagnosis does not belong to encounterId or is null', async () => {
         const dto: CreateTestOrderDto = {
@@ -291,6 +313,19 @@ describe('TestOrderService - Function 15: create', () => {
             service.create(encounterId, dto, currentUserId),
         ).rejects.toThrow(ConflictException);
 
+        expect(mockTx.diagnosticOrderItem.findMany).toHaveBeenCalledWith(
+            expect.objectContaining({
+                where: expect.objectContaining({
+                    serviceId: { in: ['srv-ecg'] },
+                    status: 'ordered',
+                    order: { encounterId },
+                    OR: [
+                        { task: { is: null } },
+                        { task: { is: { status: { notIn: ['cancelled', 'completed'] } } } },
+                    ],
+                }),
+            }),
+        );
         expect(mockTx.diagnosticOrder.create).not.toHaveBeenCalled();
     });
 });

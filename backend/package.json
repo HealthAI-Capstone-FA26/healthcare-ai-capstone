@@ -12,13 +12,19 @@
     "dev": "nest start --watch",
     "start:dev": "nest start --watch",
     "start:debug": "nest start --debug --watch",
-    "start:prod": "node dist/src/main.js",
+    "start:prod": "node dist/src/main",
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
-    "test:integration": "jest --runInBand --testRegex \".*\\.integration\\.spec\\.ts$\"",
+    "test:integration": "jest --runInBand --testPathIgnorePatterns \"/node_modules/\" --testRegex \".*\\.integration\\.spec\\.ts$\"",
     "test:watch": "jest --watch",
     "test:cov": "jest --coverage",
-    "test:e2e": "jest --config ./test/jest-e2e.json"
+    "test:e2e": "jest --config ./test/jest-e2e.json",
+    "test:ci": "jest --config jest.ci.config.js --runInBand --ci",
+    "test:e2e:wf03": "jest --config test/jest-e2e.json --runInBand --ci test/e2e/wf03-lab-testing",
+    "test:e2e:wf04": "jest --config test/jest-e2e.json --runInBand --ci test/e2e/wf04-post-test-consultation",
+    "test:nfr:reliability": "jest --config test/jest-nfr-reliablity.json --runInBand --ci",
+    "test:obj01": "jest --testRegex test/e2e/obj01-workflow-ci\\.obj-spec\\.ts$ --runInBand --ci",
+    "test:nfr:security": "jest --config test/jest-nfr-security.json"
   },
   "prisma": {
     "seed": "ts-node prisma/seed.ts"
@@ -46,6 +52,7 @@
     "@signpdf/signer-p12": "^3.3.0",
     "@signpdf/signpdf": "^3.3.0",
     "@signpdf/utils": "^3.3.0",
+    "@types/qrcode": "^1.5.5",
     "axios": "^1.20.0",
     "bcrypt": "^6.0.0",
     "class-transformer": "^0.5.1",
@@ -58,9 +65,12 @@
     "passport-local": "^1.0.0",
     "pdf-lib": "^1.17.1",
     "pg": "^8.23.0",
+    "qrcode": "^1.5.4",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
-    "socket.io": "^4.8.3"
+    "sharp": "^0.33.5",
+    "socket.io": "^4.8.3",
+    "tesseract.js": "^5.1.1"
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.2.0",
@@ -104,6 +114,11 @@
     ],
     "rootDir": ".",
     "testRegex": ".*\\.spec\\.ts$",
+    "testPathIgnorePatterns": [
+      "/node_modules/",
+      "\\.integration\\.spec\\.ts$",
+      "\\.real\\.spec\\.ts$"
+    ],
     "transform": {
       "^.+\\.(t|j)s$": "ts-jest"
     },
@@ -111,6 +126,16 @@
       "src/**/*.(t|j)s"
     ],
     "coverageDirectory": "coverage",
-    "testEnvironment": "node"
+    "testEnvironment": "node",
+    "reporters": [
+      "default",
+      [
+        "<rootDir>/test/reporters/log-reporter.js",
+        {
+          "outputDir": "logs",
+          "baseDir": "test"
+        }
+      ]
+    ]
   }
 }

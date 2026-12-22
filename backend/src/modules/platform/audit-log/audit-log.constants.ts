@@ -4,7 +4,8 @@ export const API_PREFIX = '/api/v1';
 /**
  * Chỉ GHI LOG các request ĐỌC (GET) tới tài nguyên chứa dữ liệu bệnh nhân (NĐ 13/2023 — truy vết truy cập).
  * Danh mục dùng chung (icd10-codes, lab-rooms, vital-items, examination-fees, doctors, doctor-schedules,
- * consent-policies, pki, notifications...) không chứa PHI nên bỏ qua để log không phình vô ích.
+ * consent-policies, pki...) không chứa PHI nên bỏ qua khi 2xx để log không phình vô ích (vẫn ghi khi 401/403).
+ * `notifications` chứa thông tin lịch khám/kết quả nên được coi là PHI và có ghi audit khi đọc.
  * Mọi request GHI (POST/PUT/PATCH/DELETE) đều được log bất kể tài nguyên (trừ SKIP_WRITE_PREFIXES).
  */
 export const AUDITED_READ_RESOURCES: ReadonlySet<string> = new Set([
@@ -22,6 +23,7 @@ export const AUDITED_READ_RESOURCES: ReadonlySet<string> = new Set([
   'lab-results',
   'lab-tasks',
   'medical-history',
+  'notifications',
   'patients',
   'payments',
   'post-test-consultation',

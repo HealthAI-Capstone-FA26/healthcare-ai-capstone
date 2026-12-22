@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 
 import { EncounterService } from './encounter/encounter.service';
+import { EncounterPdfService } from './encounter/encounter-pdf.service';
 import { EncounterDoctorRoutingService } from './encounter/encounter-doctor-routing.service';
 import { UserModule } from '../../identity-access/user/user.module';
 
@@ -22,6 +23,8 @@ import { PatientMedicalHistoryService } from './patient-history/patient-medical-
 
 import { TriageQueueController } from './triage-queue/triage-queue.controller';
 import { TriageQueueService } from './triage-queue/triage-queue.service';
+import { DoctorQueueController } from './doctor-queue/doctor-queue.controller';
+import { DoctorQueueService } from './doctor-queue/doctor-queue.service';
 import { EncounterController } from './encounter/encounter.controller';
 
 /**
@@ -45,9 +48,11 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientAllergyController,
     PatientMedicalHistoryController,
     TriageQueueController,
+    DoctorQueueController,
   ],
   providers: [
     EncounterService,
+    EncounterPdfService,
     EncounterDoctorRoutingService,
     ChiefComplaintService,
     IdentityVerificationService,
@@ -56,7 +61,14 @@ import { EncounterController } from './encounter/encounter.controller';
     PatientAllergyService,
     PatientMedicalHistoryService,
     TriageQueueService,
+    DoctorQueueService,
   ],
-  exports: [EncounterService, TriageQueueService], // TriageQueueService: module vitals gọi complete() trong transaction ghi sinh hiệu
+  exports: [
+    EncounterService,
+    TriageQueueService,
+    ConsentService,
+    ChiefComplaintService,
+    IdentityVerificationService,
+  ], // TriageQueueService: vitals; ConsentService: lab-test; ChiefComplaint/IdentityVerification: check-in online (phase 5)
 })
 export class ReceptionIntakeModule { }

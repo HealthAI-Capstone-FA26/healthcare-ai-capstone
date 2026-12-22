@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { JwtModule } from '@nestjs/jwt';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { ReceptionIntakeModule } from '../../patient-flow/reception-intake/reception-intake.module';
 import { VitalSignAlertController } from './vital-anomaly/vital-sign-alert.controller';
@@ -16,7 +18,14 @@ import { VitalReferenceRangeController } from './vital-reference-range/vital-ref
 import { VitalReferenceRangeService } from './vital-reference-range/vital-reference-range.service';
 
 @Module({
-    imports: [ReceptionIntakeModule], // lấy TriageQueueService để hoàn tất entry triage khi ghi nhận sinh hiệu
+    imports: [
+        ReceptionIntakeModule, // lấy TriageQueueService để hoàn tất entry triage khi ghi nhận sinh hiệu
+        // Xác thực JWT khi kết nối socket /vital-alerts (cùng JWT_SECRET với AuthModule).
+        JwtModule.registerAsync({
+            inject: [ConfigService],
+            useFactory: (config: ConfigService) => ({ secret: config.getOrThrow<string>('JWT_SECRET') }),
+        }),
+    ],
     controllers: [
         VitalInputController,
         VitalItemController,

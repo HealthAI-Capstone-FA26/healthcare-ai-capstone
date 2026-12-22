@@ -2,9 +2,12 @@ import { Module } from '@nestjs/common';
 
 import { AppointmentController } from './appointment/appointment.controller';
 import { AppointmentService } from './appointment/appointment.service';
+import { AppointmentCheckInService } from './appointment/appointment-check-in.service';
 import { GuestAppointmentController } from './appointment/guest-appointment.controller';
 import { GuestAppointmentService } from './appointment/guest-appointment.service';
 import { GuestAppointmentOtpStore } from './appointment/guest-appointment-otp.store';
+import { StuckPaymentService } from './appointment/stuck-payment.service';
+import { BookingConfirmationListener } from './appointment/booking-confirmation.listener';
 
 import { AppointmentSlotController } from '../appointment-slot/appointment-slot.controller';
 import { AppointmentSlotService } from '../appointment-slot/appointment-slot.service';
@@ -23,6 +26,8 @@ import { WeeklyScheduleGenCron } from '../../../common/cron/weekly-schedule-gen.
 import { ExpireSlotsCron } from '../../../common/cron/expire-slots.cron';
 import { CleanupDraftPatientsCron } from '../../../common/cron/cleanup-draft-patients.cron';
 import { AppointmentReminderCron } from '../../../common/cron/appointment-reminder.cron';
+import { MarkNoShowCron } from '../../../common/cron/mark-no-show.cron';
+import { CancelUnpaidOnlineCron } from '../../../common/cron/cancel-unpaid-online.cron';
 
 import { ReceptionIntakeModule } from '../reception-intake/reception-intake.module';
 import { UserModule } from '../../identity-access/user/user.module';
@@ -46,8 +51,9 @@ import { PaymentModule } from '../../payment/payment.module'; // InvoiceService:
     PatientController,
     DoctorScheduleController,
     AppointmentSlotController,
-    AppointmentController,
+    // PHẢI đứng trước AppointmentController để route tĩnh '/appointments/guest/*' không bị ':id/*' nuốt.
     GuestAppointmentController,
+    AppointmentController,
     QueueTicketController,
   ],
   providers: [
@@ -55,20 +61,27 @@ import { PaymentModule } from '../../payment/payment.module'; // InvoiceService:
     DoctorScheduleService,
     AppointmentSlotService,
     AppointmentService,
+    AppointmentCheckInService,
     GuestAppointmentService,
     GuestAppointmentOtpStore,
+    StuckPaymentService,
+    BookingConfirmationListener, // mail bill + giấy hẹn sau khi trả trước
     QueueTicketService,
     QueueTicketGateway, // realtime màn hình hiển thị hàng đợi (namespace /queue-display)
     WeeklyScheduleGenCron,
     ExpireSlotsCron,
     CleanupDraftPatientsCron,
     AppointmentReminderCron, // nhắc lịch hẹn online / tái khám (đa kênh, idempotent)
+    MarkNoShowCron,
+    CancelUnpaidOnlineCron,
   ],
   exports: [
     PatientService,
     DoctorScheduleService,
     AppointmentSlotService,
     AppointmentService,
+    AppointmentCheckInService,
+    StuckPaymentService,
     QueueTicketService,
   ],
 })

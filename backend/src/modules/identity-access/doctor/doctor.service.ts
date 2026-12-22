@@ -77,6 +77,7 @@ export class DoctorService {
   async findById(doctorId: string) {
     const doctor = await this.prisma.doctor.findUnique({
       where: { doctorId },
+      include: { user: { select: { email: true } } },
     });
 
     if (!doctor) {

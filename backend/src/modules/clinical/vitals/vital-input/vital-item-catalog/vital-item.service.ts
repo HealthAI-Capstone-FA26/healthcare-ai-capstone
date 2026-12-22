@@ -15,4 +15,47 @@ export class VitalItemService {
             orderBy: { itemName: 'asc' },
         });
     }
+
+    async listActiveThresholds() {
+        const rows = await this.prisma.vitalSignThreshold.findMany({
+            where: {
+                isActive: true,
+                item: { isActive: true },
+            },
+            include: {
+                item: {
+                    select: {
+                        itemId: true,
+                        itemCode: true,
+                        itemName: true,
+                        loincCode: true,
+                        unit: true,
+                        isCalculated: true,
+                    },
+                },
+            },
+            orderBy: [
+                { item: { itemName: 'asc' } },
+                { ageMin: 'asc' },
+                { gender: 'asc' },
+            ],
+        });
+
+        return rows.map((row) => ({
+            vitalThresholdId: row.vitalThresholdId,
+            itemId: row.itemId,
+            itemCode: row.item.itemCode,
+            itemName: row.item.itemName,
+            loincCode: row.item.loincCode,
+            unit: row.item.unit,
+            isCalculated: row.item.isCalculated,
+            ageMin: row.ageMin,
+            ageMax: row.ageMax,
+            gender: row.gender,
+            minNormal: Number(row.minNormal),
+            maxNormal: Number(row.maxNormal),
+            effectiveFrom: row.effectiveFrom,
+            sourceReference: row.sourceReference,
+        }));
+    }
 }

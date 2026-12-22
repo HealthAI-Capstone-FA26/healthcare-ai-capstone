@@ -1,17 +1,32 @@
 import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
-import { IsBoolean, IsDateString, IsNumber, IsOptional, IsPositive, IsString, MaxLength } from 'class-validator';
+import {
+  IsBoolean,
+  IsDateString,
+  IsIn,
+  IsNumber,
+  IsOptional,
+  IsPositive,
+  IsString,
+  MaxLength,
+} from 'class-validator';
+
+export const EXAMINATION_FEE_TYPES = ['standard', 'follow_up'] as const;
+export type ExaminationFeeType = (typeof EXAMINATION_FEE_TYPES)[number];
 
 export class CreateExaminationFeeDto {
-  @ApiProperty({ example: 'Khám tổng quát' })
+  @ApiProperty({ example: 'Khám Tim mạch ban đầu' })
   @IsString()
   @MaxLength(100)
   feeName: string;
 
-  @ApiPropertyOptional({ example: 'standard', description: "'standard' | 'urgent' | ... — VarChar tự do" })
+  @ApiPropertyOptional({
+    example: 'standard',
+    enum: EXAMINATION_FEE_TYPES,
+    description: "'standard' (tại quầy & đặt lịch online) | 'follow_up' (lịch tái khám)",
+  })
   @IsOptional()
-  @IsString()
-  @MaxLength(20)
-  feeType?: string;
+  @IsIn(EXAMINATION_FEE_TYPES, { message: "Phân loại phí khám chỉ được là 'standard' hoặc 'follow_up'" })
+  feeType?: ExaminationFeeType;
 
   @ApiProperty({ example: 150000 })
   @IsNumber()

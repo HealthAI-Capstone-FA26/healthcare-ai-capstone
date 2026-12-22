@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
+import { Body, Controller, Delete, Get, Param, Patch, Post, UploadedFile, UseGuards, UseInterceptors } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import {
     ApiBadRequestResponse,
@@ -20,12 +20,16 @@ import { SubmitLabResultDto } from './dtos/submit-lab-result.dto';
 import { UpdateLabResultDto } from './dtos/update-lab-result.dto';
 import { ReviewLabResultDto } from './dtos/review-lab-result.dto';
 import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
+import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import {
     AddLabAttachmentDto,
     LAB_ATTACHMENT_FILE_TYPES,
     LAB_ATTACHMENT_ROLES,
 } from './dtos/add-lab-attachment.dto';
 import { diagnosticUploadConfig } from './diagnostic-upload.config';
+import { PermissionsGuard } from '../../../common/guards/permissions.guard';
+import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
+import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
 
 /**
  * SE04 — Nhập & tra cứu kết quả cận lâm sàng (DiagnosticResult). Kỹ thuật viên nhập; bác sĩ có thể sửa/duyệt.
@@ -35,12 +39,13 @@ import { diagnosticUploadConfig } from './diagnostic-upload.config';
  */
 @ApiTags('Lab Results (Diagnostic Results)')
 @ApiBearerAuth()
-@UseGuards(JwtAuthGuard)
+@UseGuards(JwtAuthGuard, PermissionsGuard)
 @Controller()
 export class LabResultController {
     constructor(private readonly labResultService: LabResultService) {}
 
     @Post('lab-tasks/:id/results')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.CREATE}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Nhập kết quả cận lâm sàng cho 1 nhiệm vụ',
         description:
@@ -63,6 +68,7 @@ export class LabResultController {
     }
 
     @Get('lab-tasks/:id/result')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
     @ApiOperation({ summary: 'Kết quả của 1 nhiệm vụ' })
     @ApiParam({ name: 'id', description: 'ID nhiệm vụ (taskId)', format: 'uuid' })
     @ApiOkResponse({ description: 'Kết quả cận lâm sàng.' })
@@ -72,6 +78,7 @@ export class LabResultController {
     }
 
     @Get('lab-results/:id')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Chi tiết 1 kết quả',
         description: 'Kèm giá trị từng tham số (+ cảnh báo), tệp đính kèm, người nhập/duyệt và dịch vụ/phòng của nhiệm vụ.',
@@ -84,6 +91,7 @@ export class LabResultController {
     }
 
     @Patch('lab-results/:id')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Sửa / bổ sung kết quả',
         description:
@@ -103,6 +111,7 @@ export class LabResultController {
     }
 
     @Post('lab-results/:id/review')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Bác sĩ đọc/duyệt kết quả (ECG, siêu âm, X-quang...)',
         description: 'Ghi reviewedByUserId/reviewedAt; tuỳ chọn cập nhật kết luận và chốt final. Chỉ DOCTOR.',
@@ -119,15 +128,16 @@ export class LabResultController {
     }
 
     @Post('lab-results/:id/complete')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
     @ApiOperation({
-        summary: 'Hoàn tất kết quả hình ảnh (siêu âm tim, X-quang ngực)',
+        summary: 'Complete kết quả (KTV bấm lưu) — chờ ký số',
         description:
-            "Chỉ dùng cho dịch vụ image_report. Yêu cầu đã có ít nhất 1 tệp hình (dicom/image/video), hoặc nêu lý do trong " +
-            "noImageReason. Sau đó task 'completed', Order/Encounter được tính lại, bác sĩ được báo có kết quả. Chỉ LAB_STAFF.",
+            'Áp dụng mọi loại kết quả. Máu: phải ĐỦ mọi chỉ số của panel. Hình ảnh (siêu âm, X-quang): có hình hoặc noImageReason. ' +
+            "Chưa chốt task — phải POST /lab-results/:id/sign. Sửa nội dung sau Complete sẽ huỷ Complete. Chỉ LAB_STAFF.",
     })
     @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
-    @ApiOkResponse({ description: 'Kết quả sau khi hoàn tất.' })
-    @ApiBadRequestResponse({ description: 'Chưa có hình ảnh và không có noImageReason, hoặc dịch vụ không phải image_report.' })
+    @ApiOkResponse({ description: 'Kết quả với completedAt.' })
+    @ApiBadRequestResponse({ description: 'Thiếu chỉ số/hình/mô tả, hoặc kết quả bị huỷ.' })
     @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF.' })
     async complete(
         @Param('id') resultId: string,
@@ -137,7 +147,33 @@ export class LabResultController {
         return this.labResultService.completeResult(resultId, dto, userId);
     }
 
+    @Post('lab-results/:id/sign')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.UPDATE}:${Scope.GROUP}`)
+    @ApiOperation({
+        summary: 'Ký số kết quả bằng mật khẩu (chốt)',
+        description:
+            "KTV đã Complete nhập lại mật khẩu (so khớp bcrypt hash như ký đơn thuốc). Thành công: resultStatus 'final', signedAt, signatureHash, " +
+            "task 'completed'; khi MỌI kết quả của lượt khám đã ký, Encounter chuyển 'awaiting_review'. Đã ký thì khoá. Sai mật khẩu 5 lần/10 phút bị tạm khoá.",
+    })
+    @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
+    @ApiOkResponse({ description: 'Kết quả đã ký.' })
+    @ApiBadRequestResponse({ description: 'Chưa Complete.' })
+    @ApiForbiddenResponse({ description: 'Không phải KTV đã Complete.' })
+    async sign(@Param('id') resultId: string, @Body() dto: SignLabResultDto, @CurrentUser('userId') userId: string) {
+        return this.labResultService.signResult(resultId, dto, userId);
+    }
+
+    @Get('lab-results/:id/signature')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
+    @ApiOperation({ summary: 'Kiểm tra toàn vẹn chữ ký (băm lại nội dung so với lúc ký)' })
+    @ApiParam({ name: 'id', description: 'ID kết quả (resultId)', format: 'uuid' })
+    @ApiOkResponse({ description: '{ signed, valid, signedAt, signedByUserId }' })
+    async signature(@Param('id') resultId: string, @CurrentUser('userId') userId: string) {
+        return this.labResultService.verifySignature(resultId, userId);
+    }
+
     @Post('lab-results/:id/attachments')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.CREATE}:${Scope.GROUP}`)
     @UseInterceptors(FileInterceptor('file', diagnosticUploadConfig))
     @ApiConsumes('multipart/form-data')
     @ApiOperation({
@@ -175,6 +211,7 @@ export class LabResultController {
     }
 
     @Get('lab-results/:id/attachments')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Danh sách tệp đính kèm của 1 kết quả (kèm presigned URL)',
         description:
@@ -189,6 +226,7 @@ export class LabResultController {
     }
 
     @Get('lab-attachments/:attachmentId/access-url')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.READ}:${Scope.GROUP}`)
     @ApiOperation({
         summary: 'Lấy presigned URL để xem/tải 1 tệp đính kèm',
         description: 'URL hết hạn sau vài phút — gọi lại khi cần. Chỉ LAB_STAFF hoặc DOCTOR; mỗi lần truy cập được ghi log.',
@@ -199,5 +237,19 @@ export class LabResultController {
     @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF hoặc DOCTOR.' })
     async attachmentAccessUrl(@Param('attachmentId') attachmentId: string, @CurrentUser('userId') actingUserId: string) {
         return this.labResultService.getAttachmentAccessUrl(attachmentId, actingUserId);
+    }
+
+    @Delete('lab-attachments/:attachmentId')
+    @RequirePermissions(`${Resource.OBSERVATION}:${Action.DELETE}:${Scope.GROUP}`)
+    @ApiOperation({
+        summary: 'Xoá 1 tệp đính kèm của kết quả xét nghiệm',
+        description: 'Chỉ LAB_STAFF. Cho phép xoá tệp tải nhầm để thay thế bằng tệp mới.',
+    })
+    @ApiParam({ name: 'attachmentId', format: 'uuid' })
+    @ApiOkResponse({ description: 'Đã xoá tệp đính kèm.' })
+    @ApiNotFoundResponse({ description: 'Không tìm thấy tệp đính kèm.' })
+    @ApiForbiddenResponse({ description: 'Người gọi không phải LAB_STAFF.' })
+    async deleteAttachment(@Param('attachmentId') attachmentId: string, @CurrentUser('userId') actingUserId: string) {
+        return this.labResultService.deleteAttachment(attachmentId, actingUserId);
     }
 }

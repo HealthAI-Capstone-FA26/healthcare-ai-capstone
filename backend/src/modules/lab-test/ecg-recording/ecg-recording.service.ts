@@ -7,16 +7,25 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { CreateEcgRecordingDto } from './dto/create-ecg-recording.dto';
-import { ECG_FORMAT_EXTENSIONS } from './ecg-upload.config';
+import { ECG_FORMAT_EXTENSIONS, inferEcgSignalFormat } from './ecg-upload.config';
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from './ecg-signal-storage.port';
+import { toRecordingResponse } from '../ecg-ai-analysis/ecg-response.mapper';
 import { ECG_RECORDING_COMPLETED_EVENT, EcgRecordingCompletedEvent } from './events/ecg-recording-completed.event';
 
 const SIGNAL_URL_EXPIRY_SECONDS = 10 * 60;
 
+const USER_NAME_SELECT = { select: { email: true, profile: { select: { fullName: true } } } } as const;
+/** Thông tin hiển thị header FE: tên bệnh nhân + mã lượt khám. */
+const ENCOUNTER_SELECT = { select: { encounterCode: true, patient: { select: { fullName: true } } } } as const;
+
 const RECORDING_DETAIL_INCLUDE = {
+    encounter: ENCOUNTER_SELECT,
     analyses: {
         orderBy: { createdAt: 'desc' },
-        include: { modelVersion: { select: { modelName: true, version: true, status: true } }, events: { orderBy: { startOffsetMs: 'asc' } } },
+        include: {
+            modelVersion: { select: { modelName: true, version: true, status: true } },
+            events: { orderBy: { startOffsetMs: 'asc' }, include: { acknowledgedByUser: USER_NAME_SELECT, reviewedByUser: USER_NAME_SELECT } },
+        },
     },
 } satisfies Prisma.EcgRecordingInclude;
 
@@ -35,7 +44,7 @@ export class EcgRecordingService {
         private readonly actorRoleService: ActorRoleService,
         private readonly eventEmitter: EventEmitter2,
         @Inject(ECG_SIGNAL_STORAGE) private readonly storage: EcgSignalStorage,
-    ) {}
+    ) { }
 
     async createFromFile(taskId: string, dto: CreateEcgRecordingDto, file: Express.Multer.File | undefined, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
@@ -45,25 +54,13 @@ export class EcgRecordingService {
         }
 
         const ext = extname(file.originalname).toLowerCase();
-        const allowed = ECG_FORMAT_EXTENSIONS[dto.signalFormat] ?? [];
-        if (!allowed.includes(ext)) {
-            throw new BadRequestException(`signalFormat '${dto.signalFormat}' yêu cầu tệp có phần mở rộng: ${allowed.join(' | ')} (nhận '${ext || 'không có'}').`);
-        }
-        if (dto.leadNames && dto.leadNames.length > 0 && dto.leadNames.length !== dto.numLeads) {
-            throw new BadRequestException(`leadNames có ${dto.leadNames.length} phần tử nhưng numLeads = ${dto.numLeads}.`);
-        }
-        if (dto.startedAt && dto.endedAt && new Date(dto.endedAt) < new Date(dto.startedAt)) {
-            throw new BadRequestException('endedAt không được trước startedAt.');
+        const signalFormat = inferEcgSignalFormat(file.originalname);
+        if (!signalFormat) {
+            throw new BadRequestException(`Định dạng ECG không được hỗ trợ theo đuôi tệp '${ext || 'không có'}'.`);
         }
 
-        let acquisitionMeta: Prisma.InputJsonValue | undefined;
-        if (dto.acquisitionMeta) {
-            try {
-                acquisitionMeta = JSON.parse(dto.acquisitionMeta) as Prisma.InputJsonValue;
-            } catch {
-                throw new BadRequestException('acquisitionMeta phải là chuỗi JSON hợp lệ.');
-            }
-        }
+        // Schema chưa có cột tên tệp gốc -> lưu trong acquisitionMeta.originalFileName (FE hiển thị).
+        const acquisitionMeta: Prisma.InputJsonValue = { originalFileName: file.originalname };
 
         const task = await this.prisma.diagnosticTask.findUnique({
             where: { taskId },
@@ -83,14 +80,25 @@ export class EcgRecordingService {
             throw new ForbiddenException('Nhiệm vụ này do kỹ thuật viên khác phụ trách.');
         }
 
-        const checksum = createHash('sha256').update(file.buffer).digest('hex');
-        const duplicate = await this.prisma.ecgRecording.findFirst({
-            where: { taskId, signalChecksum: checksum, status: { not: 'cancelled' } },
-            select: { ecgRecordingId: true },
+        const existingActiveCount = await this.prisma.ecgRecording.count({
+            where: { taskId, status: { not: 'cancelled' } },
         });
-        if (duplicate) {
-            throw new ConflictException(`Tệp này đã được tải lên cho nhiệm vụ (bản ghi ${duplicate.ecgRecordingId}).`);
+        if (existingActiveCount > 0) {
+            throw new ConflictException(
+                'Mỗi chỉ định ECG chỉ được tải lên 1 bản ghi. Vui lòng xóa/hủy bản ghi hiện tại trước khi tải bản mới.',
+            );
         }
+
+        const checksum = createHash('sha256').update(file.buffer).digest('hex');
+        const existingWithSameChecksum = await this.prisma.ecgRecording.findFirst({
+            where: {
+                signalChecksum: checksum,
+                status: { not: 'cancelled' },
+                signalFileUrl: { not: null },
+            },
+            orderBy: { createdAt: 'desc' },
+            select: { ecgRecordingId: true, signalFileUrl: true },
+        });
 
         const encounterId = task.orderItem.order.encounterId;
         const recordingId = (await this.prisma.ecgRecording.create({
@@ -98,14 +106,22 @@ export class EcgRecordingService {
             select: { ecgRecordingId: true },
         })).ecgRecordingId;
 
-        // Lưu object sau khi có id (key ổn định). Lỗi lưu -> xoá bản ghi nháp để không để lại 'ghost'.
-        const objectName = `ecg/${encounterId}/${recordingId}${ext}`;
-        try {
-            await this.storage.put(objectName, file.buffer, file.mimetype);
-        } catch (err) {
-            await this.prisma.ecgRecording.delete({ where: { ecgRecordingId: recordingId } }).catch(() => undefined);
-            this.logger.error(`Lưu tín hiệu ECG lên storage thất bại (recording ${recordingId}): ${(err as Error).message}`);
-            throw new BadRequestException('Không lưu được tệp tín hiệu lên kho lưu trữ, vui lòng thử lại.');
+        let objectName: string;
+        if (existingWithSameChecksum?.signalFileUrl) {
+            objectName = existingWithSameChecksum.signalFileUrl;
+            this.logger.log(
+                `Tái sử dụng tệp ECG trên storage (${objectName}) từ bản ghi ${existingWithSameChecksum.ecgRecordingId} cho bản ghi mới ${recordingId}`,
+            );
+        } else {
+            // Lưu object sau khi có id (key ổn định). Lỗi lưu -> xoá bản ghi nháp để không để lại 'ghost'.
+            objectName = `ecg/${encounterId}/${recordingId}${ext}`;
+            try {
+                await this.storage.put(objectName, file.buffer, file.mimetype);
+            } catch (err) {
+                await this.prisma.ecgRecording.delete({ where: { ecgRecordingId: recordingId } }).catch(() => undefined);
+                this.logger.error(`Lưu tín hiệu ECG lên storage thất bại (recording ${recordingId}): ${(err as Error).message}`);
+                throw new BadRequestException('Không lưu được tệp tín hiệu lên kho lưu trữ, vui lòng thử lại.');
+            }
         }
 
         await this.prisma.ecgRecording.update({
@@ -113,8 +129,8 @@ export class EcgRecordingService {
             data: { signalFileUrl: objectName, status: 'completed' },
         });
 
-        this.eventEmitter.emit(ECG_RECORDING_COMPLETED_EVENT, new EcgRecordingCompletedEvent(recordingId, dto.autoAnalyze ?? true));
-        this.logger.log(`Đã lưu bản ghi ECG ${recordingId} (task ${taskId}, ${file.size} bytes, ${dto.signalFormat})`);
+        this.eventEmitter.emit(ECG_RECORDING_COMPLETED_EVENT, new EcgRecordingCompletedEvent(recordingId, true));
+        this.logger.log(`Đã lưu bản ghi ECG ${recordingId} (task ${taskId}, ${file.size} bytes, ${signalFormat})`);
 
         return this.getById(recordingId);
     }
@@ -131,35 +147,51 @@ export class EcgRecordingService {
             taskId,
             encounterId,
             recordingMode: 'file_upload',
-            recordingType: dto.recordingType,
+            recordingType: 'resting_12_lead',
             status: 'pending', // chuyển 'completed' sau khi lưu object thành công
-            sampleRateHz: dto.sampleRateHz,
-            numLeads: dto.numLeads,
-            leadNames: dto.leadNames ?? [],
+            sampleRateHz: 1,
+            numLeads: 2,
+            leadNames: ['I', 'II'],
             durationMs: dto.durationMs,
-            startedAt: dto.startedAt ? new Date(dto.startedAt) : undefined,
-            endedAt: dto.endedAt ? new Date(dto.endedAt) : undefined,
-            signalFormat: dto.signalFormat,
+            signalFormat: inferEcgSignalFormat(file.originalname) ?? 'csv',
             signalSizeBytes: BigInt(file.size),
             signalChecksum: checksum,
-            deviceModel: dto.deviceModel,
-            deviceSerial: dto.deviceSerial,
             acquisitionMeta,
         };
     }
 
     async listByTask(taskId: string) {
-        return this.prisma.ecgRecording.findMany({
+        const recordings = await this.prisma.ecgRecording.findMany({
             where: { taskId },
             orderBy: { createdAt: 'desc' },
-            include: { analyses: { where: { isCurrent: true }, select: { analysisId: true, status: true, overallResult: true, anomalyCount: true, maxAnomalyScore: true } } },
+            include: {
+                encounter: ENCOUNTER_SELECT,
+                // Tóm tắt (không kèm events): bản mới nhất + bản isCurrent để UI biết đang phân tích / kết quả hiện hành.
+                analyses: {
+                    orderBy: { createdAt: 'desc' },
+                    select: {
+                        analysisId: true,
+                        status: true,
+                        isCurrent: true,
+                        overallResult: true,
+                        anomalyCount: true,
+                        maxAnomalyScore: true,
+                        thresholdUsed: true,
+                        inferenceLatencyMs: true,
+                        errorCode: true,
+                        createdAt: true,
+                        modelVersion: { select: { modelName: true, version: true, status: true } },
+                    },
+                },
+            },
         });
+        return recordings.map(toRecordingResponse);
     }
 
     async getById(ecgRecordingId: string) {
         const recording = await this.prisma.ecgRecording.findUnique({ where: { ecgRecordingId }, include: RECORDING_DETAIL_INCLUDE });
         if (!recording) throw new NotFoundException(`Không tìm thấy bản ghi ECG ${ecgRecordingId}`);
-        return recording;
+        return toRecordingResponse(recording);
     }
 
     /** URL tạm (10 phút) để FE tải/hiển thị tín hiệu gốc. Bản ghi phải có tệp. */

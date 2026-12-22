@@ -1,13 +1,17 @@
-import { BadRequestException, ConflictException, Inject, Injectable, Logger, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Prisma } from '@prisma/client';
 import { basename } from 'path';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
+import { ConsentService } from '../../patient-flow/reception-intake/consent/consent.service';
+import { AuditLogService } from '../../platform/audit-log/audit-log.service';
+import { AUDIT_ACTION, AUDIT_OUTCOME } from '../../platform/audit-log/audit-log.constants';
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signal-storage.port';
 import { LabAlertGateway } from '../lab-anomaly/lab-alert.gateway';
 import { NotificationDispatcherService } from '../notification/notification-dispatcher.service';
+import { toAnalysisResponse, SCORE_SERIES_KEY } from './ecg-response.mapper';
 import { ECG_ANOMALY_PROVIDER, ECG_SEVERITIES, EcgAiError, EcgAnalyzeResult, EcgAnomalyProvider } from './ecg-anomaly-provider.port';
 import { ReanalyzeEcgDto } from './dto/reanalyze-ecg.dto';
 import { ECG_ANALYSIS_QUEUED_EVENT, EcgAnalysisQueuedEvent } from './events/ecg-analysis-queued.event';
@@ -18,12 +22,26 @@ const MAX_EVENTS_PER_ANALYSIS = 500;
 /** Gửi thông báo ecg_anomaly_alert cho bác sĩ khi có bất thường từ mức này trở lên. */
 const NOTIFY_MIN_SEVERITY = 'high';
 const MAX_ERROR_MESSAGE = 500;
+/**
+ * Analysis 'queued'/'running' quá lâu coi là KẸT (backend restart làm mất event in-memory, hoặc DB lỗi đúng lúc ghi trạng thái lỗi).
+ * enqueue() sẽ đóng nó thành 'failed'/AI_STALE thay vì trả 409 mãi mãi. Mặc định 15 phút (timeout AI mặc định chỉ 60s); chỉnh bằng ECG_AI_STALE_MINUTES.
+ */
+const readStaleMs = () => {
+    const minutes = Number(process.env.ECG_AI_STALE_MINUTES);
+    return (Number.isFinite(minutes) && minutes > 0 ? minutes : 15) * 60_000;
+};
 
 const severityRank = (s: string) => ECG_SEVERITIES.indexOf(s as (typeof ECG_SEVERITIES)[number]);
 
 const ANALYSIS_INCLUDE = {
     modelVersion: { select: { modelName: true, version: true, status: true } },
-    events: { orderBy: { startOffsetMs: 'asc' } },
+    events: {
+        orderBy: { startOffsetMs: 'asc' },
+        include: {
+            acknowledgedByUser: { select: { email: true, profile: { select: { fullName: true } } } },
+            reviewedByUser: { select: { email: true, profile: { select: { fullName: true } } } },
+        },
+    },
 } satisfies Prisma.EcgAiAnalysisInclude;
 
 /**
@@ -48,7 +66,9 @@ export class EcgAnalysisService {
         private readonly dispatcher: NotificationDispatcherService,
         @Inject(ECG_SIGNAL_STORAGE) private readonly storage: EcgSignalStorage,
         @Inject(ECG_ANOMALY_PROVIDER) private readonly provider: EcgAnomalyProvider,
-    ) {}
+        @Optional() private readonly auditLog?: AuditLogService,
+        @Optional() private readonly consentService?: ConsentService,
+    ) { }
 
     // ------------------------------------------------------------------------------------------------------------
     // Xếp hàng
@@ -59,20 +79,32 @@ export class EcgAnalysisService {
      * không phải lỗi). Ném ConflictException nếu recording đang có analysis queued/running.
      */
     async enqueue(ecgRecordingId: string, mode: 'batch' | 'reanalysis', options: ReanalyzeEcgDto = {}) {
-        const recording = await this.prisma.ecgRecording.findUnique({ where: { ecgRecordingId } });
+        const recording = await this.prisma.ecgRecording.findUnique({
+            where: { ecgRecordingId },
+            include: { encounter: { select: { patientId: true } } },
+        });
         if (!recording) throw new NotFoundException(`Không tìm thấy bản ghi ECG ${ecgRecordingId}`);
         if (recording.status !== 'completed') {
             throw new BadRequestException(`Chỉ phân tích được bản ghi 'completed' (hiện '${recording.status}').`);
         }
 
+        // Kiểm tra consent ai_assisted_analysis trước khi xếp hàng chạy phân tích AI (INFO-CON-01)
+        const patientId = recording.encounter?.patientId;
+        if (patientId && this.consentService) {
+            const hasAiConsent = await this.consentService.hasActivePolicyConsent(patientId, 'ai_assisted_analysis');
+            if (!hasAiConsent) {
+                throw new ForbiddenException('Bệnh nhân chưa đồng ý phân tích hỗ trợ bởi AI');
+            }
+        }
+
         const model = options.modelVersionId
             ? await this.prisma.aiModelVersion.findFirst({
-                  where: { modelVersionId: options.modelVersionId, taskType: AI_TASK_TYPE, status: { in: ['active', 'candidate'] } },
-              })
+                where: { modelVersionId: options.modelVersionId, taskType: AI_TASK_TYPE, status: { in: ['active', 'candidate'] } },
+            })
             : await this.prisma.aiModelVersion.findFirst({
-                  where: { taskType: AI_TASK_TYPE, status: 'active' },
-                  orderBy: [{ deployedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
-              });
+                where: { taskType: AI_TASK_TYPE, status: 'active' },
+                orderBy: [{ deployedAt: { sort: 'desc', nulls: 'last' } }, { createdAt: 'desc' }],
+            });
 
         if (!model) {
             if (options.modelVersionId) {
@@ -84,10 +116,20 @@ export class EcgAnalysisService {
 
         const inflight = await this.prisma.ecgAiAnalysis.findFirst({
             where: { ecgRecordingId, status: { in: ['queued', 'running'] } },
-            select: { analysisId: true },
+            select: { analysisId: true, status: true, createdAt: true, startedAt: true },
         });
         if (inflight) {
-            throw new ConflictException(`Bản ghi đang có phân tích chưa xong (${inflight.analysisId}).`);
+            const since = inflight.startedAt ?? inflight.createdAt;
+            const isStale = !!since && Date.now() - new Date(since).getTime() > readStaleMs();
+            if (!isStale) {
+                throw new ConflictException(`Bản ghi đang có phân tích chưa xong (${inflight.analysisId}).`);
+            }
+            // Analysis kẹt: đóng lại để không chặn chạy lại. Điều kiện status giữ cho thao tác an toàn khi có worker khác vừa hoàn tất.
+            this.logger.warn(`Analysis ${inflight.analysisId} kẹt ở '${inflight.status}' quá ${readStaleMs() / 60_000} phút — đóng lại (AI_STALE) để chạy phân tích mới.`);
+            await this.prisma.ecgAiAnalysis.updateMany({
+                where: { analysisId: inflight.analysisId, status: { in: ['queued', 'running'] } },
+                data: { status: 'failed', errorCode: 'AI_STALE', errorMessage: 'Phân tích không hoàn tất (tiến trình bị gián đoạn) — đã đóng tự động.', completedAt: new Date() },
+            });
         }
 
         const spec = (model.inputSpec ?? {}) as { windowMs?: number; strideMs?: number };
@@ -104,6 +146,8 @@ export class EcgAnalysisService {
             },
         });
 
+        // Realtime: FE thấy ngay 'queued' (không phải chờ tới khi AI xong). Lỗi push không ảnh hưởng việc xếp hàng.
+        await this.pushSafely(analysis.analysisId, ecgRecordingId, 'queued', null, 0, null, null);
         this.eventEmitter.emit(ECG_ANALYSIS_QUEUED_EVENT, new EcgAnalysisQueuedEvent(analysis.analysisId));
         return analysis;
     }
@@ -116,7 +160,7 @@ export class EcgAnalysisService {
         if (!analysis) {
             throw new BadRequestException("Chưa có model AI 'active' cho phân tích bất thường ECG.");
         }
-        return analysis;
+        return toAnalysisResponse(analysis);
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -136,6 +180,7 @@ export class EcgAnalysisService {
             include: { ecgRecording: true, modelVersion: true },
         });
         const recording = analysis.ecgRecording;
+        await this.pushSafely(analysisId, recording.ecgRecordingId, 'running', null, 0, null, null);
 
         try {
             if (!this.provider.isConfigured()) {
@@ -196,7 +241,7 @@ export class EcgAnalysisService {
                     thresholdUsed: result.thresholdUsed ?? undefined,
                     windowMs: result.windowMs ?? undefined,
                     strideMs: result.strideMs ?? undefined,
-                    summaryMetrics: (result.summaryMetrics ?? undefined) as Prisma.InputJsonValue | undefined,
+                    summaryMetrics: this.buildSummaryMetrics(result),
                     inferenceLatencyMs: result.inferenceLatencyMs ?? elapsedMs,
                     errorCode: null,
                     errorMessage: null,
@@ -229,6 +274,13 @@ export class EcgAnalysisService {
             await tx.ecgAiAnalysis.updateMany({ where: { ecgRecordingId, analysisId: { not: analysisId } }, data: { isCurrent: false } });
             await tx.ecgAiAnalysis.update({ where: { analysisId }, data: { isCurrent: true } });
         });
+    }
+
+    /** summaryMetrics + (tuỳ chọn) scoreSeries gộp chung 1 cột JSON — không cần migration. Mapper tách lại khi trả về FE. */
+    private buildSummaryMetrics(result: EcgAnalyzeResult): Prisma.InputJsonValue | undefined {
+        const hasSeries = !!result.scoreSeries?.length;
+        if (!result.summaryMetrics && !hasSeries) return undefined;
+        return { ...(result.summaryMetrics ?? {}), ...(hasSeries ? { [SCORE_SERIES_KEY]: result.scoreSeries } : {}) } as Prisma.InputJsonValue;
     }
 
     private async markFailed(analysisId: string, ecgRecordingId: string, err: unknown) {
@@ -274,6 +326,23 @@ export class EcgAnalysisService {
 
         const ctx = await this.pushSafely(analysisId, ecgRecordingId, 'completed', result.overallResult, result.anomalies.length, top?.severity ?? null, null);
 
+        // Audit tác nhân AI (phi-HTTP) đã phân tích và tạo kết quả ECG AI
+        await this.auditLog?.record({
+            actorType: 'ai_service',
+            actorRole: 'ecg_ai',
+            action: AUDIT_ACTION.CREATE,
+            resourceType: 'ecg-analyses',
+            resourceId: analysisId,
+            patientId: ctx?.patientId ?? null,
+            encounterId: ctx?.encounterId ?? null,
+            outcome: AUDIT_OUTCOME.SUCCESS,
+            changes: {
+                ecgRecordingId,
+                overallResult: result.overallResult,
+                anomalyCount: result.anomalies.length,
+            },
+        });
+
         if (top && ctx?.doctorUserId && severityRank(top.severity) >= severityRank(NOTIFY_MIN_SEVERITY)) {
             try {
                 await this.dispatcher.dispatch(
@@ -303,11 +372,12 @@ export class EcgAnalysisService {
         anomalyCount: number,
         maxSeverity: string | null,
         errorCode: string | null,
-    ): Promise<{ encounterId: string; doctorUserId: string | null } | null> {
+    ): Promise<{ encounterId: string; patientId: string | null; doctorUserId: string | null } | null> {
         try {
             const ctx = await this.resolveContext(ecgRecordingId);
             this.alertGateway.pushEcgAlertUpdate({
                 ecgRecordingId,
+                recordingId: ecgRecordingId,
                 analysisId,
                 encounterId: ctx.encounterId,
                 status,
@@ -323,16 +393,21 @@ export class EcgAnalysisService {
         }
     }
 
-    /** encounterId + bác sĩ chỉ định (nhận thông báo) của 1 bản ghi ECG. */
+    /** encounterId + patientId + bác sĩ chỉ định (nhận thông báo) của 1 bản ghi ECG. */
     private async resolveContext(ecgRecordingId: string) {
         const rec = await this.prisma.ecgRecording.findUniqueOrThrow({
             where: { ecgRecordingId },
             select: {
                 encounterId: true,
+                encounter: { select: { patientId: true } },
                 task: { select: { orderItem: { select: { order: { select: { doctor: { select: { userId: true } } } } } } } },
             },
         });
-        return { encounterId: rec.encounterId, doctorUserId: rec.task.orderItem.order.doctor?.userId ?? null };
+        return {
+            encounterId: rec.encounterId,
+            patientId: rec.encounter?.patientId ?? null,
+            doctorUserId: rec.task.orderItem.order.doctor?.userId ?? null,
+        };
     }
 
     // ------------------------------------------------------------------------------------------------------------
@@ -342,12 +417,13 @@ export class EcgAnalysisService {
     async listByRecording(ecgRecordingId: string) {
         const exists = await this.prisma.ecgRecording.findUnique({ where: { ecgRecordingId }, select: { ecgRecordingId: true } });
         if (!exists) throw new NotFoundException(`Không tìm thấy bản ghi ECG ${ecgRecordingId}`);
-        return this.prisma.ecgAiAnalysis.findMany({ where: { ecgRecordingId }, orderBy: { createdAt: 'desc' }, include: ANALYSIS_INCLUDE });
+        const analyses = await this.prisma.ecgAiAnalysis.findMany({ where: { ecgRecordingId }, orderBy: { createdAt: 'desc' }, include: ANALYSIS_INCLUDE });
+        return analyses.map(toAnalysisResponse);
     }
 
     async getById(analysisId: string) {
         const analysis = await this.prisma.ecgAiAnalysis.findUnique({ where: { analysisId }, include: ANALYSIS_INCLUDE });
         if (!analysis) throw new NotFoundException(`Không tìm thấy phân tích ${analysisId}`);
-        return analysis;
+        return toAnalysisResponse(analysis);
     }
 }

@@ -3,10 +3,7 @@ import { IsEnum, IsNotEmpty, IsOptional, IsString, MaxLength, ValidateIf } from 
 
 export enum VerificationMethod {
   NATIONAL_ID_CARD = 'national_id_card',
-  HEALTH_INSURANCE_CARD = 'health_insurance_card',
-  PATIENT_CARD = 'patient_card',
-  PHONE_OTP = 'phone_otp',
-  MANUAL = 'manual',
+  BIRTH_CERTIFICATE = 'birth_certificate',
 }
 
 export enum VerificationStatus {
@@ -20,7 +17,7 @@ export class CreateIdentityVerificationDto {
   @IsEnum(VerificationMethod)
   verificationMethod: VerificationMethod;
 
-  @ApiProperty({ enum: VerificationStatus })
+  @ApiProperty({ enum: VerificationStatus })                                                                                                                                                                                                    
   @IsEnum(VerificationStatus)
   verificationStatus: VerificationStatus;
 

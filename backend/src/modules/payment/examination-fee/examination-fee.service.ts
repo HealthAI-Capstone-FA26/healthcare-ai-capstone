@@ -15,7 +15,7 @@ export class ExaminationFeeService {
 
   async create(dto: CreateExaminationFeeDto) {
     // Schema v2 không còn Department: bảng giá chỉ phân biệt theo feeType
-    // (standard | follow_up | online_booking) — mỗi feeType chỉ có 1 mức phí đang active.
+    // ('standard' cho walk_in & online | 'follow_up' cho lịch tái khám) — mỗi feeType chỉ có 1 mức phí đang active.
     const feeType = dto.feeType ?? 'standard';
     if (dto.isActive ?? true) {
       const existingActiveFee = await this.prisma.examinationFeeCatalog.findFirst({
@@ -65,7 +65,24 @@ export class ExaminationFeeService {
   }
 
   async update(feeId: string, dto: UpdateExaminationFeeDto) {
-    await this.findById(feeId);
+    const current = await this.findById(feeId);
+    const targetFeeType = dto.feeType ?? current.feeType;
+    const targetIsActive = dto.isActive ?? current.isActive;
+
+    if (targetIsActive) {
+      const existingActiveFee = await this.prisma.examinationFeeCatalog.findFirst({
+        where: {
+          feeType: targetFeeType,
+          isActive: true,
+          feeId: { not: feeId },
+        },
+      });
+      if (existingActiveFee) {
+        throw new ConflictException(
+          `Đã tồn tại phí khám loại '${targetFeeType}' đang hoạt động; hãy tạm ngưng phí hiện tại trước khi kích hoạt`,
+        );
+      }
+    }
 
     return this.prisma.examinationFeeCatalog.update({
       where: { feeId },
