@@ -5,7 +5,7 @@ import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 /**
  * 1 chỉ số kết quả (ResultValue). Đúng 1 trong 3 field valueNumeric / valueBoolean / valueText có giá trị, tuỳ
  * ResultParameter.dataType: numeric -> valueNumeric · boolean -> valueBoolean · text -> valueText ·
- * enum -> valueText (phải thuộc allowedValues). Service đối chiếu lại theo danh mục tham số (không tin client).
+ * Service đối chiếu lại theo danh mục tham số (không tin client).
  */
 export class LabResultValueDto {
     @ApiProperty({ description: 'ID tham số (ResultParameter) — phải thuộc dịch vụ của nhiệm vụ', format: 'uuid' })

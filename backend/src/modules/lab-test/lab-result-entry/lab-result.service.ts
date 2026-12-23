@@ -65,7 +65,7 @@ const RESULT_INCLUDE = {
  * VÒNG ĐỜI CHỐT KẾT QUẢ (áp dụng cho MỌI loại kết quả — máu, ECG, siêu âm, X-quang):
  *   1. NHẬP    POST /lab-tasks/:id/results (hoặc PATCH /lab-results/:id) -> bản nháp 'preliminary'. Task vẫn 'in_progress'.
  *              Detection + cảnh báo realtime chạy ngay sau mỗi lần lưu (event 'lab-result.submitted').
- *   2. COMPLETE POST /lab-results/:id/complete (KTV) -> kiểm đủ dữ liệu theo resultKind (máu: ĐỦ mọi chỉ số của panel) -> completedAt.
+ *   2. COMPLETE POST /lab-results/:id/complete (KTV) -> kiểm đủ dữ liệu theo resultKind (chỉ số: có ít nhất một giá trị) -> completedAt.
  *              Sửa nội dung sau Complete -> completedAt bị xoá, phải Complete lại.
  *   3. KÝ      POST /lab-results/:id/sign (đúng KTV đã Complete) -> xác thực mật khẩu (bcrypt, như ký đơn thuốc) -> signedAt +
  *              signatureHash (sha256 nội dung) -> resultStatus 'final' -> task 'completed' -> Order/Encounter tính lại.
@@ -74,8 +74,8 @@ const RESULT_INCLUDE = {
  * (DiagnosticProgressService tính từ trạng thái task — không đổi).
  *
  * Yêu cầu dữ liệu theo ServiceCatalog.resultKind: parametric (values) · image_report (findings/kết luận + hình hoặc lý do không có hình)
- * · waveform (ECG: findings hoặc đã có EcgRecording hoàn tất). XÉT NGHIỆM MÁU = 1 dịch vụ Full panel (BLOODFULL): bước Complete
- * yêu cầu đủ mọi chỉ số đang hoạt động của panel (assertBloodPanelComplete); bản nháp vẫn cho nhập thiếu.
+ * · waveform (ECG: findings hoặc đã có EcgRecording hoàn tất). XÉT NGHIỆM MÁU = 1 dịch vụ Full panel (BLOODFULL): danh mục chỉ số của panel
+ * là kho tham số để chọn nhập, KHÔNG bắt buộc đủ khi Complete.
  */
 @Injectable()
 export class LabResultService {
@@ -141,16 +141,6 @@ export class LabResultService {
                     }
                     resolved.valueBoolean = v.valueBoolean;
                     break;
-                case 'enum': {
-                    const allowed = this.extractAllowedValues(parameter.allowedValues);
-                    if (!v.valueText || (allowed.length > 0 && !allowed.includes(v.valueText))) {
-                        throw new BadRequestException(
-                            `Tham số '${parameter.parameterCode}' chỉ nhận một trong: ${allowed.join(', ') || '(chưa cấu hình)'}.`,
-                        );
-                    }
-                    resolved.valueText = v.valueText;
-                    break;
-                }
                 default: // text
                     if (!v.valueText) {
                         throw new BadRequestException(`Tham số '${parameter.parameterCode}' yêu cầu giá trị dạng chữ (valueText).`);
@@ -161,54 +151,8 @@ export class LabResultService {
         });
     }
 
-    /** allowedValues là JSON: mảng chuỗi, hoặc mảng object { value, label }. */
-    private extractAllowedValues(raw: Prisma.JsonValue | null): string[] {
-        if (!Array.isArray(raw)) return [];
-        return raw
-            .map((item) =>
-                typeof item === 'string' ? item : item && typeof item === 'object' && 'value' in item ? String((item as { value: unknown }).value) : null,
-            )
-            .filter((x): x is string => x !== null);
-    }
-
     private hasText(s?: string | null): boolean {
         return typeof s === 'string' && s.trim().length > 0;
-    }
-
-    /**
-     * Xét nghiệm máu (modality 'blood_test') là Full panel: muốn chốt 'final' phải có ĐỦ mọi chỉ số đang hoạt động
-     * (ResultParameter.isActive) của dịch vụ. 'preliminary' vẫn cho nhập thiếu. Không áp dụng cho ECG/echo/X-quang.
-     *
-     * @param existingResultId kết quả đã có (update/finalize) — các chỉ số đã lưu được tính là đã có.
-     * @param incomingParameterIds các chỉ số đang được nộp/sửa trong lần gọi này.
-     */
-    private async assertBloodPanelComplete(
-        service: { serviceId: string; modality: string },
-        existingResultId: string | null,
-        incomingParameterIds: string[],
-    ): Promise<void> {
-        if (service.modality !== 'blood_test') return;
-
-        const activeParams = await this.prisma.resultParameter.findMany({
-            where: { serviceId: service.serviceId, isActive: true },
-            select: { parameterId: true, parameterCode: true },
-            orderBy: { displayOrder: 'asc' },
-        });
-        if (activeParams.length === 0) return;
-
-        const have = new Set(incomingParameterIds);
-        if (existingResultId) {
-            const saved = await this.prisma.resultValue.findMany({ where: { resultId: existingResultId }, select: { parameterId: true } });
-            saved.forEach((v) => have.add(v.parameterId));
-        }
-
-        const missing = activeParams.filter((p) => !have.has(p.parameterId)).map((p) => p.parameterCode);
-        if (missing.length > 0) {
-            throw new BadRequestException(
-                `Kết quả xét nghiệm máu (Full panel) chỉ được Complete khi đủ ${activeParams.length} chỉ số. Còn thiếu ${missing.length}: ${missing.join(', ')}. ` +
-                `Có thể lưu nháp và bổ sung sau.`,
-            );
-        }
     }
 
     private assertTimes(dto: { performedAt?: string; resultedAt?: string }) {
@@ -498,7 +442,7 @@ export class LabResultService {
 
     /**
      * COMPLETE (KTV bấm "Hoàn tất/Lưu"): kiểm đủ dữ liệu theo resultKind rồi đóng dấu completedAt. CHƯA hoàn tất task — phải ký
-     * (POST /lab-results/:id/sign) mới chốt. Máu: đủ mọi chỉ số của panel. Hình ảnh: có hình hoặc noImageReason. Chỉ LAB_STAFF.
+     * (POST /lab-results/:id/sign) mới chốt. Chỉ số (gồm máu): cần ít nhất một giá trị. Hình ảnh: có hình hoặc noImageReason. Chỉ LAB_STAFF.
      */
     async completeResult(resultId: string, dto: CompleteLabResultDto, userId: string) {
         await this.actorRoleService.assertActorRole(userId, [ACTOR_ROLE.LAB_STAFF]);
@@ -520,7 +464,6 @@ export class LabResultService {
 
         if (service.resultKind === 'parametric') {
             if (result.values.length === 0) throw new BadRequestException('Chưa có chỉ số nào để Complete.');
-            await this.assertBloodPanelComplete(service, resultId, []);
         } else if (service.resultKind === 'image_report') {
             if (!hasNarrative) throw new BadRequestException('Báo cáo hình ảnh cần có mô tả hoặc kết luận trước khi Complete.');
             const hasImage = result.attachments.some((a) => IMAGE_FILE_TYPES.includes(a.fileType));

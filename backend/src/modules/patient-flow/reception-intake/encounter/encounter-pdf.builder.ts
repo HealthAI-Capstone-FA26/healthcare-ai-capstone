@@ -46,7 +46,7 @@ export interface EncounterPdfData {
             valueNumeric: { toString(): string } | null;
             valueBoolean: boolean | null;
             valueText: string | null;
-            parameter: { parameterName: string; parameterCode: string; unit: string | null; allowedValues?: unknown };
+            parameter: { parameterName: string; parameterCode: string; unit: string | null };
           }>;
         } | null;
       } | null;
@@ -531,17 +531,7 @@ export async function buildEncounterSummaryPdf(encounter: EncounterPdfData): Pro
       if (res && res.values.length > 0) {
         for (const v of res.values) {
           const rawText = v.valueText;
-          const allowed = Array.isArray(v.parameter.allowedValues) ? v.parameter.allowedValues : null;
-          const matchedOpt = allowed?.find((opt: any) =>
-            typeof opt === 'string' ? opt === rawText : opt?.value === rawText,
-          );
-          const mappedText = matchedOpt
-            ? typeof matchedOpt === 'string'
-              ? matchedOpt
-              : String(matchedOpt.label ?? matchedOpt.value ?? rawText)
-            : rawText === 'none'
-              ? 'Không'
-              : rawText;
+          const mappedText = rawText === 'none' ? 'Không' : rawText;
           const valStr =
             v.valueNumeric !== null && v.valueNumeric !== undefined
               ? v.valueNumeric.toString()

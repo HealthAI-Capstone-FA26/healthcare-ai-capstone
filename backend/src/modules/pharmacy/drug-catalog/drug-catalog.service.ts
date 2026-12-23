@@ -19,7 +19,6 @@ export class DrugCatalogService {
                 ? {
                       OR: [
                           { drugCode: { contains: keyword, mode: 'insensitive' } },
-                          { nationalListCode: { contains: keyword, mode: 'insensitive' } },
                           { drugName: { contains: keyword, mode: 'insensitive' } },
                           { genericName: { contains: keyword, mode: 'insensitive' } },
                       ],
