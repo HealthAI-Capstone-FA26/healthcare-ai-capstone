@@ -291,6 +291,8 @@ model Appointment {
   paymentProofUploadedAt DateTime? @map("payment_proof_uploaded_at")
   // true = lịch này đã được tính vào slot.bookedCount; chỉ khi true mới được trả chỗ lúc huỷ/đổi slot
   seatCounted            Boolean   @default(false) @map("seat_counted")
+  // Nháp dữ liệu tiếp đón tại quầy (chiefComplaint, identityVerification, consents) chờ áp dụng khi thu phí xong
+  pendingIntakeData      Json?     @map("pending_intake_data")
 
   patient          Patient?         @relation("AppointmentPatient", fields: [patientId], references: [patientId])
   suggestedPatient Patient?         @relation("AppointmentSuggestedPatient", fields: [suggestedPatientId], references: [patientId])

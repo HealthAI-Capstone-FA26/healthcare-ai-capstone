@@ -698,4 +698,38 @@ export class AppointmentService {
 
     return this.paymentService.createOnlinePrepayQr(appointmentId);
   }
+
+  /**
+   * PATCH /appointments/:id/intake-draft — Lưu (hoặc xóa khi null) nháp thông tin tiếp đón tại quầy
+   * (chiefComplaint, identityVerification, consents) để đồng bộ giữa máy Lễ tân và máy Thu ngân.
+   */
+  async saveIntakeDraft(
+    appointmentId: string,
+    intakeData: Record<string, unknown> | null | undefined,
+  ) {
+    const existing = await this.prisma.appointment.findUnique({
+      where: { appointmentId },
+      select: { appointmentId: true },
+    });
+    if (!existing) {
+      throw new NotFoundException('Lịch hẹn không tồn tại');
+    }
+
+    if (intakeData && JSON.stringify(intakeData).length > 512_000) {
+      throw new BadRequestException('Dữ liệu tiếp đón tạm vượt quá dung lượng cho phép');
+    }
+
+    return this.prisma.appointment.update({
+      where: { appointmentId },
+      data: {
+        pendingIntakeData: intakeData
+          ? (intakeData as Prisma.InputJsonValue)
+          : Prisma.DbNull,
+      },
+      select: {
+        appointmentId: true,
+        pendingIntakeData: true,
+      },
+    });
+  }
 }
