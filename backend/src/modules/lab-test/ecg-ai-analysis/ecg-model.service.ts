@@ -32,7 +32,6 @@ export class EcgModelService {
                 architecture: true,
                 inputSpec: true,
                 defaultThreshold: true,
-                evaluationMetrics: true,
                 deployedAt: true,
             },
         });

@@ -25,7 +25,6 @@ export class Icd10CatalogService {
                       OR: [
                           { icd10Code: { contains: query.search, mode: 'insensitive' } },
                           { icd10Name: { contains: query.search, mode: 'insensitive' } },
-                          { icd10NameVi: { contains: query.search, mode: 'insensitive' } },
                       ],
                   }
                 : {}),

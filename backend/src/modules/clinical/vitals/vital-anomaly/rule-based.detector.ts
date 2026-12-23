@@ -60,7 +60,6 @@ export class RuleBasedDetector implements VitalSignDetector {
 
     async detect(session: VitalSignSessionWithObservations): Promise<DetectionResult[]> {
         const dateOfBirth = session.encounter.patient.dateOfBirth;
-        const gender = session.encounter.patient.gender ?? null;
 
         if (!dateOfBirth) {
             throw new Error('Bệnh nhân chưa có ngày sinh, không thể xác định ngưỡng theo độ tuổi');
@@ -70,7 +69,7 @@ export class RuleBasedDetector implements VitalSignDetector {
         const results: DetectionResult[] = [];
 
         for (const obs of session.observations) {
-            const threshold = await findApplicableThreshold(this.prisma, obs.itemId, age, gender, session.measuredAt);
+            const threshold = await findApplicableThreshold(this.prisma, obs.itemId, age, session.measuredAt);
 
             if (!threshold) {
                 results.push({

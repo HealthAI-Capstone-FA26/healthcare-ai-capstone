@@ -72,7 +72,7 @@ export class VitalReferenceRangeService {
                 continue;
             }
 
-            const threshold = await findApplicableThreshold(this.prisma, item.itemId, age, patient.gender, measuredAt);
+            const threshold = await findApplicableThreshold(this.prisma, item.itemId, age, measuredAt);
             if (!threshold) continue; // Chỉ số chưa có ngưỡng cấu hình (VD: HEIGHT, WEIGHT) — bỏ qua.
 
             ranges.push({

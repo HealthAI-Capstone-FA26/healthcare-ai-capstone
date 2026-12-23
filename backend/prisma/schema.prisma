@@ -630,7 +630,6 @@ model VitalSignThreshold {
   itemId           String   @map("item_id") @db.Char(36)
   ageMin           Int?     @map("age_min")
   ageMax           Int?     @map("age_max")
-  gender           String?  @db.VarChar(10)
   minNormal        Decimal  @map("min_normal") @db.Decimal(10, 2)
   maxNormal        Decimal  @map("max_normal") @db.Decimal(10, 2)
   effectiveFrom    DateTime @map("effective_from") @db.Date
@@ -911,7 +910,6 @@ model ServiceCatalog {
   modality        String   @db.VarChar(20) // blood_test | ecg | xray | echo
   panelGroup      String?  @map("panel_group") @db.VarChar(50) // full_blood_panel (blood_test) | chest_xray | resting_ecg | tte ...
   resultKind      String   @map("result_kind") @db.VarChar(20) // parametric (blood/echo đo đạc) | waveform (ECG) | image_report (X-ray/echo)
-  specimenType    String?  @map("specimen_type") @db.VarChar(50) // blood: serum | plasma | whole_blood
   requiresFasting Boolean  @default(false) @map("requires_fasting") // lipid profile
   preparationNote String?  @map("preparation_note") @db.VarChar(255)
   price           Decimal  @db.Decimal(12, 2)
@@ -1020,8 +1018,7 @@ model ResultParameter {
   parameterName String  @map("parameter_name") @db.VarChar(100)
   loincCode     String? @map("loinc_code") @db.VarChar(20)
   unit          String? @db.VarChar(20)
-  dataType      String  @map("data_type") @db.VarChar(20) // numeric | boolean | text | enum
-  allowedValues Json?   @map("allowed_values") @db.JsonB // dataType = enum (vd: độ hở van 0-4)
+  dataType      String  @map("data_type") @db.VarChar(20) // numeric | boolean | text
   displayOrder  Int     @map("display_order")
   isActive      Boolean @default(true) @map("is_active")
 
@@ -1167,7 +1164,6 @@ model AiModelVersion {
   architecture      String?   @db.VarChar(100) // vd: LSTM-Autoencoder | 1D-CNN | Transformer
   inputSpec         Json?     @map("input_spec") @db.JsonB // {sampleRateHz, windowMs, strideMs, leads[]}
   defaultThreshold  Decimal?  @map("default_threshold") @db.Decimal(6, 5)
-  evaluationMetrics Json?     @map("evaluation_metrics") @db.JsonB // AUROC, sensitivity, specificity, dataset...
   artifactUrl       String?   @map("artifact_url") @db.VarChar(255)
   status            String    @default("candidate") @db.VarChar(20) // candidate | active | deprecated
   deployedAt        DateTime? @map("deployed_at")
@@ -1254,7 +1250,6 @@ model EcgAnomalyEvent {
 model Icd10Code {
   icd10Code    String   @id @map("icd10_code") @db.VarChar(10)
   icd10Name    String   @map("icd10_name") @db.VarChar(255)
-  icd10NameVi  String?  @map("icd10_name_vi") @db.VarChar(255)
   chapter      String?  @db.VarChar(100)
   isActive     Boolean  @default(true) @map("is_active")
 
@@ -1318,7 +1313,6 @@ model TreatmentConsultation {
 model DrugCatalog {
   drugId           String   @id @default(uuid()) @map("drug_id") @db.Char(36)
   drugCode         String   @unique @map("drug_code") @db.VarChar(30)
-  nationalListCode String?  @map("national_list_code") @db.VarChar(30) // mã trong Danh mục thuốc quốc gia
   drugName         String   @map("drug_name") @db.VarChar(255)
   genericName      String   @map("generic_name") @db.VarChar(255)
   strength         String   @db.VarChar(50)

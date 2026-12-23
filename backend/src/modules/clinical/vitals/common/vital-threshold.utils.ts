@@ -23,10 +23,9 @@ export async function findApplicableThreshold(
     prisma: PrismaService,
     itemId: string,
     age: number,
-    gender: string | null,
     measuredAt: Date,
 ): Promise<VitalSignThreshold | null> {
-    const thresholds = await prisma.vitalSignThreshold.findMany({
+    return prisma.vitalSignThreshold.findFirst({
         where: {
             itemId,
             isActive: true,
@@ -38,9 +37,4 @@ export async function findApplicableThreshold(
         },
         orderBy: { effectiveFrom: 'desc' },
     });
-
-    if (thresholds.length === 0) return null;
-
-    const genderMatch = gender ? thresholds.find((t) => t.gender === gender) : undefined;
-    return genderMatch ?? thresholds.find((t) => !t.gender) ?? thresholds[0];
 }

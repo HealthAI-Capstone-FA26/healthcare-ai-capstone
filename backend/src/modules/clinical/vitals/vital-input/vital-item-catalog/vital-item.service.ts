@@ -37,7 +37,6 @@ export class VitalItemService {
             orderBy: [
                 { item: { itemName: 'asc' } },
                 { ageMin: 'asc' },
-                { gender: 'asc' },
             ],
         });
 
@@ -51,7 +50,6 @@ export class VitalItemService {
             isCalculated: row.item.isCalculated,
             ageMin: row.ageMin,
             ageMax: row.ageMax,
-            gender: row.gender,
             minNormal: Number(row.minNormal),
             maxNormal: Number(row.maxNormal),
             effectiveFrom: row.effectiveFrom,
