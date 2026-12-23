@@ -679,9 +679,20 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
       expect(invoiceService.generate).not.toHaveBeenCalled();
     });
 
-    it('[A]: doctorId is required for a walk-in ticket', async () => {
-      await expect(service.done('t-1', { patientId: 'p' } as any, receptionist)).rejects.toThrow(BadRequestException);
-      expect(prisma.$transaction).not.toHaveBeenCalled();
+    it('[N]: doctorId is optional for a walk-in ticket -> auto-reserves an available slot in the window and saves doctorId = null', async () => {
+      const result = await service.done('t-1', { patientId: 'p' } as any, receptionist);
+
+      expect(seats['slot-1']).toMatchObject({ bookedCount: 4, status: 'free' });
+      expect(prisma.appointment.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({
+          bookingChannel: 'walk_in',
+          slotId: 'slot-1',
+          seatCounted: true,
+          doctorId: null,
+        }),
+      });
+      expect(result.appointment.doctorId).toBeNull();
+      expect(result.appointment.status).toBe('confirmed');
     });
 
     it('[N]: legacy ticket (no slotStartTime) keeps the old path: shift check by current time, no seat reserved, slotId null', async () => {

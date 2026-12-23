@@ -18,14 +18,14 @@ export interface BookableSlot {
   schedule: { status: string; doctorId: string };
 }
 
-export function assertSlotOpenForOnline(slot: BookableSlot | null, doctorId: string | null): asserts slot {
+export function assertSlotOpenForOnline(slot: BookableSlot | null, doctorId?: string | null): asserts slot {
   if (!slot || slot.status !== 'free' || slot.bookedCount >= slot.capacity) {
     throw new BadRequestException('Slot không tồn tại hoặc đã hết chỗ');
   }
   if (slot.schedule.status === 'cancelled') {
     throw new BadRequestException('Lịch làm việc của bác sĩ đã bị huỷ, vui lòng chọn khung giờ khác');
   }
-  if (slot.schedule.doctorId !== doctorId) {
+  if (doctorId && slot.schedule.doctorId !== doctorId) {
     throw new BadRequestException('Slot không thuộc bác sĩ đã chọn');
   }
   if (slot.slotStartTime.getTime() - getHospitalWallClockNow().getTime() < ONLINE_BOOKING_CLOSE_MS) {
