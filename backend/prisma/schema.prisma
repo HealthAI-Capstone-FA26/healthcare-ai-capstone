@@ -149,6 +149,9 @@ model SecuritySetting {
   maxSessionHours      Int      @map("max_session_hours")
   maxLoginAttempts     Int      @map("max_login_attempts")
   lockoutDurationMins  Int      @map("lockout_duration_mins")
+  // Chỗ extra cho walk-in: tối đa k vé/ngày (toàn phòng khám); extraSlotBlock = true là khoá (không cấp vé extra mới)
+  extraSlotCapacity    Int      @default(0) @map("extra_slot_capacity")
+  extraSlotBlock       Boolean  @default(true) @map("extra_slot_block")
   updatedAt            DateTime @updatedAt @map("updated_at")
   updatedBy            String   @map("updated_by") @db.Char(36)
 
@@ -408,6 +411,8 @@ model QueueTicket {
   // Walk-in: khung giờ (giờ bệnh viện "UTC giả", trùng AppointmentSlot.slotStartTime) mà vé được cấp.
   // null với vé cũ tạo trước migration -> đi đường cũ trong done()
   slotStartTime DateTime? @map("slot_start_time")
+  // true: vé walk-in dùng chỗ extra (không tính vào chỗ thường của khung, giữ chỗ vượt capacity khi done)
+  isExtraSlot   Boolean   @default(false) @map("is_extra_slot")
 
   appointment Appointment? @relation(fields: [appointmentId], references: [appointmentId], onDelete: SetNull)
 
@@ -415,6 +420,22 @@ model QueueTicket {
   @@index([ticketDate, status])
   @@index([ticketDate, slotStartTime, status])
   @@map("queue_tickets")
+}
+
+// Phân bổ chỗ extra walk-in cho từng khung giờ trong ngày (tổng allocatedCount trong ngày <= security_settings.extra_slot_capacity).
+model ExtraSlotAllocation {
+  allocationId   String   @id @default(uuid()) @map("allocation_id") @db.Char(36)
+  workDate       DateTime @map("work_date") @db.Date
+  slotStartTime  DateTime @map("slot_start_time")
+  allocatedCount Int      @default(0) @map("allocated_count")
+  isLocked       Boolean  @default(false) @map("is_locked")
+  updatedBy      String?  @map("updated_by") @db.Char(36)
+  createdAt      DateTime @default(now()) @map("created_at")
+  updatedAt      DateTime @updatedAt @map("updated_at")
+
+  @@unique([workDate, slotStartTime])
+  @@index([workDate])
+  @@map("extra_slot_allocations")
 }
 
 model ReceptionCheckin {

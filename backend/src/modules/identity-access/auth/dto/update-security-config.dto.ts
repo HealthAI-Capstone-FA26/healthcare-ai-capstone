@@ -1,5 +1,5 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
-import { IsInt, IsOptional, Max, Min } from 'class-validator';
+import { IsBoolean, IsInt, IsOptional, Max, Min } from 'class-validator';
 
 /**
  * Dùng cho: PATCH /admin/security-settings
@@ -67,4 +67,22 @@ export class UpdateSecurityConfigDto {
     @Min(0, { message: 'lockoutDurationMins phải >= 0' })
     @Max(1440, { message: 'lockoutDurationMins phải <= 1440 (24 giờ)' })
     lockoutDurationMins?: number;
+
+    @ApiPropertyOptional({
+        description: 'Số chỗ extra mỗi ngày cho bệnh nhân walk-in (tính chung toàn phòng khám, dùng ở mọi khung giờ)',
+        example: 5,
+        minimum: 0,
+    })
+    @IsOptional()
+    @IsInt({ message: 'extraSlotCapacity phải là số nguyên' })
+    @Min(0, { message: 'extraSlotCapacity phải >= 0' })
+    extraSlotCapacity?: number;
+
+    @ApiPropertyOptional({
+        description: 'Khoá chỗ extra walk-in: true = khoá (không cấp vé extra mới), false = mở. Vé đã cấp vẫn được khám',
+        example: false,
+    })
+    @IsOptional()
+    @IsBoolean({ message: 'extraSlotBlock phải là boolean' })
+    extraSlotBlock?: boolean;
 }
