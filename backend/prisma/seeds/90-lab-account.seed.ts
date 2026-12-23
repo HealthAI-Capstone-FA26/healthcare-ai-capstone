@@ -114,33 +114,67 @@ export async function seedLabAccount(prisma: PrismaService | PrismaClient): Prom
         phoneNumber: '0900000001',
     });
 
-    // 3. Tài khoản DOCTOR: doctor@gmail.com / Password123@
-    const doctorUser = await upsertAccount({
-        email: 'doctor@gmail.com',
-        passwordHash: defaultPasswordHash,
-        roleCode: ACTOR_ROLE.DOCTOR,
-        fullName: 'BS.CKII Nguyễn Văn Tim',
-        phoneNumber: '0900000002',
-    });
-
-    await prisma.doctor.upsert({
-        where: { userId: doctorUser.userId },
-        update: {
-            fullName: 'BS.CKII Nguyễn Văn Tim',
-            title: 'BS.CKII',
-            specialization: 'general_cardiology',
-            isActive: true,
-        },
-        create: {
-            userId: doctorUser.userId,
+    // 3. Tài khoản DOCTOR (3 bác sĩ để xoay ca 2/3 ca phủ đủ cả 3 ca/ngày): Password123@
+    const doctorSeeds = [
+        {
+            email: 'doctor@gmail.com',
             doctorCode: 'DOC-001',
             fullName: 'BS.CKII Nguyễn Văn Tim',
             title: 'BS.CKII',
             licenseNumber: 'CCHN-TIM-001',
             specialization: 'general_cardiology',
-            isActive: true,
+            phoneNumber: '0900000002',
         },
-    });
+        {
+            email: 'doctor2@gmail.com',
+            doctorCode: 'DOC-002',
+            fullName: 'BS.CKI Lê Thị Mạch',
+            title: 'BS.CKI',
+            licenseNumber: 'CCHN-TIM-002',
+            specialization: 'interventional_cardiology',
+            phoneNumber: '0900000012',
+        },
+        {
+            email: 'doctor3@gmail.com',
+            doctorCode: 'DOC-003',
+            fullName: 'ThS.BS Phạm Minh Huyết',
+            title: 'ThS.BS',
+            licenseNumber: 'CCHN-TIM-003',
+            specialization: 'electrophysiology',
+            phoneNumber: '0900000013',
+        },
+    ];
+
+    const doctorUsers: { email: string }[] = [];
+    for (const doc of doctorSeeds) {
+        const docUser = await upsertAccount({
+            email: doc.email,
+            passwordHash: defaultPasswordHash,
+            roleCode: ACTOR_ROLE.DOCTOR,
+            fullName: doc.fullName,
+            phoneNumber: doc.phoneNumber,
+        });
+        doctorUsers.push({ email: docUser.email });
+
+        await prisma.doctor.upsert({
+            where: { userId: docUser.userId },
+            update: {
+                fullName: doc.fullName,
+                title: doc.title,
+                specialization: doc.specialization,
+                isActive: true,
+            },
+            create: {
+                userId: docUser.userId,
+                doctorCode: doc.doctorCode,
+                fullName: doc.fullName,
+                title: doc.title,
+                licenseNumber: doc.licenseNumber,
+                specialization: doc.specialization,
+                isActive: true,
+            },
+        });
+    }
 
     // 4. Tài khoản RECEPTIONIST: receptionist@gmail.com / Password123@
     const receptionistUser = await upsertAccount({
@@ -151,51 +185,86 @@ export async function seedLabAccount(prisma: PrismaService | PrismaClient): Prom
         phoneNumber: '0900000003',
     });
 
-    // 5. Tài khoản NURSE: nurse@gmail.com / Password123@
-    const nurseUser = await upsertAccount({
-        email: 'nurse@gmail.com',
-        passwordHash: defaultPasswordHash,
-        roleCode: ACTOR_ROLE.NURSE,
-        fullName: 'ĐD. Trần Thị Điều Dưỡng',
-        phoneNumber: '0900000004',
-    });
+    // 5. Tài khoản NURSE (3 điều dưỡng): Password123@
+    const nurseSeeds = [
+        { email: 'nurse@gmail.com', fullName: 'ĐD. Trần Thị Điều Dưỡng', phoneNumber: '0900000004' },
+        { email: 'nurse2@gmail.com', fullName: 'ĐD. Lê Thị Minh Thư', phoneNumber: '0900000014' },
+        { email: 'nurse3@gmail.com', fullName: 'ĐD. Phạm Hoàng Nam', phoneNumber: '0900000015' },
+    ];
+    const nurseUsers: { email: string }[] = [];
+    for (const n of nurseSeeds) {
+        const nu = await upsertAccount({
+            email: n.email,
+            passwordHash: defaultPasswordHash,
+            roleCode: ACTOR_ROLE.NURSE,
+            fullName: n.fullName,
+            phoneNumber: n.phoneNumber,
+        });
+        nurseUsers.push({ email: nu.email });
+    }
 
-    // 6. Tài khoản LAB_STAFF: lab@gmail.com / Password123@
-    const labUser = await upsertAccount({
-        email: 'lab@gmail.com',
-        passwordHash: defaultPasswordHash,
-        roleCode: ACTOR_ROLE.LAB_STAFF,
-        fullName: 'KTV. Trương Lê Danh Thái',
-        phoneNumber: '0900000005',
-    });
+    // 6. Tài khoản LAB_STAFF (3 KTV) & phân công phòng CLS: Password123@
+    await seedDiagnosticRooms(db);
+    const allRooms = await prisma.diagnosticRoom.findMany();
+    const roomByCode = new Map(allRooms.map((r) => [r.diagnosticRoomCode, r.diagnosticRoomId]));
 
-    // Đảm bảo phòng Xét nghiệm Máu (BLOOD-LAB) tồn tại và gán KTV
-    const bloodLabRoom = await prisma.diagnosticRoom.upsert({
-        where: { diagnosticRoomCode: 'BLOOD-LAB' },
-        update: {},
-        create: {
-            diagnosticRoomCode: 'BLOOD-LAB',
-            diagnosticRoomName: 'Phòng Xét nghiệm Máu (Blood Test Lab)',
-            modality: 'blood_test',
-            location: 'Tầng 1 - Khu Xét nghiệm - Phòng 105',
-            isActive: true,
+    const labSeeds = [
+        {
+            email: 'lab@gmail.com',
+            fullName: 'KTV. Trương Lê Danh Thái',
+            phoneNumber: '0900000005',
+            rooms: [{ code: 'BLOOD-LAB', isPrimary: true }],
         },
-    });
+        {
+            email: 'lab2@gmail.com',
+            fullName: 'KTV. Nguyễn Minh Khoa',
+            phoneNumber: '0900000016',
+            rooms: [
+                { code: 'ECG-ROOM', isPrimary: true },
+                { code: 'ECHO-ROOM', isPrimary: false },
+            ],
+        },
+        {
+            email: 'lab3@gmail.com',
+            fullName: 'KTV. Trần Thị Thảo Vy',
+            phoneNumber: '0900000017',
+            rooms: [
+                { code: 'XRAY-ROOM', isPrimary: true },
+                { code: 'ECHO-ROOM', isPrimary: false },
+            ],
+        },
+    ];
 
-    await prisma.diagnosticStaffRoomAssignment.upsert({
-        where: {
-            userId_diagnosticRoomId: {
-                userId: labUser.userId,
-                diagnosticRoomId: bloodLabRoom.diagnosticRoomId,
-            },
-        },
-        update: { isPrimary: true },
-        create: {
-            userId: labUser.userId,
-            diagnosticRoomId: bloodLabRoom.diagnosticRoomId,
-            isPrimary: true,
-        },
-    });
+    const labUsers: { email: string }[] = [];
+    for (const lab of labSeeds) {
+        const lu = await upsertAccount({
+            email: lab.email,
+            passwordHash: defaultPasswordHash,
+            roleCode: ACTOR_ROLE.LAB_STAFF,
+            fullName: lab.fullName,
+            phoneNumber: lab.phoneNumber,
+        });
+        labUsers.push({ email: lu.email });
+
+        for (const r of lab.rooms) {
+            const diagnosticRoomId = roomByCode.get(r.code);
+            if (!diagnosticRoomId) continue;
+            await prisma.diagnosticStaffRoomAssignment.upsert({
+                where: {
+                    userId_diagnosticRoomId: {
+                        userId: lu.userId,
+                        diagnosticRoomId,
+                    },
+                },
+                update: { isPrimary: r.isPrimary },
+                create: {
+                    userId: lu.userId,
+                    diagnosticRoomId,
+                    isPrimary: r.isPrimary,
+                },
+            });
+        }
+    }
 
     // 7. Tài khoản PATIENT mẫu: patient@gmail.com / Password123@
     const patientUser = await upsertAccount({
@@ -230,10 +299,10 @@ export async function seedLabAccount(prisma: PrismaService | PrismaClient): Prom
 
     console.log('Seeded all accounts successfully:', {
         admin: adminUser.email,
-        doctor: doctorUser.email,
+        doctors: doctorUsers.map((d) => d.email),
         receptionist: receptionistUser.email,
-        nurse: nurseUser.email,
-        lab: labUser.email,
+        nurses: nurseUsers.map((n) => n.email),
+        labs: labUsers.map((l) => l.email),
         patient: patientUser.email,
     });
 }
