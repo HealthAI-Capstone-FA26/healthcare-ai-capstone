@@ -181,7 +181,6 @@ export async function seedVitalSignThresholds(prisma: PrismaService) {
                 itemId: t.itemId,
                 ageMin: t.ageMin,
                 ageMax: t.ageMax,
-                gender: null,
                 minNormal: t.minNormal,
                 maxNormal: t.maxNormal,
                 effectiveFrom,
