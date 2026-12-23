@@ -14,6 +14,7 @@ import { CreateAppointmentDto } from './dto/create-appointment.dto';
 import { FindAppointmentsQueryDto } from './dto/find-appointments-query.dto';
 import { CancelAppointmentDto } from './dto/cancel-appointment.dto';
 import { RescheduleAppointmentDto } from './dto/reschedule-appointment.dto';
+import { SaveIntakeDraftDto } from './dto/save-intake-draft.dto';
 import { CheckInAppointmentDto } from './dto/check-in-appointment.dto';
 import { ChangeStuckPaymentSlotDto } from './dto/change-stuck-payment-slot.dto';
 import { RejectStuckPaymentDto } from './dto/reject-stuck-payment.dto';
@@ -193,6 +194,16 @@ export class AppointmentController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.appointmentService.cancel(id, dto, user);
+  }
+
+  @Patch(':id/intake-draft')
+  @UseGuards(JwtAuthGuard, PermissionsGuard)
+  @RequirePermissions(`${Resource.APPOINTMENT}:${Action.UPDATE}:${Scope.ALL}`)
+  @ApiOperation({
+    summary: 'Lưu hoặc xóa nháp dữ liệu tiếp đón tại quầy (đồng bộ giữa máy Lễ tân và máy Thu ngân)',
+  })
+  saveIntakeDraft(@Param('id') id: string, @Body() dto: SaveIntakeDraftDto) {
+    return this.appointmentService.saveIntakeDraft(id, dto.intakeData ?? null);
   }
 
   @Patch(':id/reschedule')
