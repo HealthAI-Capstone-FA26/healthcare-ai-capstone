@@ -54,6 +54,8 @@ describe('GuestAppointmentService (đặt lịch trả trước, không OTP)', (
       prisma,
       { getClient: () => redis } as any,
       { get: () => 'test-secret' } as any,
+      { sendGuestAppointmentOtpMail: jest.fn() } as any,
+      { upsert: jest.fn(), find: jest.fn(), delete: jest.fn(), incrementAttempts: jest.fn() } as any,
       patientService,
       paymentService,
     );
@@ -71,6 +73,14 @@ describe('GuestAppointmentService (đặt lịch trả trước, không OTP)', (
     expect(res).toMatchObject({ status: 'pending', seatCounted: false, patientId: 'pat-new' });
     expect(res.accessToken).toEqual(expect.any(String));
     expect(redis.set).toHaveBeenCalledWith('booking-email:apt-01', 'guest@mail.vn', 'EX', expect.any(Number));
+  });
+
+  it('đặt lịch guest không chọn doctorId -> lưu doctorId = null, vẫn tạo lịch và QR bình thường', async () => {
+    const { doctorId: _omitted, ...dtoNoDoctor } = dto;
+    const res = await service.book(dtoNoDoctor);
+
+    expect(res).toMatchObject({ status: 'pending', seatCounted: false, doctorId: null, slotId: 'slot-01' });
+    expect(res.accessToken).toEqual(expect.any(String));
   });
 
   it('CCCD + họ tên khớp (khác hoa thường, thừa khoảng trắng) -> gắn hồ sơ cũ, không ghi đè', async () => {

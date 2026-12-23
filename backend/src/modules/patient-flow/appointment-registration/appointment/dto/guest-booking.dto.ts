@@ -51,12 +51,14 @@ export class GuestBookingDto {
   @IsEnum(PatientGender)
   gender: PatientGender;
 
-  @ApiProperty({
-    description: 'Bác sĩ được chọn để đặt lịch; slot phải thuộc bác sĩ này',
+  @ApiPropertyOptional({
+    description:
+      'Bác sĩ được chọn để đặt lịch (tuỳ chọn); nếu chọn thì slot phải thuộc bác sĩ này. Nếu bỏ trống, hệ thống sẽ tự điều phối bác sĩ khi vào hàng đợi khám.',
     example: '8b7e2f7d-3a2a-4f5f-8f0c-123456789abc',
   })
+  @IsOptional()
   @IsUUID()
-  doctorId: string;
+  doctorId?: string;
 
   @ApiProperty()
   @IsUUID()

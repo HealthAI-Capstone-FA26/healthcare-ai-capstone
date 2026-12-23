@@ -5,10 +5,13 @@ import { CreatePatientDto } from '../../patient/dto/create-patient.dto';
 import { AppointmentPriority } from '../../appointment/dto/create-appointment.dto';
 
 export class ServeQueueTicketDto {
-  // Bắt buộc với ticket walk-in (at_hospital): lễ tân chọn bác sĩ trong danh sách
-  // GET /queue-tickets/:id/available-doctors của khung giờ trên vé. Ticket đã gắn appointment (vé cũ) thì
-  // service dùng bác sĩ trên appointment (xem QueueTicketService.done).
-  @ApiPropertyOptional({ description: 'Bác sĩ trong danh sách available-doctors của vé (bắt buộc với vé walk-in)' })
+  // Tuỳ chọn với ticket walk-in (at_hospital): lễ tân có thể chọn bác sĩ trong danh sách
+  // GET /queue-tickets/:id/available-doctors của khung giờ trên vé, hoặc bỏ trống để hệ thống
+  // tự giữ chỗ 1 slot còn trống trong khung và điều phối bác sĩ theo Round-Robin ở doctor queue.
+  @ApiPropertyOptional({
+    description:
+      'Bác sĩ trong danh sách available-doctors của vé (tuỳ chọn; nếu bỏ trống sẽ điều phối tự động ở hàng đợi bác sĩ)',
+  })
   @IsOptional()
   @IsUUID()
   doctorId?: string;

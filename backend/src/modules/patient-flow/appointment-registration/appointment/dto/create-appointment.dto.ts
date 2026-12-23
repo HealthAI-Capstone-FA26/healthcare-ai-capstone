@@ -13,9 +13,13 @@ export class CreateAppointmentDto {
   @IsUUID()
   patientId: string;
 
-  @ApiProperty()
+  @ApiPropertyOptional({
+    description:
+      'Bác sĩ được chọn để đặt lịch (tuỳ chọn). Nếu không chọn, hệ thống sẽ tự điều phối bác sĩ khi vào hàng đợi khám.',
+  })
+  @IsOptional()
   @IsUUID()
-  doctorId: string;
+  doctorId?: string;
 
   @ApiProperty()
   @IsUUID()
