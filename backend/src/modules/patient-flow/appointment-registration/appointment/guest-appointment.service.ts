@@ -230,7 +230,7 @@ export class GuestAppointmentService {
           bookingChannel: 'online',
           status: AppointmentStatus.PENDING,
           patientId: patient.patientId,
-          doctorId: dto.doctorId,
+          doctorId: dto.doctorId ?? null,
           slotId: dto.slotId,
           bookedByUserId: null,
           appointmentDate: slotStartTime,

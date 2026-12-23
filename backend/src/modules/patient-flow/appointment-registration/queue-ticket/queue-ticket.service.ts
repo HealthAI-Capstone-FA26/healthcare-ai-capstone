@@ -1099,24 +1099,21 @@ export class QueueTicketService {
       );
     }
 
-    // Walk-in: lễ tân bắt buộc chọn bác sĩ (dto.doctorId). Ticket đã gắn appointment (đường cũ) dùng bác sĩ
-    // trên appointment.
-    const doctorId = appointment?.doctorId ?? dto.doctorId;
-    if (!doctorId) {
-      throw new BadRequestException(
-        'Cần cung cấp doctorId (bác sĩ trong danh sách available-doctors của vé) khi tiếp nhận',
-      );
-    }
+    // Walk-in: lễ tân có thể chọn bác sĩ (dto.doctorId) hoặc bỏ trống (doctorId = null -> điều phối Round-Robin
+    // ở doctor queue sau khi đo sinh hiệu). Ticket đã gắn appointment (đường cũ) ưu tiên bác sĩ trên appointment.
+    const doctorId = appointment?.doctorId ?? dto.doctorId ?? null;
 
-    const doctor = await this.prisma.doctor.findUnique({ where: { doctorId } });
-    if (!doctor) {
-      throw new NotFoundException('Không tìm thấy bác sĩ');
-    }
+    if (doctorId) {
+      const doctor = await this.prisma.doctor.findUnique({ where: { doctorId } });
+      if (!doctor) {
+        throw new NotFoundException('Không tìm thấy bác sĩ');
+      }
 
-    // Đường cũ (vé không có khung giờ): bác sĩ phải đang có DoctorSchedule active đúng khung giờ hiện tại.
-    // Vé walk-in mới thì bác sĩ được kiểm tra theo khung giờ trên vé ở trong transaction bên dưới.
-    if (!windowStart) {
-      await this.assertDoctorOnActiveShift(doctorId);
+      // Đường cũ (vé không có khung giờ): bác sĩ phải đang có DoctorSchedule active đúng khung giờ hiện tại.
+      // Vé walk-in mới thì bác sĩ được kiểm tra theo khung giờ trên vé ở trong transaction bên dưới.
+      if (!windowStart) {
+        await this.assertDoctorOnActiveShift(doctorId);
+      }
     }
 
     // Sinh mã ngoài transaction (giống cách AppointmentService làm), chỉ cần cho nhánh walk-in.
@@ -1126,29 +1123,56 @@ export class QueueTicketService {
       let currentAppointment: Appointment | null = appointment;
 
       if (!currentAppointment) {
-        // Walk-in có khung giờ: bác sĩ phải nằm trong available-doctors của khung đó, rồi giữ chỗ NGUYÊN TỬ
-        // trước khi tạo gì khác (hết chỗ -> ném lỗi và rollback toàn bộ transaction).
+        // Walk-in có khung giờ: giữ chỗ NGUYÊN TỬ trong khung giờ trên vé trước khi tạo gì khác
+        // (hết chỗ -> ném lỗi và rollback toàn bộ transaction).
+        // - Nếu lễ tân chọn bác sĩ -> kiểm tra đúng bác sĩ đó còn chỗ và giữ chỗ slot của họ.
+        // - Nếu không chọn bác sĩ -> tự chọn 1 slot còn chỗ nhiều nhất trong khung để giữ chỗ capacity,
+        //   nhưng giữ appointment.doctorId = null để doctor queue điều phối Round-Robin.
         let reservedSlot: { slotId: string; slotStartTime: Date } | null = null;
         if (windowStart) {
           const available = ticket.isExtraSlot
             ? await this.listExtraSlotsForWindow(tx, windowStart)
             : await this.listAvailableSlotsForWindow(tx, windowStart);
-          const target = available.find((a) => a.doctorId === doctorId);
-          if (!target) {
-            throw new ConflictException(
-              'Bác sĩ này không còn chỗ trong khung giờ của số thứ tự, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
-            );
+
+          if (doctorId) {
+            const target = available.find((a) => a.doctorId === doctorId);
+            if (!target) {
+              throw new ConflictException(
+                'Bác sĩ này không còn chỗ trong khung giờ của số thứ tự, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
+              );
+            }
+            // Vé extra giữ chỗ được vượt capacity; không phụ thuộc cấu hình hiện tại (vé đã cấp vẫn được khám dù đã khoá/giảm k).
+            const reserved = ticket.isExtraSlot
+              ? await reserveExtraSlotSeat(tx, target.slotId)
+              : await reserveSlotSeat(tx, target.slotId);
+            if (!reserved) {
+              throw new ConflictException(
+                'Slot của bác sĩ vừa hết chỗ, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
+              );
+            }
+            reservedSlot = { slotId: target.slotId, slotStartTime: windowStart };
+          } else {
+            const candidates = [...available].sort((a, b) => b.remainingSeats - a.remainingSeats);
+            if (candidates.length === 0) {
+              throw new ConflictException(
+                'Không còn bác sĩ nào còn chỗ trong khung giờ của số thứ tự, vui lòng huỷ số để bốc lại ở khung giờ khác',
+              );
+            }
+            for (const candidate of candidates) {
+              const reserved = ticket.isExtraSlot
+                ? await reserveExtraSlotSeat(tx, candidate.slotId)
+                : await reserveSlotSeat(tx, candidate.slotId);
+              if (reserved) {
+                reservedSlot = { slotId: candidate.slotId, slotStartTime: windowStart };
+                break;
+              }
+            }
+            if (!reservedSlot) {
+              throw new ConflictException(
+                'Các slot trong khung giờ của số thứ tự vừa hết chỗ, vui lòng huỷ số để bốc lại ở khung giờ khác',
+              );
+            }
           }
-          // Vé extra giữ chỗ được vượt capacity; không phụ thuộc cấu hình hiện tại (vé đã cấp vẫn được khám dù đã khoá/giảm k).
-          const reserved = ticket.isExtraSlot
-            ? await reserveExtraSlotSeat(tx, target.slotId)
-            : await reserveSlotSeat(tx, target.slotId);
-          if (!reserved) {
-            throw new ConflictException(
-              'Slot của bác sĩ vừa hết chỗ, vui lòng chọn bác sĩ khác trong danh sách available-doctors hoặc huỷ số để bốc lại ở khung giờ khác',
-            );
-          }
-          reservedSlot = { slotId: target.slotId, slotStartTime: windowStart };
         }
 
         // [MỚI] Tạo ngầm patient (nếu là BN mới) + appointment walk_in trong cùng transaction với done.

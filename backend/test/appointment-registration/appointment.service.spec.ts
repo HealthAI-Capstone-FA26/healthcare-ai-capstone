@@ -78,6 +78,23 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       expect(slots['slot-01'].bookedCount).toBe(0);
     });
 
+    it('UTCID01b [N]: tạo lịch online không chọn doctorId -> lưu doctorId = null', async () => {
+      setSlot({ capacity: 2, bookedCount: 0 });
+      const dtoNoDoctor: any = { patientId: 'pat-01', slotId: 'slot-01', reasonForVisit: 'Đau ngực' };
+
+      const result = await service.createOnline(dtoNoDoctor, user);
+
+      expect(result).toMatchObject({
+        status: 'pending',
+        bookingChannel: 'online',
+        patientId: 'pat-01',
+        doctorId: null,
+        slotId: 'slot-01',
+        seatCounted: false,
+      });
+      expect(paymentService.startOnlinePrepay).toHaveBeenCalledWith('apt-01');
+    });
+
     it('UTCID03 [A]: throws NotFoundException when patient profile does not exist', async () => {
       prisma.patient.findUnique.mockResolvedValue(null);
 
