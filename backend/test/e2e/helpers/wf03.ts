@@ -234,11 +234,34 @@ export async function orderDiagnostics(
     token: signToken(app, { userId: doctorRow.userId, email: doctorRow.user.email }),
   };
 
-  // --- WF-02: chẩn đoán ban đầu (tự bắt đầu khám: waiting_for_doctor -> in_progress) + chỉ định CLS
+  // --- WF-02: bắt đầu khám -> lưu phiếu khám lâm sàng -> chẩn đoán ban đầu -> hoàn tất khám lâm sàng -> chỉ định CLS
   const http = client(app, doctor.token);
+  expectSuccess(
+    await http.post(`/doctor-examination/encounters/${reg.encounterId}/start`, {}),
+    'start clinical examination',
+  );
+  expectSuccess(
+    await http.post(`/doctor-examination/encounters/${reg.encounterId}/clinical-examination`, {
+      patientPosition: 'Nằm ngửa, đầu cao 30 độ',
+      inspectionFindings: 'Lồng ngực cân đối, không tuần hoàn bàng hệ.',
+      palpationFindings: 'Mỏm tim ở khoang liên sườn V đường trung đòn trái.',
+      percussionFindings: 'Diện đục của tim trong giới hạn bình thường.',
+      auscultationFindings: 'T1, T2 đều rõ, không tiếng thổi bệnh lý.',
+      clinicalNotes: 'Khám lâm sàng tim mạch (E2E WF-03/WF-04).',
+    }),
+    'save clinical examination',
+  );
   const diagnosis = expectSuccess(
-    await http.post(`/doctor-examination/encounters/${reg.encounterId}/diagnoses`, { icd10Code: 'I20.9' }),
+    await http.post(`/doctor-examination/encounters/${reg.encounterId}/diagnoses`, {
+      icd10Code: 'I20.9',
+      diagnosisType: 'initial',
+      isPrimary: true,
+    }),
     'initial diagnosis',
+  );
+  expectSuccess(
+    await http.post(`/doctor-examination/encounters/${reg.encounterId}/clinical-examination/complete`, {}),
+    'complete clinical examination',
   );
 
   const items: { serviceId: string }[] = [];
@@ -398,7 +421,7 @@ function midpoint(row: ThresholdRow): number {
 }
 
 /**
- * Dựng bộ chỉ số cho TOÀN BỘ tham số active của dịch vụ máu (đủ Full panel để doctor có thể chốt 'final').
+ * Dựng bộ chỉ số cho các tham số active của dịch vụ máu.
  * Giá trị lấy từ chính bảng ngưỡng seed theo tuổi/giới của bệnh nhân (cùng luật chọn dòng của ResultThresholdResolver):
  * mặc định 'normal'; tham số có mã khớp `critical` (vd. HGB) lấy giá trị trong dòng 'critical'.
  */
@@ -411,11 +434,6 @@ export function buildBloodValues(
   let criticalParameterId = '';
   const values = params.map((p) => {
     if (p.dataType === 'boolean') return { parameterId: p.parameterId, valueBoolean: false };
-    if (p.dataType === 'enum') {
-      const allowed: any[] = Array.isArray(p.allowedValues) ? p.allowedValues : [];
-      const first = allowed[0];
-      return { parameterId: p.parameterId, valueText: typeof first === 'string' ? first : String(first?.value ?? 'normal') };
-    }
     if (p.dataType !== 'numeric') return { parameterId: p.parameterId, valueText: 'normal' };
 
     const all: ThresholdRow[] = (p.thresholds ?? []).filter((r: ThresholdRow) => r.isActive !== false);

@@ -103,8 +103,9 @@ describe('DiagnosisConclusionService - Function 19: create', () => {
         expect(mockPrismaService.encounter.findUnique).toHaveBeenCalledWith({ where: { encounterId } });
         expect(mockIcd10CatalogService.getByCode).toHaveBeenCalledWith('I21.0');
         expect(mockTx.diagnosis.findFirst).toHaveBeenCalledWith({
-            where: { encounterId, diagnosisType: 'final', icd10Code: 'I21.0' },
-            select: { diagnosisId: true },
+            where: { encounterId, diagnosisType: 'final' },
+            orderBy: [{ isPrimary: 'desc' }, { diagnosedAt: 'desc' }, { createdAt: 'desc' }],
+            select: { diagnosisId: true, icd10Code: true },
         });
         expect(mockTx.diagnosis.updateMany).not.toHaveBeenCalled();
         expect(mockTx.diagnosis.create).toHaveBeenCalledWith({
@@ -209,11 +210,11 @@ describe('DiagnosisConclusionService - Function 19: create', () => {
         };
 
         mockIcd10CatalogService.getByCode.mockResolvedValue(activeIcd10);
-        mockTx.diagnosis.findFirst.mockResolvedValue({ diagnosisId: 'diag-existing-001' });
+        mockTx.diagnosis.findFirst.mockResolvedValue({ diagnosisId: 'diag-existing-001', icd10Code: 'I21.0' });
 
         await expect(service.create(encounterId, dto, currentUserId)).rejects.toThrow(ConflictException);
         await expect(service.create(encounterId, dto, currentUserId)).rejects.toThrow(
-            'Lượt khám đã có chẩn đoán chính thức mã I21.0 (diag-existing-001).',
+            'Lượt khám đã có chẩn đoán chính thức gần nhất mã I21.0 (diag-existing-001).',
         );
         expect(mockTx.diagnosis.create).not.toHaveBeenCalled();
     });
