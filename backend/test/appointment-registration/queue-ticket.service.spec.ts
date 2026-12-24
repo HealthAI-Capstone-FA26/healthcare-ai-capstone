@@ -19,8 +19,11 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
   // Số vé waiting/called đang giữ chỗ của khung (trả về cho count có lọc slotStartTime) và slot active của từng khung
   let holdingTickets: number;
   let slotsByWindow: Record<number, Array<{ capacity: number; bookedCount: number }>>;
+  let savedClockOverride: string | undefined;
 
   beforeEach(() => {
+    savedClockOverride = process.env.HOSPITAL_CLOCK_OVERRIDE;
+    delete process.env.HOSPITAL_CLOCK_OVERRIDE;
     prisma = {
       $executeRaw: jest.fn().mockResolvedValue(1),
       $transaction: jest.fn(async (cb: any) => cb(prisma)),
@@ -56,7 +59,14 @@ describe('QueueTicketService (F-04 Reception and queue)', () => {
     service = new QueueTicketService(prisma, patientService, invoiceService, eventEmitter, notificationService, undefined, auditLogService);
   });
 
-  afterEach(() => jest.useRealTimers());
+  afterEach(() => {
+    jest.useRealTimers();
+    if (savedClockOverride === undefined) {
+      delete process.env.HOSPITAL_CLOCK_OVERRIDE;
+    } else {
+      process.env.HOSPITAL_CLOCK_OVERRIDE = savedClockOverride;
+    }
+  });
 
   // ---------------------------------------------------------------- issueWalkInTicket (B)
   describe('issueWalkInTicket', () => {

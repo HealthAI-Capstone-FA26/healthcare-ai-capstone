@@ -4,6 +4,7 @@ import { randomBytes } from 'crypto';
 import { PrismaService } from '../../../prisma/prisma.service';
 import { ACTOR_ROLE, roleCodesOfActorRole } from '../../../src/common/constants/actor-role.constant';
 import { toDateOnlyUTC } from '../../../src/common/constants/queue-ticket.constants';
+import { combineDateAndTime, getDaySlotWindows } from '../../../src/common/constants/schedule-session.constants';
 import { getHospitalWallClockNow } from '../../../src/common/utils/hospital-clock.util';
 import { signToken } from './app';
 
@@ -81,16 +82,30 @@ export async function seedFixtures(app: INestApplication): Promise<Fixtures> {
   });
 
   // Service tính "đang trong ca" theo giờ Asia/Ho_Chi_Minh -> workDate phải dùng đúng cùng cách tính.
-  await prisma.doctorSchedule.create({
+  const today = toDateOnlyUTC(getHospitalWallClockNow());
+  const schedule = await prisma.doctorSchedule.create({
     data: {
       doctorId: doctor.doctorId,
-      workDate: toDateOnlyUTC(getHospitalWallClockNow()),
+      workDate: today,
       session: 'morning',
       startTime: new Date('1970-01-01T00:00:00.000Z'),
       endTime: new Date('1970-01-01T23:59:00.000Z'),
-      slotDurationMins: 15,
-      maxPatientsPerSlot: 1,
+      slotDurationMins: 120,
+      maxPatientsPerSlot: 20,
     },
+  });
+
+  // Tạo sẵn 6 khung slot 120 phút trong ngày (07:30..19:30) để bốc số walk-in (POST /queue-tickets/at-hospital)
+  // và giữ chỗ khi lễ tân done() luôn có slot trống cho bác sĩ fixture.
+  await prisma.appointmentSlot.createMany({
+    data: getDaySlotWindows().map((w) => ({
+      scheduleId: schedule.scheduleId,
+      slotStartTime: combineDateAndTime(today, w.startTime),
+      slotEndTime: combineDateAndTime(today, w.endTime),
+      capacity: 20,
+      bookedCount: 0,
+      status: 'free',
+    })),
   });
 
   // Phí khám: invoice được lập khi lễ tân bấm "done" cần 1 biểu phí standard đang hiệu lực.
