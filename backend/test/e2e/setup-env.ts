@@ -36,3 +36,16 @@ const defaults: Record<string, string> = {
 for (const [key, value] of Object.entries(defaults)) {
   if (!process.env[key]) process.env[key] = value;
 }
+
+// Bốc số walk-in (POST /queue-tickets/at-hospital) chỉ mở trong giờ khám 07:30–19:30 (giờ VN).
+// Nếu CI hoặc máy dev chạy E2E ngoài khung giờ này mà chưa tự đặt HOSPITAL_CLOCK_OVERRIDE,
+// cố định đồng hồ bệnh viện ở 10:00:00 của ngày hiện tại (giờ VN) để E2E chạy ổn định 24/7.
+if (!process.env.HOSPITAL_CLOCK_OVERRIDE) {
+  const vnToday = new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Ho_Chi_Minh',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
+  process.env.HOSPITAL_CLOCK_OVERRIDE = `${vnToday}T10:00:00`;
+}
