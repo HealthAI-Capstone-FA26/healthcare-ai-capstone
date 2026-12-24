@@ -12,7 +12,7 @@ import { LAB_RESULT_SUBMITTED_EVENT } from '../../src/modules/lab-test/lab-anoma
 import { ACTOR_ROLE } from '../../src/common/constants/actor-role.constant';
 
 // @nestjs/event-emitter phát hành ESM — Jest (CJS) không nạp được; chỉ cần kiểu/decorator nên mock rỗng.
-jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: () => () => undefined }));
+jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class { }, OnEvent: () => () => undefined }));
 
 /**
  * WF-03 — State transition tests (Commitment: "≥ 1 per transition"). Mỗi nhóm ST ứng với 1 đường trạng thái trong
@@ -394,19 +394,25 @@ describe('WF-03 state transitions', () => {
             expect(draft.eventEmitter.emit).not.toHaveBeenCalled();
         });
 
-        // ST-03.5: chặn Complete khi panel máu chưa đủ chỉ số (bản nháp vẫn cho thiếu)
-        it('ST-03.5: should refuse to complete a blood-test result while the Full panel is incomplete', async () => {
-            const h = makeHarness({ modality: 'blood_test', resultKind: 'parametric', values: [{ resultValueId: 'v-hgb' }] });
-            h.prisma.resultParameter.findMany.mockResolvedValue([
-                { parameterId: 'p-hgb', parameterCode: 'HGB' },
-                { parameterId: 'p-wbc', parameterCode: 'WBC' },
-            ]);
-            h.prisma.resultValue.findMany.mockResolvedValue([{ parameterId: 'p-hgb' }]);
+        // ST-03.5: xét nghiệm máu (parametric) chỉ cần >= 1 chỉ số để Complete; chặn khi chưa có chỉ số nào
+        it('ST-03.5: should refuse to complete a blood-test result with no values and allow completing with partial panel values', async () => {
+            const empty = makeHarness({ modality: 'blood_test', resultKind: 'parametric', values: [] });
 
-            await expect(h.service.completeResult('res-001', {}, 'staff-001')).rejects.toThrow(/WBC/);
+            await expect(empty.service.completeResult('res-001', {}, 'staff-001')).rejects.toThrow(/Chưa có chỉ số nào để Complete/);
 
-            expect(h.prisma.diagnosticResult.update).not.toHaveBeenCalled();
-            expect(h.eventEmitter.emit).not.toHaveBeenCalled();
+            expect(empty.prisma.diagnosticResult.update).not.toHaveBeenCalled();
+            expect(empty.eventEmitter.emit).not.toHaveBeenCalled();
+
+            const partial = makeHarness({ modality: 'blood_test', resultKind: 'parametric', values: [{ resultValueId: 'v-hgb' }] });
+
+            await partial.service.completeResult('res-001', {}, 'staff-001');
+
+            expect(partial.prisma.diagnosticResult.update).toHaveBeenCalledWith(
+                expect.objectContaining({
+                    where: { resultId: 'res-001' },
+                    data: expect.objectContaining({ completedByUserId: 'staff-001', completedAt: expect.any(Date) }),
+                }),
+            );
         });
 
         // ST-03.6: bác sĩ duyệt kết quả ĐÃ KÝ: ghi reviewedByUserId/reviewedAt, KHÔNG đổi resultStatus (đã 'final' do ký)

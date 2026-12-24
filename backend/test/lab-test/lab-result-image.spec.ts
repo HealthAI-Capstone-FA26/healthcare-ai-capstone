@@ -143,9 +143,15 @@ describe('LabResultService — nhập nháp -> Complete -> ký số', () => {
         expect(ok.labTaskService.markCompleted).not.toHaveBeenCalled();
     });
 
-    it('Complete panel máu thiếu chỉ số bị chặn', async () => {
-        const { svc } = makeService({ resultKind: 'parametric', modality: 'blood_test', savedValues: 1 });
-        await expect(svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/đủ 2 chỉ số/);
+    it('Complete xét nghiệm máu: chặn khi chưa có chỉ số nào; cho Complete khi có ít nhất 1 chỉ số', async () => {
+        const empty = makeService({ resultKind: 'parametric', modality: 'blood_test', savedValues: 0 });
+        await expect(empty.svc.completeResult('r1', {}, 'u1')).rejects.toThrow(/Chưa có chỉ số nào để Complete/);
+
+        const partial = makeService({ resultKind: 'parametric', modality: 'blood_test', savedValues: 1 });
+        await partial.svc.completeResult('r1', {}, 'u1');
+        expect(partial.prisma.diagnosticResult.update).toHaveBeenCalledWith(
+            expect.objectContaining({ data: expect.objectContaining({ completedByUserId: 'u1' }) }),
+        );
     });
 
     it('chỉ LAB_STAFF được Complete / ký', async () => {

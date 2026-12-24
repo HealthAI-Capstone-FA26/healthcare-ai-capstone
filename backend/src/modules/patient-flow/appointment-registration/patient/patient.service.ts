@@ -17,6 +17,7 @@ import { UpdatePatientDto } from './dto/update-patient.dto';
 import { SearchPatientDto } from './dto/search-patient.dto';
 import { MatchSuggestionQueryDto } from './dto/match-suggestion-query.dto';
 import { ConfirmMainPatientDto } from './dto/confirm-main-patient.dto';
+import { LinkUserDto } from './dto/link-user.dto';
 
 const PATIENT_CODE_PREFIX = 'BN';
 
@@ -258,19 +259,48 @@ export class PatientService {
       phoneNumber = profile?.phoneNumber ?? undefined;
     }
 
-    if (!query.identityNumber && !query.insuranceNumber && !phoneNumber) {
+    const cleanIdentity = query.identityNumber?.trim();
+    const cleanInsurance = query.insuranceNumber?.trim();
+    const cleanPhone = phoneNumber?.trim();
+
+    if (!cleanIdentity && !cleanInsurance && !cleanPhone) {
       throw new BadRequestException(
         'Cần ít nhất một trong: Thông tin định danh, số bảo hiểm y tế, hoặc số điện thoại đã đăng ký',
       );
     }
-    const orConditions: Prisma.PatientWhereInput[] = [];
-    if (query.identityNumber) orConditions.push({ identityNumber: query.identityNumber });
-    if (query.insuranceNumber) orConditions.push({ insuranceNumber: query.insuranceNumber });
-    if (phoneNumber) orConditions.push({ phoneNumber });
+
+    // Nếu truyền cả CCCD và SĐT thì khớp đồng thời (AND) để tránh nhầm hồ sơ dùng chung SĐT
+    const identityFilter: Prisma.PatientWhereInput =
+      cleanIdentity && cleanPhone
+        ? {
+            identityNumber: cleanIdentity,
+            phoneNumber: cleanPhone,
+            ...(cleanInsurance ? { insuranceNumber: cleanInsurance } : {}),
+          }
+        : {
+            OR: [
+              ...(cleanIdentity ? [{ identityNumber: cleanIdentity }] : []),
+              ...(cleanInsurance ? [{ insuranceNumber: cleanInsurance }] : []),
+              ...(cleanPhone ? [{ phoneNumber: cleanPhone }] : []),
+            ],
+          };
 
     const candidate = await this.prisma.patient.findFirst({
-      where: { userId: null, OR: orConditions },
-    });// tìm user_id null
+      where: {
+        userId: null,
+        status: { not: PatientStatus.DRAFT },
+        AND: [
+          identityFilter,
+          {
+            OR: [
+              { encounters: { some: { status: 'finished' } } },
+              { appointments: { some: { status: 'completed' } } },
+            ],
+          },
+        ],
+      },
+      orderBy: { updatedAt: 'desc' },
+    }); // chỉ gợi ý hồ sơ chính thức (không phải draft) đã hoàn thành ít nhất 1 lượt khám
 
     if (!candidate) {
       return { matched: false };
@@ -311,8 +341,54 @@ export class PatientService {
     });
   }
 
-  async linkUser(patientId: string, currentUser: RequestUser) {
+  async linkUser(patientId: string, currentUser: RequestUser, dto: LinkUserDto) {
+    const cleanIdentity = dto?.identityNumber?.trim();
+    const cleanPhone = dto?.phoneNumber?.trim();
+
+    if (!cleanIdentity || !cleanPhone) {
+      throw new BadRequestException(
+        'Vui lòng nhập đầy đủ số CCCD/CMND và số điện thoại để liên kết hồ sơ',
+      );
+    }
+
     const patient = await this.findById(patientId);
+
+    if (patient.status === PatientStatus.DRAFT) {
+      throw new BadRequestException(
+        'Không thể liên kết với hồ sơ đang ở trạng thái nháp (draft)',
+      );
+    }
+
+    const hasCompletedVisit = await this.prisma.patient.findFirst({
+      where: {
+        patientId,
+        OR: [
+          { encounters: { some: { status: 'finished' } } },
+          { appointments: { some: { status: 'completed' } } },
+        ],
+      },
+      select: { patientId: true },
+    });
+    if (!hasCompletedVisit) {
+      throw new BadRequestException(
+        'Chỉ được liên kết với hồ sơ bệnh nhân đã hoàn thành ít nhất một lượt khám',
+      );
+    }
+
+    // Xác thực khớp đồng thời CCCD và SĐT với hồ sơ cần liên kết để tránh link nhầm
+    const patientIdentity = patient.identityNumber?.trim() || '';
+    const patientPhoneDigits = (patient.phoneNumber || '').replace(/\D/g, '');
+    const inputPhoneDigits = cleanPhone.replace(/\D/g, '');
+    if (
+      !patientIdentity ||
+      patientIdentity !== cleanIdentity ||
+      !patientPhoneDigits ||
+      patientPhoneDigits !== inputPhoneDigits
+    ) {
+      throw new BadRequestException(
+        'Số CCCD/CMND và số điện thoại không khớp với hồ sơ bệnh nhân này',
+      );
+    }
 
     if (patient.userId !== null && patient.userId !== currentUser.userId) {
       throw new ConflictException('Hồ sơ bệnh nhân này đã được liên kết với một tài khoản');
@@ -321,8 +397,38 @@ export class PatientService {
     const existingSelfPatient = await this.prisma.patient.findUnique({
       where: { userId: currentUser.userId },
     });
+
     if (existingSelfPatient && existingSelfPatient.patientId !== patientId) {
-      throw new ConflictException('Tài khoản của bạn đã liên kết với một hồ sơ bệnh nhân khác');
+      // Cơ chế tự gỡ: chỉ tự động gỡ hồ sơ cũ nếu nó là draft chưa có lượt khám hoàn tất
+      const existingCompletedVisit =
+        existingSelfPatient.status === PatientStatus.DRAFT
+          ? await this.prisma.patient.findFirst({
+              where: {
+                patientId: existingSelfPatient.patientId,
+                OR: [
+                  { encounters: { some: { status: 'finished' } } },
+                  { appointments: { some: { status: 'completed' } } },
+                ],
+              },
+              select: { patientId: true },
+            })
+          : true;
+
+      if (existingSelfPatient.status !== PatientStatus.DRAFT || existingCompletedVisit) {
+        throw new ConflictException('Tài khoản của bạn đã liên kết với một hồ sơ bệnh nhân khác');
+      }
+
+      const [, updated] = await this.prisma.$transaction([
+        this.prisma.patient.update({
+          where: { patientId: existingSelfPatient.patientId },
+          data: { userId: null },
+        }),
+        this.prisma.patient.update({
+          where: { patientId },
+          data: { userId: currentUser.userId },
+        }),
+      ]);
+      return updated;
     }
 
     const updated = await this.prisma.patient.update({
