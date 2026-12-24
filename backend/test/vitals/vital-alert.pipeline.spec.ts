@@ -32,11 +32,11 @@ const makeSession = (observations: any[], patient: any = { dateOfBirth: new Date
 const fakePrismaWithThresholds = () =>
   ({
     vitalSignThreshold: {
-      findMany: jest.fn(async ({ where }: any) => {
+      findFirst: jest.fn(async ({ where }: any) => {
         const t = THRESHOLDS[where.itemId];
         return t
-          ? [{ vitalThresholdId: `th-${where.itemId}`, minNormal: t.min, maxNormal: t.max, gender: null, ageMin: 16, ageMax: 64, sourceReference: 'seed' }]
-          : [];
+          ? { vitalThresholdId: `th-${where.itemId}`, minNormal: t.min, maxNormal: t.max, ageMin: 16, ageMax: 64, sourceReference: 'seed' }
+          : null;
       }),
     },
   }) as any;
@@ -92,7 +92,7 @@ describe('RuleBasedDetector (F-05: out-of-range value is flagged)', () => {
     const prisma = fakePrismaWithThresholds();
     await new RuleBasedDetector(prisma).detect(makeSession([obs('HR', 80)]));
 
-    const where = prisma.vitalSignThreshold.findMany.mock.calls[0][0].where;
+    const where = prisma.vitalSignThreshold.findFirst.mock.calls[0][0].where;
     expect(where.AND[0].OR).toEqual([{ ageMin: null }, { ageMin: { lte: 21 } }]);
     expect(where.AND[1].OR).toEqual([{ ageMax: null }, { ageMax: { gte: 21 } }]);
   });

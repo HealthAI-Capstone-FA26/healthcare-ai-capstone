@@ -21,7 +21,7 @@ describe('VitalReferenceRangeService.getReferenceRanges (normal range shown next
       patient: { findUnique: jest.fn().mockResolvedValue({ dateOfBirth: new Date(2000, 0, 1), gender: 'male' }) },
       vitalSignItem: { findMany: jest.fn().mockResolvedValue(items) },
       vitalSignThreshold: {
-        findMany: jest.fn(async ({ where }: any) => (where.itemId === 'i-hr' ? [threshold()] : [])),
+        findFirst: jest.fn(async ({ where }: any) => (where.itemId === 'i-hr' ? threshold() : null)),
       },
     };
     service = new VitalReferenceRangeService(prisma);
@@ -35,14 +35,17 @@ describe('VitalReferenceRangeService.getReferenceRanges (normal range shown next
     expect(ranges[1]).toMatchObject({ minNormal: 18.5, maxNormal: 24.9 });
   });
 
-  it('UTCID02 [N]: gender-specific threshold wins over the generic one', async () => {
-    prisma.vitalSignThreshold.findMany.mockImplementation(async ({ where }: any) =>
-      where.itemId === 'i-hr' ? [threshold({ gender: null }), threshold({ gender: 'male', minNormal: 55, maxNormal: 95 })] : [],
+  it('UTCID02 [N]: queries most recent active threshold (orderBy effectiveFrom desc)', async () => {
+    prisma.vitalSignThreshold.findFirst.mockImplementation(async ({ where }: any) =>
+      where.itemId === 'i-hr' ? threshold({ minNormal: 55, maxNormal: 95 }) : null,
     );
 
     const [hr] = await service.getReferenceRanges('pat-01', '2026-11-20T03:00:00.000Z');
 
     expect(hr).toMatchObject({ minNormal: 55, maxNormal: 95 });
+    expect(prisma.vitalSignThreshold.findFirst).toHaveBeenCalledWith(
+      expect.objectContaining({ orderBy: { effectiveFrom: 'desc' } }),
+    );
   });
 
   it('UTCID03 [N]: child under 2 years has no BMI range (BMI-for-age not applicable)', async () => {
@@ -56,7 +59,7 @@ describe('VitalReferenceRangeService.getReferenceRanges (normal range shown next
   it('UTCID04 [N]: age is evaluated at measuredAt (query uses ageMin/ageMax filters and effectiveFrom <= measuredAt)', async () => {
     await service.getReferenceRanges('pat-01', '2026-11-20T03:00:00.000Z');
 
-    const where = prisma.vitalSignThreshold.findMany.mock.calls[0][0].where;
+    const where = prisma.vitalSignThreshold.findFirst.mock.calls[0][0].where;
     expect(where.itemId).toBe('i-hr');
     expect(where.isActive).toBe(true);
     expect(where.effectiveFrom.lte).toEqual(new Date('2026-11-20T03:00:00.000Z'));

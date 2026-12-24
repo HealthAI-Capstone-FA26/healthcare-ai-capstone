@@ -52,7 +52,6 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
         modality: 'blood_test',
         panelGroup: 'full_blood_panel',
         resultKind: 'parametric',
-        specimenType: 'whole_blood', // combo gồm cả mẫu huyết thanh/máu toàn phần — KTV tự tách ống theo chỉ số
         requiresFasting: true,
         preparationNote: 'Nhịn ăn 9–12 giờ trước khi lấy máu (chỉ uống nước lọc) để đo glucose lúc đói; tránh rượu bia 24 giờ trước.',
         price: 500000,
@@ -133,7 +132,6 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
             modality: s.modality,
             panelGroup: s.panelGroup,
             resultKind: s.resultKind,
-            specimenType: null,
             requiresFasting: false,
             preparationNote: s.preparationNote,
             price: s.price,
