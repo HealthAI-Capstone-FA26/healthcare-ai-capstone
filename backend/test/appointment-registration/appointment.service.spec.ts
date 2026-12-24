@@ -4,6 +4,7 @@ import {
   ForbiddenException,
   NotFoundException,
 } from '@nestjs/common';
+import { Prisma } from '@prisma/client';
 import { AppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
 import { getHospitalWallClockNow } from '../../src/common/utils/hospital-clock.util';
 import { installFakeSlotSeat } from '../common/fake-slot-seat';
@@ -425,6 +426,62 @@ describe('AppointmentService (F-03 Book appointment / F-04 check-in)', () => {
       );
 
       expect(res.priority).toBe('normal');
+    });
+  });
+
+  // ---------------------------------------------------------------- saveIntakeDraft (PATCH /appointments/:id/intake-draft)
+  describe('saveIntakeDraft', () => {
+    it('UTCID01 [N]: lưu nháp dữ liệu tiếp đón vào pendingIntakeData', async () => {
+      const intakeData = {
+        chiefComplaint: { reasonForVisit: 'Đau ngực nhẹ' },
+        identityVerification: { identityNumber: '079200012345' },
+      };
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01' });
+      prisma.appointment.update.mockResolvedValue({ appointmentId: 'apt-01', pendingIntakeData: intakeData });
+
+      const result = await service.saveIntakeDraft('apt-01', intakeData);
+
+      expect(prisma.appointment.update).toHaveBeenCalledWith({
+        where: { appointmentId: 'apt-01' },
+        data: { pendingIntakeData: intakeData },
+        select: { appointmentId: true, pendingIntakeData: true },
+      });
+      expect(result).toEqual({ appointmentId: 'apt-01', pendingIntakeData: intakeData });
+    });
+
+    it('UTCID02 [N]: truyền null hoặc undefined -> xoá pendingIntakeData bằng Prisma.DbNull', async () => {
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01' });
+      prisma.appointment.update.mockResolvedValue({ appointmentId: 'apt-01', pendingIntakeData: null });
+
+      const resNull = await service.saveIntakeDraft('apt-01', null);
+      expect(prisma.appointment.update).toHaveBeenLastCalledWith({
+        where: { appointmentId: 'apt-01' },
+        data: { pendingIntakeData: Prisma.DbNull },
+        select: { appointmentId: true, pendingIntakeData: true },
+      });
+      expect(resNull.pendingIntakeData).toBeNull();
+
+      await service.saveIntakeDraft('apt-01', undefined);
+      expect(prisma.appointment.update).toHaveBeenLastCalledWith({
+        where: { appointmentId: 'apt-01' },
+        data: { pendingIntakeData: Prisma.DbNull },
+        select: { appointmentId: true, pendingIntakeData: true },
+      });
+    });
+
+    it('UTCID03 [A]: lịch hẹn không tồn tại -> NotFoundException, không gọi update', async () => {
+      prisma.appointment.findUnique.mockResolvedValue(null);
+
+      await expect(service.saveIntakeDraft('apt-missing', { foo: 'bar' })).rejects.toThrow(NotFoundException);
+      expect(prisma.appointment.update).not.toHaveBeenCalled();
+    });
+
+    it('UTCID04 [A]: dữ liệu nháp vượt quá 512KB -> BadRequestException, không gọi update', async () => {
+      prisma.appointment.findUnique.mockResolvedValue({ appointmentId: 'apt-01' });
+      const oversized = { payload: 'x'.repeat(512_001) };
+
+      await expect(service.saveIntakeDraft('apt-01', oversized)).rejects.toThrow(BadRequestException);
+      expect(prisma.appointment.update).not.toHaveBeenCalled();
     });
   });
 });
