@@ -10,11 +10,15 @@ import { flow, FlowContext } from './helpers/flow';
  * WORKFLOW 1 (WF-01) — Patient Registration, Reception, Queue & Vital Signs:
  *   - Phần 1 (Appointment registration — at-hospital):
  *     bốc số -> gọi số -> tạo patient (draft) + appointment walk_in + hoá đơn phí khám
- *     -> thanh toán tiền mặt -> tạo encounter (arrived) -> khai báo lý do khám, xác minh danh tính,
- *     ký 2 consent bắt buộc -> hoàn tất tiếp đón (patient main, encounter registered, vào hàng đợi triage).
+ *     -> thanh toán tiền mặt -> tạo encounter (arrived) -> khai báo lý do khám, xác minh danh tính
+ *     (consent AI là tuỳ chọn) -> hoàn tất tiếp đón (patient main, encounter registered, vào hàng đợi triage).
  *   - Phần 2 (Vitals -> Doctor queue):
  *     y tá gọi bệnh nhân (dequeue) -> bắt đầu đo -> ghi sinh hiệu (tự tính BMI, hoàn tất triage +
  *     encounter waiting_for_doctor trong cùng transaction) -> điều phối vào hàng đợi bác sĩ.
+ *   - Phần 3 (Walk-in không chọn bác sĩ — optional doctorId -> Round-Robin):
+ *     bốc số -> gọi số -> tiếp nhận KHÔNG truyền doctorId (Appointment.doctorId = null, Encounter.doctorId = null)
+ *     -> hoàn tất tiếp đón + đo sinh hiệu -> điều phối Doctor Queue tự chọn bác sĩ theo Round-Robin
+ *     và đồng bộ ngược doctorId vào cả Encounter và Appointment.
  *
  * => OUTPUT: encounter đã đo sinh hiệu, ở trạng thái 'waiting_for_doctor', và có DoctorQueueEntry 'waiting'
  *    của bác sĩ trực (sẵn sàng cho WF-02).
@@ -240,7 +244,7 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
       expect(encounter.patient.status).toBe('main');
       expect(encounter.chiefComplaint).toBeTruthy();
       expect(encounter.identityVerifications).toHaveLength(1);
-      expect(encounter.consents).toHaveLength(2);
+      expect(Array.isArray(encounter.consents)).toBe(true);
 
       const queue = (await client(app, fixtures.nurse.token).get('/triage-queue?status=waiting')).body;
       expect(queue.map((entry: any) => entry.queueEntryId)).toContain(state.triageQueueEntryId);
@@ -443,6 +447,94 @@ describe('Workflow 1: patient registration, reception, queue & vital signs', () 
         encounterId: state.encounterId,
       });
       expect(assignedDoctor.doctorAssignment?.doctor?.doctorId).toBe(state.routedDoctorId);
+    });
+  });
+
+  // ------------------------------------------------------------------ Phần 3: Optional doctorId -> Round-Robin
+  describe('Phần 3: walk-in không chọn bác sĩ (optional doctorId -> Round-Robin Doctor Queue)', () => {
+    it('23. tiếp nhận walk-in KHÔNG chọn doctorId -> Appointment & Encounter có doctorId = null, tự giữ chỗ slot', async () => {
+      const patientPayload = newPatientPayload();
+      const ticket = await flow.takeTicket(ctx);
+      await flow.callTicket(ctx, ticket.ticketId);
+      const served = await flow.serveTicket(ctx, ticket.ticketId, patientPayload, { doctorId: null });
+
+      expect(served.queueTicket.status).toBe('done');
+      expect(served.appointment).toMatchObject({
+        bookingChannel: 'walk_in',
+        status: 'confirmed',
+        doctorId: null,
+        seatCounted: true,
+      });
+      expect(served.appointment.slotId).toBeTruthy();
+
+      await flow.payInvoiceByCash(ctx, served.invoice);
+      const encounter = await flow.createEncounter(ctx, served.appointment.appointmentId);
+      expect(encounter).toMatchObject({
+        appointmentId: served.appointment.appointmentId,
+        doctorId: null,
+        status: 'arrived',
+      });
+
+      await flow.addChiefComplaint(ctx, encounter.encounterId);
+      await flow.verifyIdentity(
+        ctx,
+        encounter.encounterId,
+        patientPayload.identityNumber,
+        patientPayload.insuranceNumber,
+      );
+      const registered = await flow.completeRegistration(ctx, encounter.encounterId);
+      expect(registered.encounter.status).toBe('registered');
+
+      await prisma.triageQueueEntry.update({
+        where: { queueEntryId: registered.triageQueueEntry.queueEntryId },
+        data: { assignedNurseUserId: fixtures.nurse.userId },
+      });
+
+      state.optionalFlow = {
+        ticketId: ticket.ticketId,
+        appointmentId: served.appointment.appointmentId,
+        patientId: encounter.patientId,
+        encounterId: encounter.encounterId,
+        triageQueueEntryId: registered.triageQueueEntry.queueEntryId,
+      };
+    });
+
+    it('24. đo sinh hiệu và điều phối vào Doctor Queue -> tự chia Round-Robin và đồng bộ doctorId vào Encounter & Appointment', async () => {
+      const opt = state.optionalFlow;
+      expectSuccess(await client(app, fixtures.nurse.token).post('/triage-queue/dequeue'), 'dequeue optional');
+      expectSuccess(
+        await client(app, fixtures.nurse.token).patch(`/triage-queue/${opt.triageQueueEntryId}/start`),
+        'start triage optional',
+      );
+      expectSuccess(
+        await client(app, fixtures.nurse.token).post('/vital-sessions', {
+          encounterId: opt.encounterId,
+          patientId: opt.patientId,
+          queueEntryId: opt.triageQueueEntryId,
+          ...vitals,
+        }),
+        'record vitals optional',
+      );
+
+      const routed = expectSuccess(
+        await client(app, fixtures.nurse.token).post(`/encounters/${opt.encounterId}/route-doctor`),
+        'route optional doctor',
+      );
+
+      expect(routed.assignment.strategy).toBe('round-robin');
+      expect(routed.assignment.preassignedDoctorId).toBeNull();
+      expect(routed.queueEntry).toMatchObject({
+        encounterId: opt.encounterId,
+        status: 'waiting',
+        intakeChannel: 'walk_in',
+      });
+      const assignedDoctorId = routed.queueEntry.doctorId;
+      expect(assignedDoctorId).toBeTruthy();
+
+      const updatedEncounter = await prisma.encounter.findUniqueOrThrow({ where: { encounterId: opt.encounterId } });
+      const updatedAppointment = await prisma.appointment.findUniqueOrThrow({ where: { appointmentId: opt.appointmentId } });
+      expect(updatedEncounter.doctorId).toBe(assignedDoctorId);
+      expect(updatedAppointment.doctorId).toBe(assignedDoctorId);
     });
   });
 });

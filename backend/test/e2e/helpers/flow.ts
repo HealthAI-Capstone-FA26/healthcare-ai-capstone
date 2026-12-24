@@ -27,12 +27,19 @@ export const flow = {
     return expectSuccess(res, 'call ticket');
   },
 
-  /** Bước 3: lễ tân nhập thông tin BN mới + chọn bác sĩ -> tạo patient + appointment + invoice phí khám (pending). */
-  async serveTicket(ctx: FlowContext, ticketId: string, patient = newPatientPayload()) {
+  /** Bước 3: lễ tân nhập thông tin BN mới + chọn bác sĩ (tuỳ chọn) -> tạo patient + appointment + invoice phí khám (pending). */
+  async serveTicket(
+    ctx: FlowContext,
+    ticketId: string,
+    patient = newPatientPayload(),
+    options?: { doctorId?: string | null },
+  ) {
     const http = client(ctx.app, ctx.fixtures.receptionist.token);
+    const resolvedDoctorId =
+      options && 'doctorId' in options ? options.doctorId : ctx.fixtures.doctor.doctorId;
     const served = expectSuccess(
       await http.patch(`/queue-tickets/${ticketId}/done`, {
-        doctorId: ctx.fixtures.doctor.doctorId,
+        ...(resolvedDoctorId ? { doctorId: resolvedDoctorId } : {}),
         patient,
         reasonForVisit: 'Đau ngực nhẹ khi gắng sức',
       }),

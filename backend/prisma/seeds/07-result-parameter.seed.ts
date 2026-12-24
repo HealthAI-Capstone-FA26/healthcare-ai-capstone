@@ -1,4 +1,3 @@
-import { Prisma } from '@prisma/client';
 import { PrismaService } from 'prisma/prisma.service';
 
 
@@ -86,7 +85,6 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
         unit: string | null;
         displayOrder: number;
         dataType?: 'numeric' | 'boolean' | 'enum' | 'text';
-        allowedValues?: { value: string; label: string }[];
     };
 
 
@@ -152,7 +150,6 @@ export async function seedResultParameters(prisma: PrismaService): Promise<void>
             loincCode: p.loincCode,
             unit: p.unit,
             dataType: p.dataType ?? 'numeric',
-            allowedValues: p.allowedValues ?? Prisma.JsonNull,
             displayOrder: p.displayOrder,
             isActive: true,
         };
