@@ -6,6 +6,7 @@ import { UpdatePatientDto } from './dto/update-patient.dto';
 import { SearchPatientDto } from './dto/search-patient.dto';
 import { MatchSuggestionQueryDto } from './dto/match-suggestion-query.dto';
 import { ConfirmMainPatientDto } from './dto/confirm-main-patient.dto';
+import { LinkUserDto } from './dto/link-user.dto';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../../common/decorators/permissions.decorator';
@@ -97,10 +98,14 @@ export class PatientController {
   @Post(':id/link-user')
   @RequirePermissions(`${Resource.PATIENT}:${Action.UPDATE}:${Scope.OWN}`)
   @ApiOperation({
-    summary: 'Liên kết hồ sơ bệnh nhân với tài khoản hiện tại',
+    summary: 'Liên kết hồ sơ bệnh nhân với tài khoản hiện tại (bắt buộc xác thực CCCD + SĐT)',
   })
-  linkUser(@Param('id') id: string, @CurrentUser() user: RequestUser) {
-    return this.patientService.linkUser(id, user);
+  linkUser(
+    @Param('id') id: string,
+    @Body() dto: LinkUserDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.patientService.linkUser(id, user, dto);
   }
 
 }
