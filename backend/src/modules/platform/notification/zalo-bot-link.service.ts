@@ -11,15 +11,57 @@ export function normalizeVnPhone(input: string): string | null {
   return /^0\d{9}$/.test(digits) ? digits : null;
 }
 
-/** Tìm SĐT VN trong câu, ví dụ "sdt 0949 730 930" -> 0949730930 */
+/** Tìm SĐT VN trong câu, ví dụ "sdt 0949 730 930" -> 0949730930 (không khớp nhầm vào tiền tố của CCCD 12 số). */
 export function extractVnPhone(input: string): string | null {
-  const m = input.match(/(?:\+?84|0)(?:[\s.\-]?\d){8,9}/);
+  const m = input.match(/(?<!\d)(?:\+?84|0)(?:[\s.\-]?\d){8,9}(?!\d)/);
   return m ? normalizeVnPhone(m[0]) : null;
 }
 
 /**
- * Liên kết bệnh nhân với Zalo Bot: bệnh nhân nhắn SĐT đã đăng ký cho bot -> lưu chat_id vào PatientZaloLink.
- * LƯU Ý bảo mật: chỉ xác thực bằng SĐT nên ai biết SĐT cũng liên kết được; nên bổ sung OTP nếu triển khai thật.
+ * Tách đồng thời SĐT VN và số CCCD/CMND (identityNumber) từ tin nhắn Zalo.
+ * Hỗ trợ nhiều cách nhập:
+ *  - "0912345678 079090001234"
+ *  - "079090001234 0912345678"
+ *  - "sdt 0912 345 678 cccd 079090001234"
+ *  - "+84912345678 201234567" (CMND 9 số)
+ */
+export function extractPhoneAndIdentity(input: string): {
+  phone: string | null;
+  identityNumber: string | null;
+} {
+  let remaining = input;
+  let identityNumber: string | null = null;
+
+  // 1. Ưu tiên khớp CCCD/CMND có nhãn rõ ràng (vd: "cccd 079090001234", "cmnd: 201234567", "cccd 079 090 001 234")
+  const labeledIdMatch = remaining.match(
+    /(?:cccd|cmnd|căn\s*cước|định\s*danh|identity)\s*[:=\-]?\s*([0-9A-Za-z](?:[\s.\-]?[0-9A-Za-z]){8,19})(?![0-9A-Za-z])/i,
+  );
+  if (labeledIdMatch) {
+    const cleaned = labeledIdMatch[1].replace(/[\s.\-]/g, '');
+    if (/^[0-9A-Za-z]{9,20}$/.test(cleaned)) {
+      identityNumber = cleaned;
+      remaining = remaining.replace(labeledIdMatch[0], ' ');
+    }
+  }
+
+  // 2. Nếu chưa có nhãn -> tìm chuỗi CCCD 12 chữ số hoặc CMND 9 chữ số độc lập (không trùng độ dài 10 chữ số của SĐT)
+  if (!identityNumber) {
+    const standaloneIdMatch = remaining.match(/(?<!\d)(\d{12}|\d{9})(?!\d)/);
+    if (standaloneIdMatch) {
+      identityNumber = standaloneIdMatch[1];
+      remaining = remaining.replace(standaloneIdMatch[0], ' ');
+    }
+  }
+
+  // 3. Tách SĐT VN từ phần còn lại (đã loại CCCD/CMND nên không bị khớp nhầm)
+  const phone = extractVnPhone(remaining);
+
+  return { phone, identityNumber };
+}
+
+/**
+ * Liên kết bệnh nhân với Zalo Bot: bệnh nhân nhắn SĐT + số CCCD/CMND đã đăng ký cho bot ->
+ * đối chiếu khớp cả 2 thông tin trên hồ sơ Patient rồi mới lưu chat_id vào PatientZaloLink.
  */
 @Injectable()
 export class ZaloBotLinkService {
@@ -31,22 +73,29 @@ export class ZaloBotLinkService {
   ) {}
 
   async handleIncomingText(chatId: string, text: string): Promise<void> {
-    const phone = extractVnPhone(text);
-    if (!phone) {
+    const { phone, identityNumber } = extractPhoneAndIdentity(text);
+    if (!phone || !identityNumber) {
       await this.reply(
         chatId,
-        'Xin chào! Để nhận phiếu khám qua Zalo, vui lòng nhắn số điện thoại bạn đã đăng ký với bệnh viện (ví dụ: 0912345678).',
+        'Xin chào! Để liên kết nhận phiếu khám qua Zalo, vui lòng nhắn CẢ số điện thoại VÀ số CCCD/CMND đã đăng ký với bệnh viện (ví dụ: 0912345678 079090001234).',
       );
       return;
     }
 
     const variants = [phone, `+84${phone.slice(1)}`, `84${phone.slice(1)}`];
     const patients = await this.prisma.patient.findMany({
-      where: { phoneNumber: { in: variants }, isActive: true },
+      where: {
+        phoneNumber: { in: variants },
+        identityNumber,
+        isActive: true,
+      },
       select: { patientId: true, fullName: true },
     });
     if (patients.length === 0) {
-      await this.reply(chatId, 'Không tìm thấy hồ sơ bệnh nhân nào với số điện thoại này. Vui lòng kiểm tra lại hoặc liên hệ quầy tiếp đón.');
+      await this.reply(
+        chatId,
+        'Không tìm thấy hồ sơ bệnh nhân khớp với số điện thoại và số CCCD/CMND này. Vui lòng kiểm tra lại hoặc liên hệ quầy tiếp đón.',
+      );
       return;
     }
 
@@ -67,7 +116,7 @@ export class ZaloBotLinkService {
   async handleUnsupported(chatId: string): Promise<void> {
     await this.reply(
       chatId,
-      'Zalo không chuyển được tin dạng danh thiếp. Vui lòng nhắn số điện thoại kèm chữ, ví dụ: sdt 0912345678',
+      'Zalo không chuyển được tin dạng danh thiếp. Vui lòng nhắn số điện thoại và số CCCD/CMND kèm chữ, ví dụ: sdt 0912345678 cccd 079090001234',
     );
   }
 

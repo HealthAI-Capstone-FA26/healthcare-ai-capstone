@@ -84,7 +84,7 @@ describe('Workflow 5: account registration, profile linking & patient encounter 
   });
 
   // ================================================================================================================
-  describe('DS-09 (main): register with OTP -> login -> match masked clinic profile -> link -> receptionist confirm draft->main -> view portal history', () => {
+  describe('DS-09 (main): register with OTP -> login -> receptionist confirm draft->main -> match masked clinic profile -> link (CCCD+SĐT) -> view portal history', () => {
     const runTag = randomBytes(4).toString('hex');
     const email = `e2e-wf05-ds09-${runTag}@example.test`;
     const password = 'Password123!';
@@ -226,7 +226,31 @@ describe('Workflow 5: account registration, profile linking & patient encounter 
       refreshToken = refreshed.refreshToken;
     });
 
-    it('4. bệnh nhân nhập CCCD/SĐT tìm hồ sơ phòng khám có sẵn -> trả về hồ sơ khớp với CCCD & SĐT chỉ lộ 3 số cuối (masked), họ tên & ngày sinh không che', async () => {
+    it('4. hồ sơ đang draft chưa được gợi ý/liên kết -> lễ tân xác nhận draft->main -> bệnh nhân tìm thấy hồ sơ khớp (che CCCD & SĐT chỉ lộ 3 số cuối)', async () => {
+      // Khi hồ sơ vẫn ở trạng thái draft: match-suggestion không gợi ý và link-user bị chặn 400
+      const draftSuggestion = expectSuccess(
+        await client(app, accessToken).get(
+          `/patients/match-suggestion?identityNumber=${encodeURIComponent(identityNumber)}&phoneNumber=${encodeURIComponent(phoneNumber)}`,
+        ),
+        'match-suggestion while patient is still draft',
+      );
+      expect(draftSuggestion.matched).toBe(false);
+
+      const draftLinkRes = await client(app, accessToken).post(`/patients/${unlinkedPatientId}/link-user`, {
+        identityNumber,
+        phoneNumber,
+      });
+      expect(draftLinkRes.status).toBe(400);
+
+      // Lễ tân xác nhận hồ sơ nháp -> main
+      const confirmed = expectSuccess(
+        await client(app, fixtures.receptionist.token).patch(`/patients/${unlinkedPatientId}/confirm-main`, {}),
+        'receptionist confirms draft patient profile to main',
+      );
+      expect(confirmed.patientId).toBe(unlinkedPatientId);
+      expect(confirmed.status).toBe('main');
+
+      // Sau khi là hồ sơ chính thức (main) đã hoàn tất lượt khám -> match-suggestion trả về hồ sơ masked
       const suggestion = expectSuccess(
         await client(app, accessToken).get(
           `/patients/match-suggestion?identityNumber=${encodeURIComponent(identityNumber)}&phoneNumber=${encodeURIComponent(phoneNumber)}`,
@@ -248,26 +272,28 @@ describe('Workflow 5: account registration, profile linking & patient encounter 
       );
     });
 
-    it('5. bệnh nhân bấm "Confirm link" (POST /patients/:id/link-user) -> Patient.userId gắn với tài khoản vừa tạo', async () => {
+    it('5. bệnh nhân bấm "Confirm link" (POST /patients/:id/link-user) kèm CCCD & SĐT -> Patient.userId gắn với tài khoản vừa tạo', async () => {
+      // Thiếu CCCD/SĐT bị validation chặn 400
+      const missingBodyRes = await client(app, accessToken).post(`/patients/${unlinkedPatientId}/link-user`, {});
+      expect(missingBodyRes.status).toBe(400);
+
       const linked = expectSuccess(
-        await client(app, accessToken).post(`/patients/${unlinkedPatientId}/link-user`, {}),
+        await client(app, accessToken).post(`/patients/${unlinkedPatientId}/link-user`, {
+          identityNumber,
+          phoneNumber,
+        }),
         'confirm link patient profile to user account',
       );
 
       expect(linked.patientId).toBe(unlinkedPatientId);
       expect(linked.userId).toBe(userId);
-      expect(linked.status).toBe('draft');
+      expect(linked.status).toBe('main');
     });
 
-    it('6. lễ tân xác nhận hồ sơ nháp (PATCH /patients/:id/confirm-main) -> trạng thái hồ sơ chuyển từ draft sang main', async () => {
-      const confirmed = expectSuccess(
-        await client(app, fixtures.receptionist.token).patch(`/patients/${unlinkedPatientId}/confirm-main`, {}),
-        'receptionist confirms draft patient profile to main',
-      );
-
-      expect(confirmed.patientId).toBe(unlinkedPatientId);
-      expect(confirmed.status).toBe('main');
-      expect(confirmed.userId).toBe(userId);
+    it('6. kiểm tra hồ sơ đã liên kết trên DB ở trạng thái main và gắn đúng userId', async () => {
+      const persisted = await prisma.patient.findUniqueOrThrow({ where: { patientId: unlinkedPatientId } });
+      expect(persisted.status).toBe('main');
+      expect(persisted.userId).toBe(userId);
     });
 
     it('7. bệnh nhân xem hồ sơ đã liên kết và lịch sử lượt khám trên Patient Portal', async () => {
