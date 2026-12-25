@@ -73,7 +73,7 @@ describe('ZaloBotLinkService (liên kết Zalo bằng SĐT + CCCD/CMND)', () => 
       );
     });
 
-    it('SĐT và CCCD không khớp hồ sơ -> báo không tìm thấy, không liên kết', async () => {
+    it('SĐT và CCCD không khớp hồ sơ chính thức (hoặc hồ sơ còn draft) -> báo không tìm thấy, không liên kết', async () => {
       prisma.patient.findMany.mockResolvedValue([]);
 
       await service.handleIncomingText('chat-1', '0912345678 079090009999');
@@ -83,13 +83,14 @@ describe('ZaloBotLinkService (liên kết Zalo bằng SĐT + CCCD/CMND)', () => 
           phoneNumber: { in: ['0912345678', '+84912345678', '84912345678'] },
           identityNumber: '079090009999',
           isActive: true,
+          status: 'main',
         },
         select: { patientId: true, fullName: true },
       });
       expect(prisma.patientZaloLink.upsert).not.toHaveBeenCalled();
       expect(sender.sendText).toHaveBeenCalledWith(
         'chat-1',
-        expect.stringContaining('Không tìm thấy hồ sơ bệnh nhân khớp với số điện thoại và số CCCD/CMND'),
+        expect.stringContaining('Không tìm thấy hồ sơ bệnh nhân chính thức khớp với số điện thoại và số CCCD/CMND'),
       );
     });
 
