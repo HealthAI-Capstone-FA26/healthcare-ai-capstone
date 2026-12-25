@@ -11,8 +11,6 @@ import { FindQueueTicketsQueryDto } from './dto/find-queue-tickets-query.dto';
 import { CallQueueTicketDto } from './dto/call-queue-ticket.dto';
 import { ServeQueueTicketDto } from './dto/serve-queue-ticket.dto';
 import { CancelQueueTicketDto } from './dto/cancel-queue-ticket.dto';
-import { AllocateExtraSlotDto } from './dto/allocate-extra-slot.dto';
-import { LockExtraSlotDto } from './dto/lock-extra-slot.dto';
 
 @ApiTags('Queue Ticket')
 @Controller('queue-tickets')
@@ -39,32 +37,10 @@ export class QueueTicketController {
     description: 'Ngày cần xem (YYYY-MM-DD), mặc định là hôm nay theo giờ bệnh viện',
   })
   @ApiOperation({
-    summary: 'Tổng hợp số lượng online / walk-in / extra (đã phân bổ & đã dùng) theo từng khung giờ trong ngày',
+    summary: 'Tổng hợp số lượng online / walk-in / extra theo từng khung giờ trong ngày',
   })
   getSlotSummary(@Query('date') date?: string) {
     return this.queueTicketService.getSlotSummary(date);
-  }
-
-  @Post('extra-slots/allocate')
-  @RequirePermissions('security-config:update:all')
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @ApiOperation({
-    summary: 'Admin phân bổ số chỗ extra walk-in cho 1 khung giờ trong ngày (tổng trong ngày <= extraSlotCapacity)',
-  })
-  allocateExtraSlot(@Body() dto: AllocateExtraSlotDto, @CurrentUser() user: RequestUser) {
-    return this.queueTicketService.allocateExtraSlot(dto, user.userId);
-  }
-
-  @Patch('extra-slots/lock')
-  @RequirePermissions('security-config:update:all')
-  @ApiBearerAuth()
-  @UseGuards(JwtAuthGuard, PermissionsGuard)
-  @ApiOperation({
-    summary: 'Admin khoá/mở khoá extra slot đã cấp cho 1 khung giờ (truyền startTime) hoặc toàn bộ khung trong ngày (bỏ trống startTime)',
-  })
-  lockExtraSlot(@Body() dto: LockExtraSlotDto, @CurrentUser() user: RequestUser) {
-    return this.queueTicketService.lockExtraSlot(dto, user.userId);
   }
 
   @Get(':id/assigned-nurse')
