@@ -1,8 +1,8 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { TreatmentConsultationService } from '../../src/modules/clinical/post-test-consultation/treatment-consultation/treatment-consultation.service';
-import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
-import { AppointmentStatus } from '../../src/common/utils/appointment-status.util';
-import { installFakeSlotSeat } from '../common/fake-slot-seat';
+import { TreatmentConsultationService } from '../../../../src/modules/clinical/post-test-consultation/treatment-consultation/treatment-consultation.service';
+import { EncounterStatus } from '../../../../src/common/utils/encounter-status.util';
+import { AppointmentStatus } from '../../../../src/common/utils/appointment-status.util';
+import { installFakeSlotSeat } from '../../../common/fake-slot-seat';
 
 describe('TreatmentConsultationService - F-12 & F-14 Follow-up Scheduling', () => {
     let service: TreatmentConsultationService;

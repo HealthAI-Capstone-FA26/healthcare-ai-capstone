@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { DiagnosisConclusionService } from '../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/diagnosis-conclusion.service';
-import { CreateDiagnosisConclusionDto } from '../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/dto/create-diagnosis-conclusion.dto';
-import { UpdateDiagnosisConclusionDto } from '../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/dto/update-diagnosis-conclusion.dto';
-import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
-import { ACTOR_ROLE } from '../../src/common/constants/actor-role.constant';
+import { DiagnosisConclusionService } from '../../../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/diagnosis-conclusion.service';
+import { CreateDiagnosisConclusionDto } from '../../../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/dto/create-diagnosis-conclusion.dto';
+import { UpdateDiagnosisConclusionDto } from '../../../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/dto/update-diagnosis-conclusion.dto';
+import { EncounterStatus } from '../../../../src/common/utils/encounter-status.util';
+import { ACTOR_ROLE } from '../../../../src/common/constants/actor-role.constant';
 
 describe('DiagnosisConclusionService - Function 19: create', () => {
     let service: DiagnosisConclusionService;

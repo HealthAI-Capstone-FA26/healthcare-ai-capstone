@@ -1,8 +1,8 @@
 import { BadRequestException, ForbiddenException, NotFoundException, UnauthorizedException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
-import { PRESCRIPTION_INCLUDE, PrescriptionService } from '../../src/modules/pharmacy/prescription/prescription.service';
-import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
-import { ACTOR_ROLE } from '../../src/common/constants/actor-role.constant';
+import { PRESCRIPTION_INCLUDE, PrescriptionService } from '../../../../src/modules/pharmacy/prescription/prescription.service';
+import { EncounterStatus } from '../../../../src/common/utils/encounter-status.util';
+import { ACTOR_ROLE } from '../../../../src/common/constants/actor-role.constant';
 
 describe('PrescriptionService - Function 20: create / update / sign / cancel', () => {
     let service: PrescriptionService;

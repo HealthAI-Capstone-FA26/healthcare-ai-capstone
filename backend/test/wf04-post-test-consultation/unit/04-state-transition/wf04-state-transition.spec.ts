@@ -1,12 +1,12 @@
 import { BadRequestException } from '@nestjs/common';
-import { EncounterService } from '../../src/modules/patient-flow/reception-intake/encounter/encounter.service';
-import { DiagnosisConclusionService } from '../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/diagnosis-conclusion.service';
-import { TreatmentConsultationService } from '../../src/modules/clinical/post-test-consultation/treatment-consultation/treatment-consultation.service';
-import { PrescriptionService } from '../../src/modules/pharmacy/prescription/prescription.service';
-import { TestOrderService } from '../../src/modules/clinical/pre-doctor-examination/test-order/test-order.service';
-import { EncounterStatus } from '../../src/common/utils/encounter-status.util';
-import { AppointmentStatus } from '../../src/common/utils/appointment-status.util';
-import { installFakeSlotSeat } from '../common/fake-slot-seat';
+import { EncounterService } from '../../../../src/modules/patient-flow/reception-intake/encounter/encounter.service';
+import { DiagnosisConclusionService } from '../../../../src/modules/clinical/post-test-consultation/diagnosis-conclusion/diagnosis-conclusion.service';
+import { TreatmentConsultationService } from '../../../../src/modules/clinical/post-test-consultation/treatment-consultation/treatment-consultation.service';
+import { PrescriptionService } from '../../../../src/modules/pharmacy/prescription/prescription.service';
+import { TestOrderService } from '../../../../src/modules/clinical/pre-doctor-examination/test-order/test-order.service';
+import { EncounterStatus } from '../../../../src/common/utils/encounter-status.util';
+import { AppointmentStatus } from '../../../../src/common/utils/appointment-status.util';
+import { installFakeSlotSeat } from '../../../common/fake-slot-seat';
 
 // @nestjs/event-emitter phát hành ESM — Jest (CJS) không nạp được; mock rỗng cho TestOrderService.
 jest.mock('@nestjs/event-emitter', () => ({ EventEmitter2: class {}, OnEvent: () => () => undefined }));
