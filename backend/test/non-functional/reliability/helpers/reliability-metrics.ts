@@ -33,7 +33,7 @@ export const TOTAL_PINGS = LIMITS.monthDays * 24 * 60 / LIMITS.pingIntervalMin; 
 export const MAX_DOWNTIME_MIN = Math.floor((TOTAL_PINGS * (100 - LIMITS.availabilityMinPct)) / 100); // 864
 
 /** File chứa kịch bản AI-failure (OBJ-03) — dùng cho chỉ số "AI-failure handling". */
-export const AI_FAILURE_SPEC = 'test/lab-test/obj03-ai-failure-handling.spec.ts';
+export const AI_FAILURE_SPEC = 'test/wf03-lab-testing/objectives/obj03-ai-failure-handling.spec.ts';
 const AI_MANDATORY_RE = /^TC-OBJ03-(0[1-9]|10)\b/; // 10 kịch bản bắt buộc
 const AI_ANY_RE = /^TC-OBJ03-\d+\b/; // gồm cả các kịch bản bổ sung (11..)
 
@@ -182,7 +182,7 @@ const WF_BY_DIR: Record<string, string[]> = {
     'appointment-registration': ['WF-01'], 'reception-intake': ['WF-01'], vitals: ['WF-01'], 'doctor-schedule': ['WF-01'], common: ['WF-01'],
     payment: ['WF-01', 'WF-02'],
     'pre-doctor-examination': ['WF-02'],
-    'lab-test': ['WF-03'],
+    'wf03-lab-testing': ['WF-03'],
     'post-test-consultation': ['WF-04'], pharmacy: ['WF-04'],
     auth: ['WF-05'], patient: ['WF-05'],
     platform: ['F-15'],

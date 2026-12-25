@@ -7,7 +7,7 @@ Dựng bộ ảnh kiểm thử X-quang ngực (>= 20 ca) từ các nguồn CÔNG
 Biến thể sinh từ ảnh ngực: xoay 90/180/270/±7/±15/30°, ảnh màu/nhuộm màu, JPEG chất lượng thấp, thu nhỏ, cắt lệch, chữ cháy (PA, tên, ngày).
 Cách dùng:  python3 build-xray-corpus.py OUT_DIR      (cần: pillow numpy scikit-image, mạng tới raw.githubusercontent.com)
 Kết quả: OUT_DIR/*.png|jpg + OUT_DIR/manifest.json  [{file,label:'chest'|'not_chest',group,note}]
-Chạy test:  XRAY_CORPUS_DIR=OUT_DIR npx jest test/lab-test/xray-corpus.spec.ts
+Chạy test:  XRAY_CORPUS_DIR=OUT_DIR npx jest test/wf03-lab-testing/opt-in/xray-corpus.spec.ts
 """
 import csv, json, os, random, subprocess, sys, io
 import numpy as np
