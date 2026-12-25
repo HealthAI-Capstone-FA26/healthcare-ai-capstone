@@ -88,13 +88,14 @@ export class ZaloBotLinkService {
         phoneNumber: { in: variants },
         identityNumber,
         isActive: true,
+        status: 'main',
       },
       select: { patientId: true, fullName: true },
     });
     if (patients.length === 0) {
       await this.reply(
         chatId,
-        'Không tìm thấy hồ sơ bệnh nhân khớp với số điện thoại và số CCCD/CMND này. Vui lòng kiểm tra lại hoặc liên hệ quầy tiếp đón.',
+        'Không tìm thấy hồ sơ bệnh nhân chính thức khớp với số điện thoại và số CCCD/CMND này. Nếu hồ sơ của bạn chưa được xác nhận (nháp), vui lòng liên hệ quầy tiếp đón.',
       );
       return;
     }
