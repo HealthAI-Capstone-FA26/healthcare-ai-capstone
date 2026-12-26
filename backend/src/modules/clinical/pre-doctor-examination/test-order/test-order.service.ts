@@ -52,14 +52,16 @@ export class TestOrderService {
             'chỉ định cận lâm sàng',
         );
 
-        const diagnosis = await this.prisma.diagnosis.findUnique({ where: { diagnosisId: dto.diagnosisId } });
-        if (!diagnosis || diagnosis.encounterId !== encounterId) {
-            throw new BadRequestException('Chẩn đoán được tham chiếu không thuộc lượt khám này.');
-        }
-        if (diagnosis.diagnosisType !== DIAGNOSIS_TYPE_INITIAL) {
-            throw new BadRequestException(
-                `Chỉ định phải dựa trên chẩn đoán ban đầu (initial), chẩn đoán được chọn là '${diagnosis.diagnosisType}'.`,
-            );
+        if (dto.diagnosisId) {
+            const diagnosis = await this.prisma.diagnosis.findUnique({ where: { diagnosisId: dto.diagnosisId } });
+            if (!diagnosis || diagnosis.encounterId !== encounterId) {
+                throw new BadRequestException('Chẩn đoán được tham chiếu không thuộc lượt khám này.');
+            }
+            if (diagnosis.diagnosisType !== DIAGNOSIS_TYPE_INITIAL) {
+                throw new BadRequestException(
+                    `Chỉ định phải dựa trên chẩn đoán ban đầu (initial), chẩn đoán được chọn là '${diagnosis.diagnosisType}'.`,
+                );
+            }
         }
 
         const serviceIds = dto.items.map((item) => item.serviceId);

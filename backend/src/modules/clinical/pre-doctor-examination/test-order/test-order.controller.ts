@@ -26,7 +26,7 @@ export class TestOrderController {
     @ApiOperation({
         summary: 'Chỉ định cận lâm sàng cho 1 lượt khám',
         description:
-            'Bắt buộc dựa trên 1 chẩn đoán ban đầu (initial) của lượt khám. Mỗi hạng mục tự động khởi tạo 1 ' +
+            'Chẩn đoán ban đầu (diagnosisId) là tuỳ chọn. Mỗi hạng mục tự động khởi tạo 1 ' +
             'DiagnosticTask ở trạng thái payment_pending, bàn giao sang module lab-test. Lượt khám chuyển ' +
             "sang 'awaiting_diagnostics'. 409 nếu dịch vụ đã được chỉ định và chưa hoàn tất.",
     })

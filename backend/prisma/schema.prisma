@@ -708,7 +708,7 @@ model DiagnosticOrder {
   orderCode          String    @unique @map("order_code") @db.VarChar(20)
   encounterId        String    @map("encounter_id") @db.Char(36)
   doctorId           String    @map("doctor_id") @db.Char(36)
-  diagnosisId        String    @map("diagnosis_id") @db.Char(36) // BẮT BUỘC: chỉ định dựa trên chẩn đoán sơ bộ (diagnosisType = initial) — theo FR SE02
+  diagnosisId        String?   @map("diagnosis_id") @db.Char(36) // tuỳ chọn: chẩn đoán sơ bộ (initial) làm căn cứ, nếu có
   priority           String    @default("routine") @db.VarChar(20) // routine | urgent | stat
   clinicalIndication String?   @map("clinical_indication") @db.VarChar(255) // lý do chỉ định (vd: loại trừ ACS)
   status             String    @default("ordered") @db.VarChar(20) // ordered | in_progress | completed | cancelled
@@ -719,7 +719,7 @@ model DiagnosticOrder {
 
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
-  diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
+  diagnosis Diagnosis? @relation(fields: [diagnosisId], references: [diagnosisId], onDelete: Restrict)
 
   items DiagnosticOrderItem[]
 
@@ -1320,7 +1320,7 @@ model Prescription {
   prescriptionId   String    @id @default(uuid()) @map("prescription_id") @db.Char(36)
   prescriptionCode String    @unique @map("prescription_code") @db.VarChar(20)
   encounterId      String    @map("encounter_id") @db.Char(36)
-  diagnosisId      String    @map("diagnosis_id") @db.Char(36) // diagnosis final => ICD-10
+  diagnosisId      String?   @map("diagnosis_id") @db.Char(36) // tuỳ chọn: chẩn đoán làm căn cứ, nếu có
   doctorId         String    @map("doctor_id") @db.Char(36)
   status           String    @default("draft") @db.VarChar(20) // draft => signed (= issued) => cancelled
   signedAt         DateTime? @map("signed_at")
@@ -1331,7 +1331,7 @@ model Prescription {
   updatedAt        DateTime  @updatedAt @map("updated_at")
 
   encounter Encounter @relation(fields: [encounterId], references: [encounterId], onDelete: Cascade)
-  diagnosis Diagnosis @relation(fields: [diagnosisId], references: [diagnosisId])
+  diagnosis Diagnosis? @relation(fields: [diagnosisId], references: [diagnosisId], onDelete: Restrict)
   doctor    Doctor    @relation(fields: [doctorId], references: [doctorId])
 
   items PrescriptionItem[]

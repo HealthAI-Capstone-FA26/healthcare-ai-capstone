@@ -131,14 +131,6 @@ export class ClinicalExaminationService {
             }
             assertExaminationStatusEditable(existing.status);
 
-            const primary = await tx.diagnosis.findFirst({
-                where: { encounterId, diagnosisType: 'initial', isPrimary: true },
-                select: { diagnosisId: true },
-            });
-            if (!primary) {
-                throw new BadRequestException('Cần có chẩn đoán chính (ICD-10) trước khi hoàn tất khám.');
-            }
-
             const completedAt = new Date();
             await tx.diagnosis.updateMany({
                 where: { encounterId, diagnosisType: { in: ['initial', 'differential'] } },

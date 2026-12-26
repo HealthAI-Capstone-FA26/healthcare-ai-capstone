@@ -12,13 +12,14 @@ export class TestOrderItemInputDto {
 }
 
 /**
- * SE02 — Bác sĩ chốt chỉ định cận lâm sàng. BẮT BUỘC dựa trên 1 chẩn đoán ban đầu (diagnosisType='initial')
- * của cùng lượt khám. Mỗi hạng mục tạo ra 1 DiagnosticTask 'payment_pending' (bàn giao sang lab-test).
+ * SE02 — Bác sĩ chốt chỉ định cận lâm sàng. Không bắt buộc có chẩn đoán; nếu gửi diagnosisId thì phải là
+ * chẩn đoán ban đầu (diagnosisType='initial') của cùng lượt khám. Mỗi hạng mục tạo ra 1 DiagnosticTask 'payment_pending' (bàn giao sang lab-test).
  */
 export class CreateTestOrderDto {
-    @ApiProperty({ description: 'Chẩn đoán ban đầu (initial) làm căn cứ chỉ định — cùng lượt khám', format: 'uuid' })
+    @ApiPropertyOptional({ description: 'Chẩn đoán ban đầu (initial) làm căn cứ chỉ định, nếu có — cùng lượt khám', format: 'uuid' })
+    @IsOptional()
     @IsUUID()
-    diagnosisId: string;
+    diagnosisId?: string;
 
     @ApiPropertyOptional({ enum: DIAGNOSTIC_ORDER_PRIORITIES, default: 'routine' })
     @IsOptional()
