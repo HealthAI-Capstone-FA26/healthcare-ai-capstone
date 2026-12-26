@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Param, Patch, Post, Query, UseGuards } from '@nestjs/common';
+import { Body, Controller, Get, Param, Post, UseGuards } from '@nestjs/common';
 import { ApiBearerAuth, ApiOperation, ApiTags } from '@nestjs/swagger';
 import { JwtAuthGuard } from '../../../../common/guards/jwt-auth.guard';
 import { PermissionsGuard } from '../../../../common/guards/permissions.guard';
@@ -8,8 +8,6 @@ import { Action, Resource, Scope } from '../../../../common/constants/permission
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { PatientAllergyService } from './patient-allergy.service';
 import { CreatePatientAllergyDto } from './dto/create-patient-allergy.dto';
-import { UpdatePatientAllergyStatusDto } from './dto/update-patient-allergy-status.dto';
-import { FindPatientAllergyQueryDto } from './dto/find-patient-allergy-query.dto';
 
 @ApiTags('Patient Allergy')
 @ApiBearerAuth()
@@ -32,18 +30,7 @@ export class PatientAllergyController {
   @Get('patients/:patientId/allergies')
   @RequirePermissions(`${Resource.ALLERGY}:${Action.READ}:${Scope.ALL}`)
   @ApiOperation({ summary: 'Danh sách dị ứng đã ghi nhận của 1 bệnh nhân' })
-  findByPatientId(@Param('patientId') patientId: string, @Query() query: FindPatientAllergyQueryDto) {
-    return this.patientAllergyService.findByPatientId(patientId, query);
-  }
-
-  @Patch('allergies/:id/status')
-  @RequirePermissions(`${Resource.ALLERGY}:${Action.UPDATE}:${Scope.ALL}`)
-  @ApiOperation({ summary: 'Đổi trạng thái dị ứng (active/resolved/entered_in_error) — không sửa nội dung khác' })
-  updateStatus(
-    @Param('id') id: string,
-    @Body() dto: UpdatePatientAllergyStatusDto,
-    @CurrentUser() user: RequestUser,
-  ) {
-    return this.patientAllergyService.updateStatus(id, dto, user);
+  findByPatientId(@Param('patientId') patientId: string) {
+    return this.patientAllergyService.findByPatientId(patientId);
   }
 }
