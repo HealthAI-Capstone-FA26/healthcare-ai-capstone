@@ -82,20 +82,22 @@ export class PrescriptionService {
     async create(dto: CreatePrescriptionDto, currentUser: RequestUser) {
         const doctor = await this.resolveCurrentDoctor(currentUser);
 
-        const diagnosis = await this.prisma.diagnosis.findUnique({ where: { diagnosisId: dto.diagnosisId } });
-        if (!diagnosis) {
-            throw new NotFoundException('Không tìm thấy chẩn đoán');
-        }
-        if (diagnosis.encounterId !== dto.encounterId) {
-            throw new BadRequestException('Chẩn đoán không thuộc lượt khám (encounter) đã truyền');
-        }
-        if (diagnosis.doctorId && diagnosis.doctorId !== doctor.doctorId) {
-            throw new ForbiddenException('Bạn chỉ có thể kê đơn dựa trên chẩn đoán do chính mình ghi nhận');
-        }
-        if (diagnosis.diagnosisType !== 'final' && diagnosis.diagnosisType !== 'initial') {
-            throw new BadRequestException(
-                `Chẩn đoán để kê đơn phải là chẩn đoán hợp lệ (chính thức hoặc ban đầu), hiện tại là '${diagnosis.diagnosisType}'.`,
-            );
+        if (dto.diagnosisId) {
+            const diagnosis = await this.prisma.diagnosis.findUnique({ where: { diagnosisId: dto.diagnosisId } });
+            if (!diagnosis) {
+                throw new NotFoundException('Không tìm thấy chẩn đoán');
+            }
+            if (diagnosis.encounterId !== dto.encounterId) {
+                throw new BadRequestException('Chẩn đoán không thuộc lượt khám (encounter) đã truyền');
+            }
+            if (diagnosis.doctorId && diagnosis.doctorId !== doctor.doctorId) {
+                throw new ForbiddenException('Bạn chỉ có thể kê đơn dựa trên chẩn đoán do chính mình ghi nhận');
+            }
+            if (diagnosis.diagnosisType !== 'final' && diagnosis.diagnosisType !== 'initial') {
+                throw new BadRequestException(
+                    `Chẩn đoán để kê đơn phải là chẩn đoán hợp lệ (chính thức hoặc ban đầu), hiện tại là '${diagnosis.diagnosisType}'.`,
+                );
+            }
         }
 
         const encounter = await this.prisma.encounter.findUnique({ where: { encounterId: dto.encounterId } });

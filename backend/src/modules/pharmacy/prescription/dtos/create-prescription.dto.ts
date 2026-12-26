@@ -1,6 +1,6 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiProperty, ApiPropertyOptional } from '@nestjs/swagger';
 import { Type } from 'class-transformer';
-import { ArrayMinSize, IsArray, IsUUID, ValidateNested } from 'class-validator';
+import { ArrayMinSize, IsArray, IsOptional, IsUUID, ValidateNested } from 'class-validator';
 import { PrescriptionItemDto } from './prescription-item.dto';
 
 export class CreatePrescriptionDto {
@@ -8,9 +8,10 @@ export class CreatePrescriptionDto {
     @IsUUID()
     encounterId: string;
 
-    @ApiProperty({ description: 'ID chẩn đoán (Diagnosis) làm căn cứ kê đơn', format: 'uuid' })
+    @ApiPropertyOptional({ description: 'ID chẩn đoán (Diagnosis) làm căn cứ kê đơn, nếu có', format: 'uuid' })
+    @IsOptional()
     @IsUUID()
-    diagnosisId: string;
+    diagnosisId?: string;
 
     @ApiProperty({ description: 'Danh sách dòng thuốc', type: [PrescriptionItemDto] })
     @IsArray()

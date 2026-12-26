@@ -23,7 +23,7 @@ export class PrescriptionController {
 
     @Post()
     @RequirePermissions(`${Resource.PRESCRIPTION}:${Action.CREATE}:${Scope.OWN}`)
-    @ApiOperation({ summary: 'Tạo đơn thuốc mới (status=draft) gắn với 1 Encounter + Diagnosis' })
+    @ApiOperation({ summary: 'Tạo đơn thuốc mới (status=draft) gắn với 1 Encounter (diagnosisId tuỳ chọn)' })
     create(@Body() dto: CreatePrescriptionDto, @CurrentUser() user: RequestUser) {
         return this.prescriptionService.create(dto, user);
     }

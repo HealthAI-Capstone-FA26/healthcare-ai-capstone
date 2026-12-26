@@ -84,7 +84,7 @@ export class CaseOverviewService {
 
     /**
      * Cờ cho frontend dựng phiếu khám: bước nào đang mở, đã đủ điều kiện chỉ định chưa.
-     * Quy trình: bắt đầu khám -> phiếu thăm khám -> chẩn đoán ban đầu (ICD-10) -> chỉ định cận lâm sàng.
+     * Quy trình: bắt đầu khám -> phiếu thăm khám -> chỉ định cận lâm sàng (chẩn đoán ban đầu ICD-10 là tuỳ chọn).
      */
     private buildWorkflow(
         status: string,
@@ -94,13 +94,12 @@ export class CaseOverviewService {
     ) {
         const hasInitialDiagnosis = diagnoses.some((d) => d.diagnosisType === 'initial');
         const canWrite = DOCTOR_WRITABLE_STATUSES.includes(status);
-        const canOrder = ORDERABLE_STATUSES.includes(status) && hasInitialDiagnosis;
+        const canOrder = ORDERABLE_STATUSES.includes(status) && hasExamination;
 
         let nextStep: string;
         if (status === EncounterStatus.WAITING_FOR_DOCTOR) nextStep = 'start_examination';
         else if (!canWrite) nextStep = 'none';
         else if (!hasExamination) nextStep = 'record_clinical_examination';
-        else if (!hasInitialDiagnosis) nextStep = 'record_initial_diagnosis';
         else if (!orders.some((o) => o.status !== 'cancelled')) nextStep = 'order_tests';
         else nextStep = 'await_results';
 
