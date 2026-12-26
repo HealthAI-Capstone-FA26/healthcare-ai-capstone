@@ -123,7 +123,7 @@ export class EncounterPdfService {
       include: {
         patient: {
           include: {
-            allergies: { where: { status: 'active' }, orderBy: { recordedAt: 'desc' } },
+            allergies: { orderBy: { recordedAt: 'desc' } },
             medicalHistories: { orderBy: { createdAt: 'desc' } },
           },
         },

@@ -68,7 +68,7 @@ export class CaseTimelineService {
                     include: { observations: { include: { item: true, vitalSignAlerts: true } } },
                 }),
                 // Dị ứng/tiền sử là hồ sơ DÀI HẠN theo patientId (không gắn cứng 1 encounter).
-                this.prisma.patientAllergy.findMany({ where: { patientId, status: 'active' }, orderBy: { recordedAt: 'desc' } }),
+                this.prisma.patientAllergy.findMany({ where: { patientId }, orderBy: { recordedAt: 'desc' } }),
                 this.prisma.patientMedicalHistory.findMany({ where: { patientId, status: 'active' }, orderBy: { recordedAt: 'desc' } }),
                 this.prisma.diagnosis.findMany({
                     where: { encounterId },

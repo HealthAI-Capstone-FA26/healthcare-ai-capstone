@@ -43,7 +43,7 @@ export class CaseOverviewService {
                 },
             }),
             this.prisma.patientAllergy.findMany({
-                where: { patientId, status: 'active' },
+                where: { patientId },
                 orderBy: { recordedAt: 'desc' },
             }),
             this.prisma.patientMedicalHistory.findMany({
