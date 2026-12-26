@@ -1,0 +1,58 @@
+{
+  "overallResult": "abnormal",
+  "maxAnomalyScore": 0.9,
+  "thresholdUsed": 0.5,
+  "windowMs": 1000,
+  "strideMs": 500,
+  "signalQuality": 1.0,
+  "summaryMetrics": {
+    "steps": 1000,
+    "flaggedSteps": 80,
+    "flaggedRatio": 0.08,
+    "abnormalDurationMs": 800,
+    "bundleThresholdRaw": 0.5,
+    "effectiveThresholdRaw": 0.5,
+    "scoreScale": "norm = clip(raw / (2 * bundleThreshold), 0, 1)"
+  },
+  "inferenceLatencyMs": 120,
+  "anomalies": [
+    {
+      "anomalyType": null,
+      "score": 0.9,
+      "severity": "high",
+      "startOffsetMs": 3000,
+      "endOffsetMs": 3500,
+      "affectedLeads": [
+        "I",
+        "II"
+      ],
+      "heartRateBpm": null,
+      "details": {
+        "startStep": 300,
+        "endStep": 349,
+        "steps": 50,
+        "rawScoreMax": 0.9,
+        "rawScoreMean": 0.9
+      }
+    },
+    {
+      "anomalyType": null,
+      "score": 0.8,
+      "severity": "high",
+      "startOffsetMs": 7500,
+      "endOffsetMs": 7800,
+      "affectedLeads": [
+        "I",
+        "II"
+      ],
+      "heartRateBpm": null,
+      "details": {
+        "startStep": 750,
+        "endStep": 779,
+        "steps": 30,
+        "rawScoreMax": 0.8,
+        "rawScoreMean": 0.8000000000000003
+      }
+    }
+  ]
+}

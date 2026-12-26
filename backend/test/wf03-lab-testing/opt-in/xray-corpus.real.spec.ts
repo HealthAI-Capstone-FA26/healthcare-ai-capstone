@@ -10,10 +10,13 @@ import { TesseractOcrEngine } from '../../../src/modules/lab-test/lab-ocr/tesser
  * Ngưỡng: ≥90% ảnh ngực được chấp nhận; 100% ảnh KHÔNG phải ngực (trừ nhóm 'ct_chest' — giới hạn đã biết) bị từ chối.
  */
 const dir = process.env.XRAY_CORPUS_DIR;
-const maybe = dir && existsSync(join(dir, 'manifest.json')) ? describe : describe.skip;
 jest.setTimeout(3_600_000);
 
-maybe('corpus X-quang ngoài', () => {
+describe('corpus X-quang ngoài', () => {
+    beforeAll(() => {
+        if (!dir || !existsSync(join(dir, 'manifest.json'))) throw new Error('Đặt XRAY_CORPUS_DIR tới thư mục có manifest.json (xem build-xray-corpus.py)');
+    });
+
     it('độ chính xác theo nhóm', async () => {
         const manifest: { file: string; label: 'chest' | 'not_chest'; group: string }[] = JSON.parse(readFileSync(join(dir!, 'manifest.json'), 'utf-8'));
         const engine = new TesseractOcrEngine();

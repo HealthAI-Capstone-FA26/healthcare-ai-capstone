@@ -12,7 +12,9 @@ Chạy: `npm run test:wf03`
 | unit/06-08 | ghi ECG, AI ECG, ECG stream |
 | unit/09-completion-notification | thông báo hoàn tất, Zalo |
 | objectives | OBJ-02, OBJ-03 |
-| opt-in | cần OCR thật / corpus ngoài |
+| opt-in | cần OCR thật / dịch vụ AI / corpus ngoài (`npm run test:wf03:real`) |
+
+Sinh ảnh phiếu xét nghiệm: `npm run gen:lab-sheet` (ngưỡng lấy từ seed 07 + 20).
 | support | mock, fixture dùng chung |
 
 E2E vẫn ở `test/e2e/wf03-lab-testing.e2e-spec.ts`.

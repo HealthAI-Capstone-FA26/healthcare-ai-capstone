@@ -16,6 +16,8 @@
     "lint": "eslint \"{src,apps,libs,test}/**/*.ts\" --fix",
     "test": "jest",
     "test:wf03": "jest test/wf03-lab-testing --maxWorkers=2 --testTimeout=60000",
+    "test:wf03:real": "jest test/wf03-lab-testing/opt-in --runInBand --testPathIgnorePatterns=/node_modules/",
+    "gen:lab-sheet": "ts-node test/wf03-lab-testing/support/generate-lab-sheets.ts",
     "test:wf04": "jest test/wf04-post-test-consultation --maxWorkers=2 --testTimeout=60000",
     "test:integration": "jest --runInBand --testPathIgnorePatterns \"/node_modules/\" --testRegex \".*\\.integration\\.spec\\.ts$\"",
     "test:watch": "jest --watch",
