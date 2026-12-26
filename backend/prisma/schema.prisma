@@ -521,17 +521,15 @@ model PatientAllergy {
   patientId        String   @map("patient_id") @db.Char(36)
   // Danh sách dị ứng lưu dạng text theo nhóm: nhóm ngăn cách bằng ';', mục trong nhóm ngăn cách bằng ','
   //   "[DRUG] drugA, drugB; [FOOD] foodA, foodB; [ENVIRONMENT] envA, envB"
-  // Mỗi bản ghi là toàn bộ danh sách tại thời điểm ghi nhận (không phải phần bổ sung); bản ghi mới nhất có status = active
   allergyText      String   @map("allergy_text") @db.Text
   recordedByUserId String?  @map("recorded_by_user_id") @db.Char(36)
   recordedAt       DateTime @default(now()) @map("recorded_at")
-  status           String   @default("active") @db.VarChar(20) // active | resolved | entered_in_error
   createdAt        DateTime @default(now()) @map("created_at")
 
   patient        Patient @relation(fields: [patientId], references: [patientId])
   recordedByUser User?   @relation("AllergyRecordedByUser", fields: [recordedByUserId], references: [userId])
 
-  @@index([patientId, status])
+  @@index([patientId, recordedAt])
   @@map("patient_allergies")
 }
 
