@@ -1,7 +1,9 @@
 import { Injectable, NotFoundException } from '@nestjs/common';
+import { Resource } from '../../../../common/constants/permissions.dictionary';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { CreatePatientAllergyDto } from './dto/create-patient-allergy.dto';
+import { assertPatientHistoryReadable } from './patient-history-access.util';
 import { assertPatientHistoryEditableForEncounter } from './patient-history-lock.util';
 
 @Injectable()
@@ -30,8 +32,8 @@ export class PatientAllergyService {
     });
   }
 
-  async findByPatientId(patientId: string) {
-    await this.assertPatientExists(patientId);
+  async findByPatientId(patientId: string, currentUser: RequestUser) {
+    await assertPatientHistoryReadable(this.prisma, patientId, currentUser, Resource.ALLERGY);
 
     return this.prisma.patientAllergy.findMany({
       where: { patientId },
