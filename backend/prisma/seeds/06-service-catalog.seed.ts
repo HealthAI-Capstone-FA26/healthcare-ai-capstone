@@ -48,7 +48,7 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
     // Phòng Lab quyết định có chấp nhận mẫu không nhịn ăn cho BLOODFULL hay không.
     const bloodFull = {
         serviceCode: 'BLOODFULL',
-        serviceName: 'Xét nghiệm máu tổng quát tim mạch (Full panel: CBC, sinh hóa, điện giải, mỡ máu, dấu ấn tim)',
+        serviceName: 'Xét nghiệm máu tổng quát tim mạch',
         modality: 'blood_test',
         panelGroup: 'full_blood_panel',
         resultKind: 'parametric',
@@ -93,7 +93,7 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
     const nonBloodServices = [
         {
             serviceCode: 'RESTECG12',
-            serviceName: 'Điện tâm đồ 12 chuyển đạo lúc nghỉ (Resting 12-lead ECG)',
+            serviceName: 'Điện tâm đồ',
             modality: 'ecg',
             panelGroup: 'resting_ecg',
             resultKind: 'waveform',
@@ -104,7 +104,7 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
         },
         {
             serviceCode: 'TTE',
-            serviceName: 'Siêu âm tim qua thành ngực (Transthoracic Echocardiography)',
+            serviceName: 'Siêu âm tim qua thành ngực',
             modality: 'echo',
             panelGroup: 'tte',
             resultKind: 'image_report',
@@ -115,7 +115,7 @@ export async function seedServiceCatalog(prisma: PrismaService): Promise<void> {
         },
         {
             serviceCode: 'CXRPA',
-            serviceName: 'X-quang ngực thẳng (Chest X-ray PA)',
+            serviceName: 'X-quang ngực thẳng',
             modality: 'xray',
             panelGroup: 'chest_xray',
             resultKind: 'image_report',
