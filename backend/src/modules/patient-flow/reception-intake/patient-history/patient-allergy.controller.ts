@@ -28,9 +28,9 @@ export class PatientAllergyController {
   }
 
   @Get('patients/:patientId/allergies')
-  @RequirePermissions(`${Resource.ALLERGY}:${Action.READ}:${Scope.ALL}`)
+  @RequirePermissions(`${Resource.ALLERGY}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Danh sách dị ứng đã ghi nhận của 1 bệnh nhân' })
-  findByPatientId(@Param('patientId') patientId: string) {
-    return this.patientAllergyService.findByPatientId(patientId);
+  findByPatientId(@Param('patientId') patientId: string, @CurrentUser() user: RequestUser) {
+    return this.patientAllergyService.findByPatientId(patientId, user);
   }
 }

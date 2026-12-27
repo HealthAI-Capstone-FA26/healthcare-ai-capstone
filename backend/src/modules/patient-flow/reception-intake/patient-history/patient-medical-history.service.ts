@@ -1,9 +1,11 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { Resource } from '../../../../common/constants/permissions.dictionary';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { CreatePatientMedicalHistoryDto } from './dto/create-patient-medical-history.dto';
 import { UpdatePatientMedicalHistoryStatusDto } from './dto/update-patient-medical-history-status.dto';
 import { FindPatientMedicalHistoryQueryDto } from './dto/find-patient-medical-history-query.dto';
+import { assertPatientHistoryReadable } from './patient-history-access.util';
 import { assertPatientHistoryEditableForEncounter } from './patient-history-lock.util';
 
 @Injectable()
@@ -41,8 +43,12 @@ export class PatientMedicalHistoryService {
     });
   }
 
-  async findByPatientId(patientId: string, query: FindPatientMedicalHistoryQueryDto) {
-    await this.assertPatientExists(patientId);
+  async findByPatientId(
+    patientId: string,
+    query: FindPatientMedicalHistoryQueryDto,
+    currentUser: RequestUser,
+  ) {
+    await assertPatientHistoryReadable(this.prisma, patientId, currentUser, Resource.CONDITION);
 
     return this.prisma.patientMedicalHistory.findMany({
       where: { patientId, historyType: query.historyType },

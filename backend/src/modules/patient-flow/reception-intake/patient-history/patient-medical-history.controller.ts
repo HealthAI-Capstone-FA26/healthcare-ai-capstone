@@ -30,13 +30,14 @@ export class PatientMedicalHistoryController {
   }
 
   @Get('patients/:patientId/medical-history')
-  @RequirePermissions(`${Resource.CONDITION}:${Action.READ}:${Scope.ALL}`)
+  @RequirePermissions(`${Resource.CONDITION}:${Action.READ}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Danh sách tiền sử bệnh đã ghi nhận của 1 bệnh nhân' })
   findByPatientId(
     @Param('patientId') patientId: string,
     @Query() query: FindPatientMedicalHistoryQueryDto,
+    @CurrentUser() user: RequestUser,
   ) {
-    return this.patientMedicalHistoryService.findByPatientId(patientId, query);
+    return this.patientMedicalHistoryService.findByPatientId(patientId, query, user);
   }
 
   @Patch('medical-history/:id/status')
