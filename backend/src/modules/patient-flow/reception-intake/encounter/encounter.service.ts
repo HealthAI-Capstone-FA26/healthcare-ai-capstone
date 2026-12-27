@@ -10,6 +10,7 @@ import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strate
 import { MailService } from '../../../platform/mail/mail.service';
 import { TriageQueueService } from '../triage-queue/triage-queue.service';
 import { FindEncountersQueryDto } from './dto/find-encounter-query.dto';
+import { attachConsentSigners } from '../consent/consent-signer.util';
 
 const ENCOUNTER_CODE_PREFIX = 'LK'; // "Lượt Khám" — theo cùng quy ước 2 ký tự với BN/LH/BS
 
@@ -461,7 +462,7 @@ export class EncounterService {
     if (!encounter) {
       throw new NotFoundException('Không tìm thấy lượt khám');
     }
-    return encounter;
+    return { ...encounter, consents: await attachConsentSigners(this.prisma, encounter.consents) };
   }
 
   // GET /encounters?patientId=&doctorId=&status=&date=&from=&to= — tra cứu lịch sử lượt khám của 1 bệnh nhân, hoặc lọc

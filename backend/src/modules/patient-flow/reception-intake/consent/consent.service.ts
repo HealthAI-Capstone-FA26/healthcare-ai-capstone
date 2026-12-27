@@ -4,6 +4,7 @@ import { Request } from 'express';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { consentExpiresAt, SUPPORTED_CONSENT_POLICY_TYPES } from '../../../../common/constants/consent.constants';
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
+import { attachConsentSigners } from './consent-signer.util';
 import { CreateConsentDto } from './dto/create-consent.dto';
 import { RevokeConsentDto } from './dto/revoke-consent.dto';
 import { FindConsentsQueryDto } from './dto/find-consent-query.dto';
@@ -89,7 +90,7 @@ export class ConsentService {
       : query.status === CONSENT_STATUS_ACTIVE
         ? { policyType: { in: [...SUPPORTED_CONSENT_POLICY_TYPES] } }
         : undefined;
-    return this.prisma.consent.findMany({
+    const consents = await this.prisma.consent.findMany({
       where: {
         patientId: query.patientId,
         status: query.status,
@@ -99,6 +100,7 @@ export class ConsentService {
       include: { policy: true },
       orderBy: { signedAt: 'desc' },
     });
+    return attachConsentSigners(this.prisma, consents);
   }
 
   /**
