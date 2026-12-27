@@ -1,6 +1,6 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
-import { PatientService } from '../../src/modules/patient-flow/appointment-registration/patient/patient.service';
-import { PatientGender } from '../../src/modules/patient-flow/appointment-registration/patient/dto/create-patient.dto';
+import { PatientService } from '../../../../src/modules/patient-flow/appointment-registration/patient/patient.service';
+import { PatientGender } from '../../../../src/modules/patient-flow/appointment-registration/patient/dto/create-patient.dto';
 
 describe('PatientService', () => {
   const patient = {

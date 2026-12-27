@@ -1,9 +1,9 @@
 import { ConflictException, ForbiddenException } from '@nestjs/common';
-import * as otpUtil from '../../src/modules/identity-access/auth/common/otp.util';
-import { AppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
-import { GuestAppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/guest-appointment.service';
-import { PatientGender } from '../../src/modules/patient-flow/appointment-registration/patient/dto/create-patient.dto';
-import { PaymentService } from '../../src/modules/payment/payment/payment.service';
+import * as otpUtil from '../../../../src/modules/identity-access/auth/common/otp.util';
+import { AppointmentService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
+import { GuestAppointmentService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/guest-appointment.service';
+import { PatientGender } from '../../../../src/modules/patient-flow/appointment-registration/patient/dto/create-patient.dto';
+import { PaymentService } from '../../../../src/modules/payment/payment/payment.service';
 
 describe('Online Appointment Booking + Guest Email OTP + Prepay', () => {
   const futureSlotStart = new Date(Date.now() + 24 * 60 * 60 * 1000);

@@ -4,9 +4,9 @@ import {
   ScheduleSession,
   SESSION_DEFAULTS,
   getDaySlotWindows,
-} from '../../src/common/constants/schedule-session.constants';
-import { WeeklyScheduleGenCron, getDoctorSessionsForDay } from '../../src/common/cron/weekly-schedule-gen.cron';
-import { AppointmentSlotService } from '../../src/modules/patient-flow/appointment-slot/appointment-slot.service';
+} from '../../../../src/common/constants/schedule-session.constants';
+import { WeeklyScheduleGenCron, getDoctorSessionsForDay } from '../../../../src/common/cron/weekly-schedule-gen.cron';
+import { AppointmentSlotService } from '../../../../src/modules/patient-flow/appointment-slot/appointment-slot.service';
 
 // Cron import PrismaService/RedisService bằng alias tuyệt đối ('prisma/...', 'src/...') mà Jest không resolve; spec chỉ cần chúng làm token DI.
 jest.mock('prisma/prisma.service', () => ({ PrismaService: class {} }), { virtual: true });

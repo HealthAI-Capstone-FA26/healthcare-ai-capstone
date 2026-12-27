@@ -5,9 +5,9 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { AppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
-import { getHospitalWallClockNow } from '../../src/common/utils/hospital-clock.util';
-import { installFakeSlotSeat } from '../common/fake-slot-seat';
+import { AppointmentService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
+import { getHospitalWallClockNow } from '../../../../src/common/utils/hospital-clock.util';
+import { installFakeSlotSeat } from '../../../common/fake-slot-seat';
 
 const FUTURE = new Date('2099-01-01T08:00:00.000Z');
 const PAST = new Date('2000-01-01T08:00:00.000Z');

@@ -1,12 +1,12 @@
 import { Prisma } from '@prisma/client';
-import { MarkNoShowCron } from '../../src/common/cron/mark-no-show.cron';
-import { CancelUnpaidOnlineCron } from '../../src/common/cron/cancel-unpaid-online.cron';
-import { CleanupDraftPatientsCron } from '../../src/common/cron/cleanup-draft-patients.cron';
-import { AppointmentReminderCron } from '../../src/common/cron/appointment-reminder.cron';
-import { DRAFT_PATIENT_RETENTION_DAYS } from '../../src/common/constants/patient-status.constants';
-import { UNPAID_EXPIRED_CANCEL_REASON } from '../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
-import { AppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
-import * as hospitalClock from '../../src/common/utils/hospital-clock.util';
+import { MarkNoShowCron } from '../../../../src/common/cron/mark-no-show.cron';
+import { CancelUnpaidOnlineCron } from '../../../../src/common/cron/cancel-unpaid-online.cron';
+import { CleanupDraftPatientsCron } from '../../../../src/common/cron/cleanup-draft-patients.cron';
+import { AppointmentReminderCron } from '../../../../src/common/cron/appointment-reminder.cron';
+import { DRAFT_PATIENT_RETENTION_DAYS } from '../../../../src/common/constants/patient-status.constants';
+import { UNPAID_EXPIRED_CANCEL_REASON } from '../../../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
+import { AppointmentService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/appointment.service';
+import * as hospitalClock from '../../../../src/common/utils/hospital-clock.util';
 
 const p2003 = () =>
   new Prisma.PrismaClientKnownRequestError('Foreign key constraint failed', {

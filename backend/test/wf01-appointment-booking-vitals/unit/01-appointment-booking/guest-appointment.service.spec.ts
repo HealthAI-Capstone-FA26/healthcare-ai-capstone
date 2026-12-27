@@ -1,6 +1,6 @@
 import { BadRequestException, ConflictException } from '@nestjs/common';
-import { GuestAppointmentService } from '../../src/modules/patient-flow/appointment-registration/appointment/guest-appointment.service';
-import { getHospitalWallClockNow } from '../../src/common/utils/hospital-clock.util';
+import { GuestAppointmentService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/guest-appointment.service';
+import { getHospitalWallClockNow } from '../../../../src/common/utils/hospital-clock.util';
 
 const FUTURE = new Date('2099-01-01T07:30:00.000Z');
 

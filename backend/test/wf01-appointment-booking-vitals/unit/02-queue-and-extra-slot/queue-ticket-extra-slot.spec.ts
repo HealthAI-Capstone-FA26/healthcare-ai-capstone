@@ -1,7 +1,7 @@
 import { ConflictException } from '@nestjs/common';
-import { QueueTicketService } from '../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.service';
-import { releaseSlotSeat, reserveExtraSlotSeat } from '../../src/common/utils/slot-seat.util';
-import { installFakeSlotSeat } from '../common/fake-slot-seat';
+import { QueueTicketService } from '../../../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.service';
+import { releaseSlotSeat, reserveExtraSlotSeat } from '../../../../src/common/utils/slot-seat.util';
+import { installFakeSlotSeat } from '../../../common/fake-slot-seat';
 
 // Chỗ extra cho bệnh nhân walk-in: hạn mức tổng k/ngày ở security_settings, bật/tắt bằng extraSlotBlock
 // (false = cho phép cấp vé extra, true = khoá). Vé đã cấp vẫn được khám dù sau đó admin khoá lại.

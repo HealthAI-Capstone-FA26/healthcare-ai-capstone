@@ -1,9 +1,9 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { QueueTicketService } from '../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.service';
-import { QUEUE_TICKET_EVENT } from '../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.events';
-import { compareQueueTickets } from '../../src/common/constants/queue-ticket.constants';
-import { installFakeSlotSeat } from '../common/fake-slot-seat';
+import { QueueTicketService } from '../../../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.service';
+import { QUEUE_TICKET_EVENT } from '../../../../src/modules/patient-flow/appointment-registration/queue-ticket/queue-ticket.events';
+import { compareQueueTickets } from '../../../../src/common/constants/queue-ticket.constants';
+import { installFakeSlotSeat } from '../../../common/fake-slot-seat';
 
 const p2002 = () => new Prisma.PrismaClientKnownRequestError('Unique constraint failed', { code: 'P2002', clientVersion: 'test' } as any);
 const p2025 = () => new Prisma.PrismaClientKnownRequestError('Record not found', { code: 'P2025', clientVersion: 'test' } as any);

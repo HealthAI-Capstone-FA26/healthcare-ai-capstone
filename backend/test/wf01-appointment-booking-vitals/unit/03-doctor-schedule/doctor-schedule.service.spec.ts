@@ -1,7 +1,7 @@
 import { BadRequestException, ConflictException, NotFoundException } from '@nestjs/common';
-import { DoctorScheduleService } from '../../src/modules/patient-flow/doctor-schedule/doctor-schedule.service';
-import { ScheduleSession } from '../../src/common/constants/schedule-session.constants';
-import { CreateDoctorScheduleDto } from '../../src/modules/patient-flow/doctor-schedule/dto/create-doctor-schedule.dto';
+import { DoctorScheduleService } from '../../../../src/modules/patient-flow/doctor-schedule/doctor-schedule.service';
+import { ScheduleSession } from '../../../../src/common/constants/schedule-session.constants';
+import { CreateDoctorScheduleDto } from '../../../../src/modules/patient-flow/doctor-schedule/dto/create-doctor-schedule.dto';
 
 describe('DoctorScheduleService - create (Function 11)', () => {
   let service: DoctorScheduleService;

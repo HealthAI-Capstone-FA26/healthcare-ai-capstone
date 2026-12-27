@@ -1,8 +1,8 @@
-import { RuleBasedDetector } from '../../src/modules/clinical/vitals/vital-anomaly/rule-based.detector';
-import { VitalSignDetectionOrchestrator } from '../../src/modules/clinical/vitals/vital-anomaly/vital-sign-detection.orchestrator';
-import { VitalSignDetectionListener } from '../../src/modules/clinical/vitals/vital-anomaly/vital-sign-detection.listener';
-import { VitalAlertGateway } from '../../src/modules/clinical/vitals/vital-anomaly/vital-alert.gateway';
-import { VitalSessionCreatedEvent } from '../../src/modules/clinical/vitals/vital-anomaly/vital-session-created.event';
+import { RuleBasedDetector } from '../../../../src/modules/clinical/vitals/vital-anomaly/rule-based.detector';
+import { VitalSignDetectionOrchestrator } from '../../../../src/modules/clinical/vitals/vital-anomaly/vital-sign-detection.orchestrator';
+import { VitalSignDetectionListener } from '../../../../src/modules/clinical/vitals/vital-anomaly/vital-sign-detection.listener';
+import { VitalAlertGateway } from '../../../../src/modules/clinical/vitals/vital-anomaly/vital-alert.gateway';
+import { VitalSessionCreatedEvent } from '../../../../src/modules/clinical/vitals/vital-anomaly/vital-session-created.event';
 
 // Ngưỡng người lớn 16-64 tuổi (khớp prisma/seeds/09-vital-sign-threshold.seed.ts)
 const THRESHOLDS: Record<string, { min: number; max: number }> = {

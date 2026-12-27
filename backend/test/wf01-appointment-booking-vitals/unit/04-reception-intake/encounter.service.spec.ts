@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { EncounterService } from '../../src/modules/patient-flow/reception-intake/encounter/encounter.service';
+import { EncounterService } from '../../../../src/modules/patient-flow/reception-intake/encounter/encounter.service';
 
 const p2025 = () => new Prisma.PrismaClientKnownRequestError('Record not found', { code: 'P2025', clientVersion: 'test' } as any);
 
