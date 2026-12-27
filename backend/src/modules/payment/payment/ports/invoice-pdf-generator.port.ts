@@ -26,6 +26,33 @@ function findFontBuffer(fileName: string, winFallbackName: string): Buffer | nul
   return null;
 }
 
+/** Chia text thành nhiều dòng sao cho mỗi dòng không rộng quá maxWidth. */
+function wrapText(text: string, font: PDFFont, size: number, maxWidth: number): string[] {
+  const fits = (value: string) => font.widthOfTextAtSize(value, size) <= maxWidth;
+  const lines: string[] = [];
+  let line = '';
+
+  for (let word of text.split(/\s+/).filter(Boolean)) {
+    const candidate = line ? `${line} ${word}` : word;
+    if (fits(candidate)) {
+      line = candidate;
+      continue;
+    }
+    if (line) lines.push(line);
+    // 1 từ dài hơn cả cột thì cắt theo ký tự
+    while (word.length > 1 && !fits(word)) {
+      let cut = word.length - 1;
+      while (cut > 1 && !fits(word.slice(0, cut))) cut--;
+      lines.push(word.slice(0, cut));
+      word = word.slice(cut);
+    }
+    line = word;
+  }
+
+  if (line) lines.push(line);
+  return lines;
+}
+
 /**
  * Cổng (port) xuất PDF hoá đơn + upload lên object storage — §3.5, §4.
  * Tách interface để InvoiceService không phụ thuộc cứng vào pdf-lib/MinIO.
@@ -94,7 +121,7 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
 
   async generateAndUpload(input: InvoicePdfInput): Promise<{ url: string }> {
     const pdfDoc = await PDFDocument.create();
-    const page = pdfDoc.addPage([595.28, 841.89]); // A4: 595.28 x 841.89
+    let page = pdfDoc.addPage([595.28, 841.89]); // A4: 595.28 x 841.89
 
     // Nạp font tiếng Việt Unicode qua fontkit (fallback an toàn về StandardFonts nếu không tải được font)
     const regularBuffer = findFontBuffer('Arial-Regular.ttf', 'arial.ttf');
@@ -370,9 +397,17 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
     y -= headerH;
 
     // 4.2 Các dòng dịch vụ
-    const rowH = 22;
+    const minRowH = 22;
+    const lineH = 11;
+    const descMaxWidth = colSplitX[2] - colTextLeft.desc - 8;
     let index = 1;
     for (const item of input.items) {
+      const descLines = wrapText(fmt(item.description || 'Dịch vụ'), font, 9, descMaxWidth);
+      const rowH = Math.max(minRowH, descLines.length * lineH + 11);
+      if (y - rowH < 40) {
+        page = pdfDoc.addPage([595.28, 841.89]);
+        y = 805;
+      }
       const rowBottom = y - rowH;
 
       // Nền và viền dòng
@@ -396,7 +431,7 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
         });
       }
 
-      const rowTextY = rowBottom + 6.5;
+      const rowTextY = y - 15.5; // canh theo dòng đầu tiên của tên dịch vụ
 
       // Cột 1: STT
       const sttText = String(index++);
@@ -409,12 +444,14 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
       });
 
       // Cột 2: Tên dịch vụ
-      page.drawText(fmt(item.description || 'Dịch vụ'), {
-        x: colTextLeft.desc,
-        y: rowTextY,
-        size: 9,
-        font,
-        color: rgb(0.15, 0.15, 0.15),
+      descLines.forEach((line, i) => {
+        page.drawText(line, {
+          x: colTextLeft.desc,
+          y: rowTextY - i * lineH,
+          size: 9,
+          font,
+          color: rgb(0.15, 0.15, 0.15),
+        });
       });
 
       // Cột 3: Số lượng
@@ -451,6 +488,12 @@ export class PdfInvoiceGeneratorAdapter implements InvoicePdfGeneratorPort {
     }
 
     y -= 14;
+
+    // Phần tổng tiền + chữ ký cần đi liền nhau, không đủ chỗ thì sang trang mới
+    if (y < 190) {
+      page = pdfDoc.addPage([595.28, 841.89]);
+      y = 805;
+    }
 
     // ── 5. KHỐI TỔNG KẾT & PHƯƠNG THỨC THANH TOÁN ───────────────────────────
     const summaryBoxY = y;
