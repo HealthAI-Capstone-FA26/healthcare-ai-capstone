@@ -199,6 +199,22 @@ describe('WF-03 / Result entry — updateResult', () => {
         upload.mockRestore();
     });
 
+    it('quét lại phiếu máu OCR mới: xoá các chỉ số cũ không có trong phiếu mới và thay ảnh report cũ bằng ảnh mới', async () => {
+        ctx.ocr.getAcceptedScan.mockResolvedValue({ scanId: 's4', scanKind: 'blood_sheet', imageObjectName: 'lab-ocr/new-sheet.png', extracted: {} });
+        ctx.prisma.diagnosticResultAttachment.findMany.mockResolvedValue([{ attachmentId: 'old-blood', fileUrl: 'https://cdn.test/old-sheet.png' }]);
+        const upload = jest.spyOn(require('../../../../src/common/configs/upload.config'), 'deleteFileFromS3').mockResolvedValue(undefined);
+
+        await ctx.service.updateResult('res1', { ocrScanId: 's4', values: [{ parameterId: 'p-hgb', valueNumeric: 11.2 }] } as any, 'tech');
+
+        expect(ctx.prisma.resultValue.deleteMany).toHaveBeenCalledWith({
+            where: { resultId: 'res1', parameterId: { notIn: ['p-hgb'] } },
+        });
+        expect(ctx.prisma.diagnosticResultAttachment.deleteMany).toHaveBeenCalledWith({ where: { attachmentId: { in: ['old-blood'] } } });
+        expect(ctx.prisma.diagnosticResultAttachment.create.mock.calls[0][0].data.fileUrl).toBe('lab-ocr/new-sheet.png');
+        expect(upload).toHaveBeenCalledWith('https://cdn.test/old-sheet.png');
+        upload.mockRestore();
+    });
+
     it('đã ký -> 409, không ghi gì', async () => {
         ctx.prisma.diagnosticResult.findUnique.mockResolvedValue(draft({ signedAt: new Date() }));
         await expect(ctx.service.updateResult('res1', { findings: 'x' } as any, 'tech')).rejects.toBeInstanceOf(ConflictException);

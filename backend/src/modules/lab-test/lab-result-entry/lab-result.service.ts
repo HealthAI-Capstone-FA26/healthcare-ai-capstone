@@ -338,6 +338,12 @@ export class LabResultService {
                     ...(hasContentChanges ? this.clearCompletionData() : {}),
                 },
             });
+            if (!isXray && scan && resolvedValues.length > 0) {
+                // quét lại phiếu máu OCR mới: xoá các chỉ số cũ không còn nằm trong phiếu mới
+                await tx.resultValue.deleteMany({
+                    where: { resultId, parameterId: { notIn: resolvedValues.map((v) => v.parameterId) } },
+                });
+            }
             for (const value of resolvedValues) {
                 const { parameterId, ...data } = value;
                 await tx.resultValue.upsert({
@@ -346,12 +352,20 @@ export class LabResultService {
                     update: data,
                 });
             }
-            if (scan && !(await tx.diagnosticResultAttachment.findFirst({ where: { resultId, fileUrl: scan.imageObjectName } }))) {
-                if (isXray) {
-                    // chụp lại: thay ảnh X-quang cũ (đã xác thực ở lần quét trước) bằng ảnh mới
-                    const old = await tx.diagnosticResultAttachment.findMany({ where: { resultId, attachmentRole: 'primary', metadata: { path: ['scanKind'], equals: 'chest_xray' } } });
-                    for (const o of old) replacedImages.push(o.fileUrl);
-                    if (old.length) await tx.diagnosticResultAttachment.deleteMany({ where: { attachmentId: { in: old.map((o) => o.attachmentId) } } });
+            if (scan) {
+                // chụp lại X-quang hoặc quét lại phiếu máu OCR: thay ảnh nguồn cũ bằng ảnh mới
+                const old = await tx.diagnosticResultAttachment.findMany({
+                    where: {
+                        resultId,
+                        attachmentRole: isXray ? 'primary' : 'report',
+                        metadata: { path: ['scanKind'], equals: isXray ? 'chest_xray' : 'blood_sheet' },
+                    },
+                });
+                for (const o of old) {
+                    if (o.fileUrl !== scan.imageObjectName) replacedImages.push(o.fileUrl);
+                }
+                if (old.length) {
+                    await tx.diagnosticResultAttachment.deleteMany({ where: { attachmentId: { in: old.map((o) => o.attachmentId) } } });
                 }
                 await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, resultId, actingUserId) });
             }
