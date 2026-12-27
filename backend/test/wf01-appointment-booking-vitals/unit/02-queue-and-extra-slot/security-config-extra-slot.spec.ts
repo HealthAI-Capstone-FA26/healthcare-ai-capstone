@@ -1,4 +1,4 @@
-import { SecurityConfigService } from '../../src/modules/identity-access/auth/security-config/security-config.service';
+import { SecurityConfigService } from '../../../../src/modules/identity-access/auth/security-config/security-config.service';
 
 describe('SecurityConfigService — chỗ extra walk-in', () => {
   let prisma: any;

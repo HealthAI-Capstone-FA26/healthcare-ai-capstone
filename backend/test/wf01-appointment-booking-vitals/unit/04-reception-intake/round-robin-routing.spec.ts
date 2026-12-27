@@ -1,6 +1,6 @@
-import { pickRoundRobin } from '../../src/common/utils/round-robin.util';
-import { TriageQueueService } from '../../src/modules/patient-flow/reception-intake/triage-queue/triage-queue.service';
-import { EncounterDoctorRoutingService } from '../../src/modules/patient-flow/reception-intake/encounter/encounter-doctor-routing.service';
+import { pickRoundRobin } from '../../../../src/common/utils/round-robin.util';
+import { TriageQueueService } from '../../../../src/modules/patient-flow/reception-intake/triage-queue/triage-queue.service';
+import { EncounterDoctorRoutingService } from '../../../../src/modules/patient-flow/reception-intake/encounter/encounter-doctor-routing.service';
 
 describe('Round-Robin assignment (TriageQueue & DoctorQueue)', () => {
   describe('pickRoundRobin', () => {

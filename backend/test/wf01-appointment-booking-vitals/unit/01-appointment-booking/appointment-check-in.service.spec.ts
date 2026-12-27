@@ -1,8 +1,8 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { AppointmentCheckInService } from '../../src/modules/patient-flow/appointment-registration/appointment/appointment-check-in.service';
-import { ConsentService } from '../../src/modules/patient-flow/reception-intake/consent/consent.service';
-import { evaluateCheckInWindow } from '../../src/common/utils/check-in-window.util';
-import * as hospitalClock from '../../src/common/utils/hospital-clock.util';
+import { AppointmentCheckInService } from '../../../../src/modules/patient-flow/appointment-registration/appointment/appointment-check-in.service';
+import { ConsentService } from '../../../../src/modules/patient-flow/reception-intake/consent/consent.service';
+import { evaluateCheckInWindow } from '../../../../src/common/utils/check-in-window.util';
+import * as hospitalClock from '../../../../src/common/utils/hospital-clock.util';
 
 const SLOT_START = new Date('2026-12-15T09:30:00.000Z');
 const SLOT_END = new Date('2026-12-15T11:30:00.000Z');

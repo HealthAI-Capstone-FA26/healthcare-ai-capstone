@@ -1,10 +1,10 @@
 import { BadRequestException, NotFoundException, UnauthorizedException } from '@nestjs/common';
-import { VitalInputController } from '../../src/modules/clinical/vitals/vital-input/vital-recording/vital-input.controller';
-import { VitalInputService } from '../../src/modules/clinical/vitals/vital-input/vital-recording/vital-input.service';
+import { VitalInputController } from '../../../../src/modules/clinical/vitals/vital-input/vital-recording/vital-input.controller';
+import { VitalInputService } from '../../../../src/modules/clinical/vitals/vital-input/vital-recording/vital-input.service';
 import {
   VITAL_SESSION_CREATED_EVENT,
   VitalSessionCreatedEvent,
-} from '../../src/modules/clinical/vitals/vital-anomaly/vital-session-created.event';
+} from '../../../../src/modules/clinical/vitals/vital-anomaly/vital-session-created.event';
 
 const ENC_ID = '11111111-1111-4111-8111-111111111111';
 const PAT_ID = '22222222-2222-4222-8222-222222222222';

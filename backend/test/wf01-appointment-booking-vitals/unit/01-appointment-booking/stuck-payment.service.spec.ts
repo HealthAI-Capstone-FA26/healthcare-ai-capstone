@@ -3,12 +3,12 @@ import {
   STUCK_PAYMENT_REJECTED_EVENT,
   StuckPaymentService,
   UNPAID_EXPIRED_CANCEL_REASON,
-} from '../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
-import { GUEST_TOKEN_SECRET_ENV, signGuestToken } from '../../src/common/utils/guest-token.util';
-import { PREPAID_APPOINTMENT_CONFIRMED_EVENT } from '../../src/modules/payment/payment/events/prepaid-appointment-confirmed.event';
-import * as uploadConfig from '../../src/common/configs/upload.config';
-import * as slotSeatUtil from '../../src/common/utils/slot-seat.util';
-import * as hospitalClock from '../../src/common/utils/hospital-clock.util';
+} from '../../../../src/modules/patient-flow/appointment-registration/appointment/stuck-payment.service';
+import { GUEST_TOKEN_SECRET_ENV, signGuestToken } from '../../../../src/common/utils/guest-token.util';
+import { PREPAID_APPOINTMENT_CONFIRMED_EVENT } from '../../../../src/modules/payment/payment/events/prepaid-appointment-confirmed.event';
+import * as uploadConfig from '../../../../src/common/configs/upload.config';
+import * as slotSeatUtil from '../../../../src/common/utils/slot-seat.util';
+import * as hospitalClock from '../../../../src/common/utils/hospital-clock.util';
 
 const SECRET = 'test-guest-token-secret-phase4';
 const NOW = new Date('2026-12-15T10:00:00.000Z');

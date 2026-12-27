@@ -1,6 +1,6 @@
 import { BadRequestException, NotFoundException } from '@nestjs/common';
-import { VitalReferenceRangeService } from '../../src/modules/clinical/vitals/vital-reference-range/vital-reference-range.service';
-import { calculateAge } from '../../src/modules/clinical/vitals/common/vital-threshold.utils';
+import { VitalReferenceRangeService } from '../../../../src/modules/clinical/vitals/vital-reference-range/vital-reference-range.service';
+import { calculateAge } from '../../../../src/modules/clinical/vitals/common/vital-threshold.utils';
 
 const items = [
   { itemId: 'i-hr', itemCode: 'HR', itemName: 'Mạch', unit: 'bpm' },
