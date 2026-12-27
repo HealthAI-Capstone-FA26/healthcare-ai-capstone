@@ -14,6 +14,31 @@ export async function assertPatientHistoryReadable(
   currentUser: RequestUser,
   resource: Resource,
 ): Promise<void> {
+  return assertPatientHistoryAccess(prisma, patientId, currentUser, resource, Action.READ);
+}
+
+/**
+ * Kiểm tra quyền thao tác (CREATE/UPDATE) trên hồ sơ dị ứng / tiền sử:
+ * - Nhân viên có scope >= group thao tác được mọi bệnh nhân.
+ * - Bệnh nhân (scope own) chỉ thao tác được hồ sơ gắn với tài khoản của mình.
+ */
+export async function assertPatientHistoryWritable(
+  prisma: PrismaService,
+  patientId: string,
+  currentUser: RequestUser,
+  resource: Resource,
+  action: Action.CREATE | Action.UPDATE,
+): Promise<void> {
+  return assertPatientHistoryAccess(prisma, patientId, currentUser, resource, action);
+}
+
+async function assertPatientHistoryAccess(
+  prisma: PrismaService,
+  patientId: string,
+  currentUser: RequestUser,
+  resource: Resource,
+  action: Action,
+): Promise<void> {
   const patient = await prisma.patient.findUnique({
     where: { patientId },
     select: { userId: true },
@@ -22,8 +47,8 @@ export async function assertPatientHistoryReadable(
     throw new NotFoundException('Không tìm thấy bệnh nhân');
   }
 
-  const isStaff = hasPermissionScope(currentUser.permissions, resource, Action.READ, Scope.GROUP);
+  const isStaff = hasPermissionScope(currentUser.permissions, resource, action, Scope.GROUP);
   if (!isStaff && patient.userId !== currentUser.userId) {
-    throw new ForbiddenException('Bạn không có quyền xem hồ sơ bệnh nhân này');
+    throw new ForbiddenException('Bạn không có quyền truy cập hồ sơ bệnh nhân này');
   }
 }
