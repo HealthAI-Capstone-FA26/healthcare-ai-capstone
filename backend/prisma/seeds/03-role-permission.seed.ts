@@ -56,6 +56,7 @@ const ROLE_GRANTS: Record<string, Grant[]> = {
     [ACTOR_ROLE.PATIENT]: [
         grant(Resource.PATIENT, CRU, Scope.OWN),
         grant(Resource.ALLERGY, CRU, Scope.OWN),
+        grant(Resource.CONDITION, CRU, Scope.OWN),
         grant(Resource.APPOINTMENT, CRU, Scope.OWN),
         grant(Resource.DOCTOR_SCHEDULE, [READ], Scope.OWN),
         grant(Resource.CONSENT_POLICY, [READ], Scope.GROUP),

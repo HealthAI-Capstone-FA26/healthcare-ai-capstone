@@ -8,6 +8,7 @@ import { Action, Resource, Scope } from '../../../../common/constants/permission
 import { RequestUser } from '../../../identity-access/auth/strategies/jwt.strategy';
 import { PatientMedicalHistoryService } from './patient-medical-history.service';
 import { CreatePatientMedicalHistoryDto } from './dto/create-patient-medical-history.dto';
+import { UpdatePatientMedicalHistoryDto } from './dto/update-patient-medical-history.dto';
 import { UpdatePatientMedicalHistoryStatusDto } from './dto/update-patient-medical-history-status.dto';
 import { FindPatientMedicalHistoryQueryDto } from './dto/find-patient-medical-history-query.dto';
 
@@ -19,7 +20,7 @@ export class PatientMedicalHistoryController {
   constructor(private readonly patientMedicalHistoryService: PatientMedicalHistoryService) { }
 
   @Post('patients/:patientId/medical-history')
-  @RequirePermissions(`${Resource.CONDITION}:${Action.CREATE}:${Scope.ALL}`)
+  @RequirePermissions(`${Resource.CONDITION}:${Action.CREATE}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Khai báo 1 tiền sử bệnh mới cho bệnh nhân (hồ sơ dài hạn, không gắn cứng 1 lượt khám)' })
   create(
     @Param('patientId') patientId: string,
@@ -27,6 +28,18 @@ export class PatientMedicalHistoryController {
     @CurrentUser() user: RequestUser,
   ) {
     return this.patientMedicalHistoryService.create(patientId, dto, user);
+  }
+
+  @Patch('patients/:patientId/medical-history/:historyId')
+  @RequirePermissions(`${Resource.CONDITION}:${Action.UPDATE}:${Scope.OWN}`)
+  @ApiOperation({ summary: 'Cập nhật thông tin tiền sử bệnh nền của bệnh nhân' })
+  update(
+    @Param('patientId') patientId: string,
+    @Param('historyId') historyId: string,
+    @Body() dto: UpdatePatientMedicalHistoryDto,
+    @CurrentUser() user: RequestUser,
+  ) {
+    return this.patientMedicalHistoryService.update(patientId, historyId, dto, user);
   }
 
   @Get('patients/:patientId/medical-history')
@@ -41,7 +54,7 @@ export class PatientMedicalHistoryController {
   }
 
   @Patch('medical-history/:id/status')
-  @RequirePermissions(`${Resource.CONDITION}:${Action.UPDATE}:${Scope.ALL}`)
+  @RequirePermissions(`${Resource.CONDITION}:${Action.UPDATE}:${Scope.OWN}`)
   @ApiOperation({ summary: 'Đổi trạng thái tiền sử bệnh (active/resolved/inactive) — không sửa nội dung khác' })
   updateStatus(
     @Param('id') id: string,
