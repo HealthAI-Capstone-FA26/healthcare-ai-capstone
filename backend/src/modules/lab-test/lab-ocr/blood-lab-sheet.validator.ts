@@ -110,17 +110,29 @@ function nameMatches(sheetNameNorm: string, patientName: string): boolean {
     return matched / Math.min(a.length, b.length) >= 0.75;
 }
 
-export function checkPatient(sheet: Pick<ParsedSheet, 'patient'>, ctx: Pick<ValidationContext, 'patient'>, issues: ScanIssue[]): ValidationResult['patientCheck'] & { mismatch: boolean } {
+const nameKey = (s: string) => normalizeText(s).replace(/[^a-z]/g, '');
+
+export function checkPatient(
+    sheet: Pick<ParsedSheet, 'patient'>,
+    ctx: Pick<ValidationContext, 'patient'>,
+    issues: ScanIssue[],
+    { blockOnName = false }: { blockOnName?: boolean } = {},
+): ValidationResult['patientCheck'] & { mismatch: boolean } {
     const { patient } = ctx;
     // Missing or unreadable fields are unverified; compare each field that is actually available.
     let verifiedAny = false;
     let mismatch = false;
+    let nameDiffers = false;
 
     if (sheet.patient.name && patient.fullName) {
         verifiedAny = true;
-        if (!nameMatches(sheet.patient.name, patient.fullName)) {
-            mismatch = true;
-            issues.push(issue('error', 'PATIENT_NAME_MISMATCH', `Họ tên trên phiếu ("${sheet.patient.name}") không khớp bệnh nhân của chỉ định này. Kiểm tra lại phiếu — có thể là phiếu của người khác.`));
+        const differs = blockOnName
+            ? !nameMatches(sheet.patient.name, patient.fullName)
+            : nameKey(sheet.patient.name) !== nameKey(patient.fullName);
+        if (differs) {
+            if (blockOnName) mismatch = true;
+            else nameDiffers = true;
+            issues.push(issue(blockOnName ? 'error' : 'warning', 'PATIENT_NAME_MISMATCH', `Họ tên trên phiếu (\"${sheet.patient.name}\") không khớp hoàn toàn hồ sơ bệnh nhân. Kiểm tra lại — có thể là phiếu của người khác hoặc OCR đọc sai.`));
         }
     }
     if (sheet.patient.dateOfBirthYear && patient.dateOfBirth) {
@@ -144,7 +156,7 @@ export function checkPatient(sheet: Pick<ParsedSheet, 'patient'>, ctx: Pick<Vali
         issues.push(issue('warning', 'PATIENT_NOT_VERIFIED', 'Chưa thể xác minh bệnh nhân từ họ tên hoặc năm sinh trên phiếu; vui lòng đối chiếu ảnh với hồ sơ trước khi lưu kết quả.'));
     }
     return {
-        status: mismatch ? 'mismatch' : verifiedAny ? 'match' : 'unverified',
+        status: mismatch ? 'mismatch' : verifiedAny && !nameDiffers ? 'match' : 'unverified',
         sheetName: sheet.patient.name,
         sheetDobYear: sheet.patient.dateOfBirthYear,
         sheetGender: sheet.patient.gender,
@@ -242,13 +254,20 @@ function validateField(f: ParsedSheetField, ctx: ValidationContext): ValidatedFi
 
     // 5) mất dấu thập phân — kiểm tra TRƯỚC plausibility để gợi ý giá trị đúng
     const sheetRange = f.reference && f.reference.min !== null && f.reference.max !== null ? f.reference : null;
-    if (SLIP_SENSITIVE.has(spec.code)) {
+    // Số đã đọc được dấu thập phân thì không thể là "mất dấu".
+    if (SLIP_SENSITIVE.has(spec.code) && !/[.,]/.test(f.rawValueText)) {
         const slipVsSheet = sheetRange && f.value > sheetRange.max! * 5 ? suggestDecimalSlip(f.value, sheetRange, [Number.NEGATIVE_INFINITY, Number.POSITIVE_INFINITY]) : null;
         const slipVsBand = !sheetRange && isBeyondBand(converted, band, 5) ? suggestDecimalSlip(converted, band, spec.plausible) : null;
         if (slipVsSheet !== null || slipVsBand !== null) {
             const sugSheet = slipVsSheet !== null ? slipVsSheet : null;
             const suggested = sugSheet !== null ? (factor === 1 ? sugSheet : roundTo(sugSheet * factor, spec.decimals)) : roundTo(slipVsBand!, spec.decimals + 1);
-            return reject('POSSIBLE_DECIMAL_LOSS', `Giá trị ${f.rawValueText} lớn bất thường so với khoảng tham chiếu${sheetRange ? ` in trên phiếu (${sheetRange.text})` : ''} — nghi OCR làm mất dấu thập phân (có thể là ${suggested}). Đối chiếu ảnh rồi nhập tay.`, suggested);
+            const refMax = sheetRange ? sheetRange.max! : band!.max!;
+            const ratio = (sheetRange ? f.value : converted) / refMax;
+            if (ratio <= 10 && converted >= spec.plausible[0] && converted <= spec.plausible[1]) {
+                // Có thể là giá trị nguy kịch thật: vẫn điền để còn cảnh báo theo ngưỡng, KTV bắt buộc đối chiếu.
+                warn('POSSIBLE_DECIMAL_LOSS', `Giá trị ${f.rawValueText} cao bất thường — đối chiếu ảnh: giá trị thật rất cao, hoặc OCR mất dấu thập phân (có thể là ${suggested}).`);
+                base.suggestedValue = suggested;
+            } else return reject('POSSIBLE_DECIMAL_LOSS', `Giá trị ${f.rawValueText} lớn bất thường so với khoảng tham chiếu${sheetRange ? ` in trên phiếu (${sheetRange.text})` : ''} — nghi OCR làm mất dấu thập phân (có thể là ${suggested}). Đối chiếu ảnh rồi nhập tay.`, suggested);
         }
     }
 

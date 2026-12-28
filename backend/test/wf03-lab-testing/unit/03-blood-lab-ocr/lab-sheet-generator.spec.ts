@@ -70,10 +70,10 @@ describe('WF-03 / Blood OCR — bộ sinh phiếu xét nghiệm', () => {
     });
 
     // GIỚI HẠN CỦA SRC: đường huyết nguy kịch thật (>= 501, gấp > 5 lần cận trên) bị loại, KTV phải nhập tay.
-    it('GLU 554 mg/dL bị backend loại vì nghi mất dấu thập phân (không tự điền)', async () => {
+    it('GLU 554 mg/dL cao bất thường -> vẫn điền nhưng phải xem lại', async () => {
         const { result } = readBack(await buildLabSheet({ ...MALE, values: { GLU: 554 } }));
         const glu = result.fields.find((f) => f.parameterCode === 'GLU')!;
-        expect(glu.valueNumeric).toBeNull();
+        expect(glu).toMatchObject({ valueNumeric: 554, status: 'needs_review' });
         expect(glu.issues.map((i) => i.code)).toContain('POSSIBLE_DECIMAL_LOSS');
     });
 

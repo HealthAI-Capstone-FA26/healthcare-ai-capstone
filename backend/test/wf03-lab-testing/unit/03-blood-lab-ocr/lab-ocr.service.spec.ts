@@ -94,7 +94,7 @@ describe('WF-03 / Blood OCR — LabOcrService.scan', () => {
 
     it('ảnh đã từng quét đạt (cùng sha256) -> dùng lại object cũ, không upload lại', async () => {
         useSheet();
-        prisma.labOcrScan.findFirst.mockResolvedValue({ imageObjectName: 'lab-ocr/old.png' });
+        prisma.labOcrScan.findFirst.mockImplementation(async ({ where }: any) => where.taskId ? null : { imageObjectName: 'lab-ocr/old.png' });
         await scan();
         expect(put).not.toHaveBeenCalled();
         expect(storedScan().imageObjectName).toBe('lab-ocr/old.png');

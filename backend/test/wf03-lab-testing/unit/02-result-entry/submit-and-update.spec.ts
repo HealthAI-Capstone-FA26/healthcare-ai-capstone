@@ -215,6 +215,18 @@ describe('WF-03 / Result entry — updateResult', () => {
         upload.mockRestore();
     });
 
+    it('ảnh cũ còn được nhiệm vụ khác dùng -> KHÔNG xoá khỏi kho', async () => {
+        ctx.ocr.getAcceptedScan.mockResolvedValue({ scanId: 's4', scanKind: 'blood_sheet', imageObjectName: 'lab-ocr/new.png', extracted: {} });
+        ctx.prisma.diagnosticResultAttachment.findMany.mockResolvedValue([{ attachmentId: 'old', fileUrl: 'https://cdn.test/shared.png' }]);
+        ctx.prisma.diagnosticResultAttachment.count.mockResolvedValue(1);
+        const remove = jest.spyOn(require('../../../../src/common/configs/upload.config'), 'deleteFileFromS3').mockResolvedValue(undefined);
+
+        await ctx.service.updateResult('res1', { ocrScanId: 's4' } as any, 'tech');
+
+        expect(remove).not.toHaveBeenCalled();
+        remove.mockRestore();
+    });
+
     it('đã ký -> 409, không ghi gì', async () => {
         ctx.prisma.diagnosticResult.findUnique.mockResolvedValue(draft({ signedAt: new Date() }));
         await expect(ctx.service.updateResult('res1', { findings: 'x' } as any, 'tech')).rejects.toBeInstanceOf(ConflictException);

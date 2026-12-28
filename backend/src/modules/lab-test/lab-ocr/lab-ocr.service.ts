@@ -111,8 +111,7 @@ export class LabOcrService {
             patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
             normalBands,
             ocrAvgConfidence: avgConfidence,
-            // Cho phép tái sử dụng ảnh đã quét trước đó (sẽ dùng lại imageObjectName cũ trên S3/MinIO thay vì chặn 422).
-            imageUsedByOtherTask: false,
+            imageUsedByOtherTask: await this.isImageUsedByOtherTask(img.sha256, taskId),
         });
         // chỉ giữ các field có trong danh mục ĐANG HOẠT ĐỘNG của dịch vụ (phòng khi seed đã bỏ chỉ số)
         const activeFields = validation.fields.filter((f) => paramByCode.has(f.parameterCode));
@@ -223,12 +222,28 @@ export class LabOcrService {
         };
     }
 
+    /** "Đã dùng" = nhiệm vụ khác (chưa huỷ) có lần quét đạt của đúng ảnh này VÀ đã lưu kết quả. */
+    private async isImageUsedByOtherTask(imageSha256: string, taskId: string): Promise<boolean> {
+        const used = await this.prisma.labOcrScan.findFirst({
+            where: {
+                imageSha256, scanKind: 'blood_sheet', status: 'accepted', taskId: { not: taskId },
+                task: { status: { not: 'cancelled' }, result: { is: { resultStatus: { not: 'cancelled' } } } },
+            },
+            select: { scanId: true },
+        });
+        return !!used;
+    }
+
     /** Dùng khi lưu kết quả có ocrScanId: scan phải của đúng task, đúng loại (phiếu máu / X-quang), đã đạt và chưa bị thay thế. */
     async getAcceptedScan(scanId: string, taskId: string, kind: 'blood_sheet' | 'chest_xray' = 'blood_sheet') {
         const scan = await this.prisma.labOcrScan.findUnique({ where: { scanId } });
         if (!scan || scan.taskId !== taskId) throw new NotFoundException('Không tìm thấy lần quét OCR của nhiệm vụ này.');
         if (scan.scanKind !== kind) throw new BadRequestException(`Lần quét này thuộc loại '${scan.scanKind}', không phải '${kind}'.`);
         if (scan.status !== 'accepted') throw new BadRequestException('Lần quét này không đạt hoặc đã bị thay bằng lần quét mới, không thể đính kèm.');
+        // Kiểm lại lúc lưu: hai nhiệm vụ có thể cùng quét một ảnh trước khi bên nào lưu kết quả.
+        if (kind === 'blood_sheet' && (await this.isImageUsedByOtherTask(scan.imageSha256, taskId))) {
+            throw new BadRequestException('Ảnh phiếu này đã được dùng cho kết quả của một nhiệm vụ khác.');
+        }
         return scan;
     }
 }
