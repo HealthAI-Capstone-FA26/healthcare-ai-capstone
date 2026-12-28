@@ -320,7 +320,7 @@ export class MailService {
                     Email nhận thông báo:
                   </td>
                   <td style="padding: 10px 0 2px 0; color: #ffffff; font-weight: 700; font-size: 13px; text-align: right;">
-                    ${esc(params.to)}
+                    <a href="mailto:${esc(params.to)}" style="color: #ffffff; text-decoration: none; font-weight: 700;">${esc(params.to)}</a>
                   </td>
                 </tr>
               </table>
