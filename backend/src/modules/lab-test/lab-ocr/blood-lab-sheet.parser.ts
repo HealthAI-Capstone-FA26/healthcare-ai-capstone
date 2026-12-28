@@ -308,7 +308,7 @@ function parseFieldLine(
             if (n === null) continue;
             value = n;
             censor = glued[1] === '<' || glued[1] === '≤' ? '<' : glued[1] === '>' || glued[1] === '≥' ? '>' : null;
-            rawValueText = tok;
+            rawValueText = glued[1] + glued[2]; // bỏ hậu tố cờ ("12.5H") để bước sau đọc được số
             resultIdx = i;
             if (glued[3] && glued[3] !== '*') tail.splice(i + 1, 0, glued[3].replace(/[()]/g, ''));
             break;

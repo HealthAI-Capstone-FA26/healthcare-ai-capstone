@@ -275,6 +275,12 @@ export class LabResultService {
                 },
             });
             if (scan) await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, row.resultId, enteredByUserId) });
+            if (scan && !isXray) {
+                await tx.labOcrScan.updateMany({
+                    where: { taskId: taskId, scanKind: 'blood_sheet', status: 'accepted', scanId: { not: scan.scanId } },
+                    data: { status: 'superseded' },
+                });
+            }
             return row;
         });
 
@@ -368,10 +374,25 @@ export class LabResultService {
                     await tx.diagnosticResultAttachment.deleteMany({ where: { attachmentId: { in: old.map((o) => o.attachmentId) } } });
                 }
                 await tx.diagnosticResultAttachment.create({ data: this.scanAttachmentData(scan, resultId, actingUserId) });
+                if (!isXray) {
+                    await tx.labOcrScan.updateMany({
+                        where: { taskId: existing.taskId, scanKind: 'blood_sheet', status: 'accepted', scanId: { not: scan.scanId } },
+                        data: { status: 'superseded' },
+                    });
+                }
             }
         });
 
-        for (const key of replacedImages) await deleteFileFromS3(key);
+        for (const key of replacedImages) {
+            // Ảnh có thể đang được kết quả/nhiệm vụ khác dùng chung -> chỉ xoá khi không còn ai tham chiếu.
+            const [attachments, scans] = await Promise.all([
+                this.prisma.diagnosticResultAttachment.count({ where: { fileUrl: key } }),
+                this.prisma.labOcrScan.count({ where: { imageObjectName: key, status: 'accepted', taskId: { not: existing.taskId } } }),
+            ]);
+            if (attachments || scans) continue;
+            await deleteFileFromS3(key);
+            await this.prisma.labOcrScan.updateMany({ where: { imageObjectName: key }, data: { status: 'superseded' } });
+        }
         // Sửa mô tả/kết luận cũng phải chạy lại detection (trước đây chỉ chạy khi có chỉ số thay đổi).
         if (resolvedValues.length > 0 || dto.findings !== undefined || dto.overallConclusion !== undefined) {
             this.eventEmitter.emit(LAB_RESULT_SUBMITTED_EVENT, new LabResultSubmittedEvent(resultId, false));

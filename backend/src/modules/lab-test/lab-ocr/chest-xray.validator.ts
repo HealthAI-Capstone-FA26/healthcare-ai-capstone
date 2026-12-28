@@ -110,7 +110,7 @@ export function validateChestXray(f: ChestXrayFeatures, doc: OcrDocument, ctx: X
 
     const header = parsePatientHeader(doc.lines.slice(0, 40));
     const patientIssues: ScanIssue[] = [];
-    const pc = checkPatient({ patient: { name: header.name, dateOfBirthYear: header.dateOfBirthYear, dateOfBirthFull: header.dateOfBirthFull, gender: header.gender } }, ctx, patientIssues);
+    const pc = checkPatient({ patient: { name: header.name, dateOfBirthYear: header.dateOfBirthYear, dateOfBirthFull: header.dateOfBirthFull, gender: header.gender } }, ctx, patientIssues, { blockOnName: true });
     const patientCheck = { status: pc.status, sheetName: pc.sheetName, sheetDobYear: pc.sheetDobYear, sheetGender: pc.sheetGender };
     // trên phim X-quang, "không đọc được tên" là chuyện thường — chỉ nhắc nhẹ
     const infoPatient = patientIssues.map((i) => (i.code === 'PATIENT_NOT_VERIFIED' ? { ...i, severity: 'info' as const, message: 'Không đọc được họ tên/năm sinh cháy trên phim — KTV tự đối chiếu bằng mắt với ảnh.' } : i));

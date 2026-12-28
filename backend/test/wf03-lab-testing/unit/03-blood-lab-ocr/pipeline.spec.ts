@@ -99,3 +99,14 @@ describe('WF-03 / Blood OCR — client gọi sidecar', () => {
         expect(http.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/table', '/prepare']);
     });
 });
+
+describe('WF-03 / Blood OCR — giá trị dính cờ', () => {
+    const line = (text: string, x: number, y: number) => ({ text, confidence: 95, bbox: [x, y, x + 200, y + 30] as [number, number, number, number] });
+    const table = [['HGB', '95L', 'g/L', '130 - 170'], ['Glucose', '12.5H', 'mmol/L', '3.9 - 5.6']]
+        .flatMap((r, i) => r.map((t, c) => line(t, c * 300, 100 + i * 60)));
+
+    it('giữ được giá trị có hậu tố H/L', () => {
+        const { parsed } = toParsedSheet(extractLocalRows(table), { name: null, dateOfBirthYear: null, dateOfBirthFull: null, gender: null }, [], table, 'male');
+        expect(parsed.fields.map((f) => [f.parameterCode, f.value, f.sheetFlag])).toEqual([['HGB', 95, 'L'], ['GLU', 12.5, 'H']]);
+    });
+});

@@ -40,7 +40,6 @@ describe('WF-03 / Blood OCR — validator: cấp độ phiếu', () => {
     });
 
     it.each([
-        ['khác họ tên', { fullName: 'Lê Thị Hoa', dateOfBirth: null, gender: null }],
         ['khác năm sinh', { fullName: null, dateOfBirth: new Date('1990-01-01Z'), gender: null }],
     ])('phiếu của người khác (%s) -> PATIENT_MISMATCH', (_label, patient) => {
         const r = validate(ROWS, { patient });
@@ -52,6 +51,12 @@ describe('WF-03 / Blood OCR — validator: cấp độ phiếu', () => {
         const r = validate(ROWS, {}, [HEADER[0], HEADER[3]]);
         expect(r.patientCheck.status).toBe('unverified');
         expect(codes(r)).toContain('PATIENT_NOT_VERIFIED');
+    });
+
+    it.each(['Lê Thị Hoa', 'Nguyễn Văn Anh'])('lệch họ tên (%s) -> chỉ cảnh báo, không chặn', (fullName) => {
+        const r = validate(ROWS, { patient: { fullName, dateOfBirth: null, gender: null } });
+        expect(r).toMatchObject({ accepted: true, patientCheck: { status: 'unverified' } });
+        expect(codes(r)).toContain('PATIENT_NAME_MISMATCH');
     });
 
     it('ảnh đã dùng cho task khác -> DUPLICATE_IMAGE', () => {
