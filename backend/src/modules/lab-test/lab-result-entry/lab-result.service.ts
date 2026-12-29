@@ -18,7 +18,7 @@ import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
 import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import { BLOOD_PARAM_BY_CODE } from '../lab-ocr/blood-parameter.catalog';
 import { LabOcrService } from '../lab-ocr/lab-ocr.service';
-import { deleteFileFromS3 } from '../../../common/configs/upload.config';
+import { BUCKET_NAME, deleteFileFromS3, minioClient } from '../../../common/configs/upload.config';
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signal-storage.port';
 import { isStreamableFormat, parseEcgSignal } from '../ecg-stream/ecg-signal-reader';
 import { buildEcgLeadWaveformImages } from './ecg-waveform-image.builder';
@@ -444,7 +444,24 @@ export class LabResultService {
         let fileUrl: string;
         if (file) {
             assertFileSignature(file, dto.fileType);
-            fileUrl = (await uploadDiagnosticFile(file, `diagnostic-attachments/${resultId}`)).objectName;
+            const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
+            const existingAttachment = await this.prisma.diagnosticResultAttachment.findFirst({
+                where: {
+                    fileType: dto.fileType,
+                    metadata: { path: ['sha256'], equals: fileSha256 },
+                },
+                select: { fileUrl: true },
+                orderBy: { uploadedAt: 'desc' },
+            });
+            const reusableUrl =
+                existingAttachment?.fileUrl && (await minioClient.statObject(BUCKET_NAME, existingAttachment.fileUrl))
+                    ? existingAttachment.fileUrl
+                    : null;
+            fileUrl = reusableUrl ?? (await uploadDiagnosticFile(file, `diagnostic-attachments/${resultId}`)).objectName;
+            metadata =
+                metadata && typeof metadata === 'object' && !Array.isArray(metadata)
+                    ? { ...(metadata as Record<string, Prisma.InputJsonValue>), sha256: fileSha256 }
+                    : { sha256: fileSha256 };
         } else if (dto.fileUrl) {
             fileUrl = dto.fileUrl;
         } else {

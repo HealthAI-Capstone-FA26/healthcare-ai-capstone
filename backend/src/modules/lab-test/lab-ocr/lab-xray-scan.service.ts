@@ -3,7 +3,7 @@ import { PrismaService } from '../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../identity-access/user/actor-role.service';
 import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { LabTaskService } from '../lab-task-intake/lab-task.service';
-import { deleteFileFromS3 } from '../../../common/configs/upload.config';
+import { BUCKET_NAME, deleteFileFromS3, minioClient } from '../../../common/configs/upload.config';
 import { presignDiagnosticFile, uploadDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
 import { LabOcrEngine } from './ocr-engine.port';
 import { ChestXrayClassification, ChestXrayClassifier } from './chest-xray-classifier.port';
@@ -116,14 +116,18 @@ export class LabXrayScanService {
             });
         }
 
-        // 3) lưu ảnh vào S3/MinIO (hoặc tái sử dụng địa chỉ ảnh cũ cùng sha256 nếu đã tồn tại), thay thế các lần quét đạt trước đó
+        // 3) lưu ảnh vào S3/MinIO (hoặc tái sử dụng địa chỉ ảnh cũ cùng sha256 nếu còn tồn tại trên storage), thay thế các lần quét đạt trước đó
         const existingStored = await this.prisma.labOcrScan.findFirst({
             where: { imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted', imageObjectName: { not: '-' } },
             select: { imageObjectName: true },
             orderBy: { createdAt: 'desc' },
         });
+        const reusableObjectName =
+            existingStored?.imageObjectName && (await minioClient.statObject(BUCKET_NAME, existingStored.imageObjectName))
+                ? existingStored.imageObjectName
+                : null;
         const imageObjectName =
-            existingStored?.imageObjectName ?? (await uploadDiagnosticFile(file, `xray/${taskId}`)).objectName;
+            reusableObjectName ?? (await uploadDiagnosticFile(file, `xray/${taskId}`)).objectName;
         const previous = await this.prisma.labOcrScan.findMany({ where: { taskId, scanKind: 'chest_xray', status: 'accepted' } });
         const scan = await this.prisma.labOcrScan.create({
             data: {

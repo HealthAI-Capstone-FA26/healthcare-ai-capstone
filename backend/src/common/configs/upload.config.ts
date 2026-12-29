@@ -8,6 +8,7 @@ import {
     PutObjectCommand,
     GetObjectCommand,
     DeleteObjectCommand,
+    HeadObjectCommand,
     HeadBucketCommand,
     CreateBucketCommand,
 } from '@aws-sdk/client-s3';
@@ -61,6 +62,21 @@ export const minioClient = {
 
     async removeObject(bucket: string, objectName: string): Promise<void> {
         await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: objectName }));
+    },
+
+    async statObject(bucket: string, objectName: string): Promise<boolean> {
+        if (process.env.NODE_ENV === 'test') return true;
+        try {
+            await s3.send(new HeadObjectCommand({ Bucket: bucket, Key: objectName }));
+            return true;
+        } catch (err: any) {
+            const status = err?.$metadata?.httpStatusCode;
+            const name = err?.name;
+            if (status === 404 || name === 'NotFound' || name === 'NoSuchKey') {
+                return false;
+            }
+            return true;
+        }
     },
 
     presignedGetObject(bucket: string, objectName: string, expirySeconds = 900): Promise<string> {
