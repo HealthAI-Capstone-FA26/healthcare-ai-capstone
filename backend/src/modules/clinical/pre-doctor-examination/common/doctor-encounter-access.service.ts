@@ -1,4 +1,4 @@
-import { ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { Encounter, Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../../prisma/prisma.service';
 import { ActorRoleService } from '../../../identity-access/user/actor-role.service';
@@ -8,6 +8,7 @@ import { EncounterStatus } from '../../../../common/utils/encounter-status.util'
 import { AppointmentStatus } from '../../../../common/utils/appointment-status.util';
 import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.constants';
 import { assertEncounterStatusIn } from './encounter-status.guard';
+import { findOccupyingExam, lockDoctorExam } from '../../../../common/utils/doctor-active-exam.util';
 
 /**
  * Điểm kiểm soát DUY NHẤT cho mọi thao tác GHI của bác sĩ trong SE02 (khám lâm sàng, chẩn đoán, chỉ định):
@@ -45,9 +46,9 @@ export class DoctorEncounterAccessService {
     }
 
     /**
-     * Bác sĩ bắt đầu khám. Idempotent và an toàn khi 2 request đồng thời (updateMany có điều kiện status):
+     * Bác sĩ bắt đầu khám (hoặc tiếp tục ca đang tạm dừng). Ném 409 nếu bác sĩ đang khám ca khác. Idempotent và an toàn khi 2 request đồng thời (updateMany có điều kiện status):
      *  - Encounter waiting_for_doctor -> in_progress; gán doctorId nếu còn trống;
-     *  - DoctorQueueEntry waiting|called -> in_progress, ghi examStartedAt;
+     *  - DoctorQueueEntry waiting|called|skipped -> in_progress, ghi examStartedAt; paused -> in_progress;
      *  - Appointment checked_in -> in_progress.
      * Trả về true nếu lần gọi này thực sự chuyển trạng thái Encounter.
      */
@@ -60,6 +61,8 @@ export class DoctorEncounterAccessService {
         const appointmentWhere = encounter.appointmentId
             ? { appointmentId: encounter.appointmentId }
             : { encounter: { encounterId } };
+
+        await this.claimDoctor(tx, encounter, doctorId);
 
         if (encounter.status !== EncounterStatus.WAITING_FOR_DOCTOR) {
             if (!encounter.doctorId) {
@@ -81,7 +84,7 @@ export class DoctorEncounterAccessService {
         if (moved.count === 0) return false;
 
         await tx.doctorQueueEntry.updateMany({
-            where: { encounterId, status: { in: [DoctorQueueStatus.WAITING, DoctorQueueStatus.CALLED] } },
+            where: { encounterId, status: { in: [DoctorQueueStatus.WAITING, DoctorQueueStatus.CALLED, DoctorQueueStatus.SKIPPED] } },
             data: { status: DoctorQueueStatus.IN_PROGRESS, examStartedAt: new Date() },
         });
 
@@ -92,5 +95,53 @@ export class DoctorEncounterAccessService {
             });
         }
         return true;
+    }
+
+    /** Tạm dừng ca đang khám để bác sĩ nhận ca khác. Idempotent. */
+    async pauseExamination(tx: Prisma.TransactionClient, encounterId: string, doctorId: string): Promise<boolean> {
+        await lockDoctorExam(tx, doctorId);
+        const { count } = await tx.doctorQueueEntry.updateMany({
+            where: { encounterId, status: DoctorQueueStatus.IN_PROGRESS, encounter: { status: EncounterStatus.IN_PROGRESS } },
+            data: { status: DoctorQueueStatus.PAUSED },
+        });
+        if (count > 0) return true;
+
+        const entry = await tx.doctorQueueEntry.findUnique({ where: { encounterId }, select: { status: true } });
+        if (entry?.status === DoctorQueueStatus.PAUSED) return false;
+        throw new BadRequestException('Ca khám này không ở trạng thái đang khám nên không thể tạm dừng.');
+    }
+
+    /**
+     * Chỉ kiểm tra khi thao tác làm ca này CHIẾM bác sĩ (bắt đầu mới hoặc tiếp tục sau tạm dừng).
+     * Khoá theo bác sĩ để 2 request "bắt đầu khám" đồng thời ở 2 bệnh nhân không cùng lọt qua.
+     */
+    private async claimDoctor(
+        tx: Prisma.TransactionClient,
+        encounter: Pick<Encounter, 'encounterId' | 'status' | 'doctorId'>,
+        doctorId: string,
+    ): Promise<void> {
+        const { encounterId, status } = encounter;
+        if (status !== EncounterStatus.WAITING_FOR_DOCTOR && status !== EncounterStatus.IN_PROGRESS) return;
+
+        const ownerId = encounter.doctorId ?? doctorId;
+        await lockDoctorExam(tx, ownerId);
+
+        const entry = await tx.doctorQueueEntry.findUnique({ where: { encounterId }, select: { status: true } });
+        const isPaused = entry?.status === DoctorQueueStatus.PAUSED;
+        if (status === EncounterStatus.IN_PROGRESS && !isPaused) return;
+
+        const other = await findOccupyingExam(tx, ownerId, encounterId);
+        if (other) {
+            throw new ConflictException(
+                `Bạn đang khám bệnh nhân ${other.patient.fullName} (${other.encounterCode}). ` +
+                'Hãy tạm dừng khám hoặc chỉ định xét nghiệm cho bệnh nhân đó trước khi khám bệnh nhân khác.',
+            );
+        }
+        if (isPaused) {
+            await tx.doctorQueueEntry.updateMany({
+                where: { encounterId, status: DoctorQueueStatus.PAUSED },
+                data: { status: DoctorQueueStatus.IN_PROGRESS },
+            });
+        }
     }
 }

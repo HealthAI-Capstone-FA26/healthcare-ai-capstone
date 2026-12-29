@@ -10,6 +10,7 @@ import { EncounterStatus } from '../../../../common/utils/encounter-status.util'
 import { generateUniqueCode } from '../../../../common/utils/code-generator.util';
 import { ORDERABLE_STATUSES, assertEncounterStatusIn } from '../common/encounter-status.guard';
 import { DoctorEncounterAccessService } from '../common/doctor-encounter-access.service';
+import { pauseIfDoctorBusy } from '../../../../common/utils/doctor-active-exam.util';
 import { CreateTestOrderDto } from './dto/create-test-order.dto';
 import { CancelTestOrderItemDto } from './dto/cancel-test-order-item.dto';
 import { OrderItemCancelledEvent, ORDER_ITEM_CANCELLED_EVENT } from './events/order-item-cancelled.event';
@@ -45,7 +46,7 @@ export class TestOrderService {
     ) { }
 
     async create(encounterId: string, dto: CreateTestOrderDto, currentUserId: string) {
-        const { doctor } = await this.access.prepareWrite(
+        const { doctor, encounter } = await this.access.prepareWrite(
             encounterId,
             currentUserId,
             ORDERABLE_STATUSES,
@@ -97,6 +98,11 @@ export class TestOrderService {
             });
             if (examination?.status !== 'completed') {
                 throw new BadRequestException('Cần hoàn tất khám lâm sàng trước khi lập chỉ định cận lâm sàng.');
+            }
+
+            // Ca đang tạm dừng phải được tiếp tục (bác sĩ đang rảnh) mới chỉ định được.
+            if (encounter.status === EncounterStatus.IN_PROGRESS) {
+                await this.access.startExaminationIfNeeded(tx, encounter, doctor.doctorId);
             }
 
             const alreadyActive = await tx.diagnosticOrderItem.findMany({
@@ -355,6 +361,7 @@ export class TestOrderService {
                     where: { encounterId: encounter.encounterId },
                     data: { status: EncounterStatus.IN_PROGRESS },
                 });
+                await pauseIfDoctorBusy(tx, encounter.encounterId);
             }
         });
 

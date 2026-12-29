@@ -4,6 +4,7 @@ export enum DoctorQueueStatus {
   WAITING = 'waiting',
   CALLED = 'called',
   IN_PROGRESS = 'in_progress',
+  PAUSED = 'paused', // bác sĩ tạm dừng khám để nhận ca khác; Encounter vẫn 'in_progress'
   DONE = 'done',
   SKIPPED = 'skipped',
   CANCELLED = 'cancelled',
@@ -15,6 +16,7 @@ export const ACTIVE_DOCTOR_QUEUE_STATUSES: string[] = [
   DoctorQueueStatus.WAITING,
   DoctorQueueStatus.CALLED,
   DoctorQueueStatus.IN_PROGRESS,
+  DoctorQueueStatus.PAUSED,
 ];
 
 // Key advisory lock chung cho MỌI nơi sinh queueOrder của hàng đợi bác sĩ trong 1 ngày (schema v2: chỉ 1 chuyên khoa).

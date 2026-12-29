@@ -11,6 +11,8 @@ import {
     normalizeStructured,
 } from './findings-composer';
 import { labelFindings } from './findings-labeler';
+import { EncounterStatus } from '../../../../common/utils/encounter-status.util';
+import { DoctorQueueStatus } from '../../../../common/constants/doctor-queue.constants';
 import { EXAMINATION_STATUS, assertExaminationStatusEditable } from '../common/examination-status.guard';
 
 type TextKey = 'inspectionFindings' | 'palpationFindings' | 'percussionFindings' | 'auscultationFindings';
@@ -113,7 +115,7 @@ export class ClinicalExaminationService {
      * Không đổi trạng thái Encounter (đóng lượt khám vẫn là POST /encounters/:id/finish).
      */
     async complete(encounterId: string, currentUserId: string) {
-        const { doctor } = await this.access.prepareWrite(
+        const { doctor, encounter } = await this.access.prepareWrite(
             encounterId,
             currentUserId,
             DOCTOR_WRITABLE_STATUSES,
@@ -130,6 +132,9 @@ export class ClinicalExaminationService {
                 throw new BadRequestException('Chưa có phiếu khám lâm sàng, hãy lưu phiếu trước khi hoàn tất.');
             }
             assertExaminationStatusEditable(existing.status);
+
+            // Ca đang tạm dừng phải được tiếp tục (bác sĩ đang rảnh) mới hoàn tất được.
+            await this.access.startExaminationIfNeeded(tx, encounter, doctor.doctorId);
 
             const completedAt = new Date();
             await tx.diagnosis.updateMany({
@@ -163,6 +168,20 @@ export class ClinicalExaminationService {
             select: { encounterId: true, status: true, doctorId: true },
         });
         return { ...fresh, started };
+    }
+
+    /** Bác sĩ bấm "Tạm dừng khám". Tiếp tục lại bằng startExamination. */
+    async pauseExamination(encounterId: string, currentUserId: string) {
+        const { doctor } = await this.access.prepareWrite(
+            encounterId,
+            currentUserId,
+            [EncounterStatus.IN_PROGRESS],
+            'tạm dừng khám',
+        );
+        const paused = await this.prisma.$transaction((tx) =>
+            this.access.pauseExamination(tx, encounterId, doctor.doctorId),
+        );
+        return { encounterId, queueStatus: DoctorQueueStatus.PAUSED, paused };
     }
 
     async findByEncounterId(encounterId: string) {
