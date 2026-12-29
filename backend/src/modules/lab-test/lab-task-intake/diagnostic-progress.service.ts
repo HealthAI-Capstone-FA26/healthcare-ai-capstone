@@ -2,6 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../../../../prisma/prisma.service';
 import { EncounterStatus, isValidEncounterTransition } from '../../../common/utils/encounter-status.util';
+import { pauseIfDoctorBusy } from '../../../common/utils/doctor-active-exam.util';
 
 type Db = PrismaService | Prisma.TransactionClient;
 
@@ -138,6 +139,9 @@ export class DiagnosticProgressService {
             where: { encounterId, status: current },
             data: { status: target },
         });
+        if (result.count > 0 && target === EncounterStatus.IN_PROGRESS) {
+            await pauseIfDoctorBusy(db, encounterId);
+        }
         return { before: current, after: result.count > 0 ? target : current };
     }
 }

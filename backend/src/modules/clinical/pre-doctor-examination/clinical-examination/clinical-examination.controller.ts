@@ -37,6 +37,19 @@ export class ClinicalExaminationController {
         return this.clinicalExaminationService.startExamination(encounterId, currentUserId);
     }
 
+    @Post('pause')
+    @RequirePermissions(`${Resource.ENCOUNTER}:${Action.UPDATE}:${Scope.GROUP}`)
+    @AllowActorRoles(ACTOR_ROLE.DOCTOR)
+    @ApiOperation({
+        summary: 'Bác sĩ tạm dừng khám (DoctorQueueEntry: in_progress → paused) để khám bệnh nhân khác',
+        description: 'Idempotent. Encounter giữ nguyên in_progress. Gọi POST .../start để tiếp tục.',
+    })
+    @ApiParam({ name: 'encounterId', format: 'uuid' })
+    @ApiOkResponse({ description: '{ encounterId, queueStatus, paused } — paused=false nếu đã tạm dừng từ trước.' })
+    pause(@Param('encounterId', ParseUUIDPipe) encounterId: string, @CurrentUser('userId') currentUserId: string) {
+        return this.clinicalExaminationService.pauseExamination(encounterId, currentUserId);
+    }
+
     @Post('clinical-examination')
     @RequirePermissions(`${Resource.ENCOUNTER}:${Action.UPDATE}:${Scope.GROUP}`)
     @AllowActorRoles(ACTOR_ROLE.DOCTOR)

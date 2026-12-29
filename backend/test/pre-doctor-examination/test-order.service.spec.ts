@@ -106,6 +106,7 @@ describe('TestOrderService - Function 15: create', () => {
         };
 
         mockAccessService = {
+            startExaminationIfNeeded: jest.fn().mockResolvedValue(false),
             prepareWrite: jest.fn().mockResolvedValue({
                 doctor: mockDoctor,
                 encounter: mockEncounter,

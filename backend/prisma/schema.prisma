@@ -447,7 +447,7 @@ model DoctorQueueEntry {
   queueOrder      Int       @map("queue_order")
   priority        String    @default("normal") @db.VarChar(20) // normal | urgent | emergency
   intakeChannel   String    @map("intake_channel") @db.VarChar(20) // online | walk_in  (copy từ appointment, phục vụ sắp xếp ưu tiên)
-  status          String    @default("waiting") @db.VarChar(20) // waiting | called | in_progress | done | skipped | cancelled
+  status          String    @default("waiting") @db.VarChar(20) // waiting | called | in_progress | paused | done | skipped | cancelled
   enteredQueueAt  DateTime  @default(now()) @map("entered_queue_at")
   doctorQueueDate DateTime  @map("doctor_queue_date") @db.Date
   calledAt        DateTime? @map("called_at")
