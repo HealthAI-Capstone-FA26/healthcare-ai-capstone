@@ -1,4 +1,4 @@
-/** Gọi VLM qua API chat-completions kèm JSON Schema để ép đầu ra đúng khuôn. Chỉ nhận ảnh ĐÃ che PII. */
+/** Gọi VLM qua API chat-completions kèm JSON Schema để ép đầu ra đúng khuôn. Chỉ nhận ảnh đã qua sanitizeMedicalImage. */
 import { ChestXrayView, MedicalImageType } from '../chest-xray-classifier.port';
 import { VlmConfig } from './vlm.config';
 
@@ -7,7 +7,7 @@ export const VIEWS: ChestXrayView[] = ['PA', 'AP', 'LATERAL', 'UNKNOWN'];
 
 const SYSTEM_PROMPT =
     'You are an image-type gate for a hospital workflow. You only classify the kind of image; you never diagnose, describe findings, or read text. ' +
-    'Black rectangles are privacy redactions: ignore them. Answer only with the requested JSON.';
+    'Answer only with the requested JSON.';
 
 const USER_PROMPT =
     'Classify this medical image into strictly one category: ' +
