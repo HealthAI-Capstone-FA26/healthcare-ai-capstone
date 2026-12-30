@@ -1,4 +1,4 @@
-import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException, Optional, UnauthorizedException } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, HttpException, HttpStatus, Inject, Injectable, Logger, NotFoundException, Optional, UnauthorizedException, UnprocessableEntityException } from '@nestjs/common';
 import * as bcrypt from 'bcrypt';
 import { createHash } from 'crypto';
 import { EventEmitter2 } from '@nestjs/event-emitter';
@@ -443,9 +443,28 @@ export class LabResultService {
             }
         }
 
+        if (file) assertFileSignature(file, dto.fileType);
+
+        // Siêu âm tim: cùng quy tắc với X-quang, chỉ khác loại được nhận là ECHOCARDIOGRAM. Kiểm tra TRƯỚC khi lưu tệp.
+        // DICOM/video/PDF không phân loại được nên bỏ qua.
+        const warnings: { severity: 'warning'; code: string; message: string }[] = [];
+        if (file && result.task.orderItem?.service.modality === 'echo' && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+            const model = await this.imageClassifier?.classify(file.buffer).catch(() => null);
+            if (!model?.imageType) {
+                warnings.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh — KTV xác nhận đây là ảnh siêu âm tim.' });
+            } else if (model.imageType !== 'ECHOCARDIOGRAM' && model.confidence >= 0.5) {
+                const message = `Mô hình phân loại ảnh cho rằng đây không phải ảnh siêu âm tim (độ tin cậy ${Math.round(model.confidence * 100)}%).`;
+                throw new UnprocessableEntityException({
+                    statusCode: 422, error: 'ECHO_IMAGE_REJECTED', code: 'CLASSIFIER_REJECTED', message,
+                    issues: [{ severity: 'error', code: 'CLASSIFIER_REJECTED', message }],
+                });
+            } else if (model.imageType !== 'ECHOCARDIOGRAM') {
+                warnings.push({ severity: 'warning', code: 'MODEL_CHECK_UNCERTAIN', message: 'Mô hình không chắc đây là ảnh siêu âm tim — KTV xác nhận bằng mắt.' });
+            }
+        }
+
         let fileUrl: string;
         if (file) {
-            assertFileSignature(file, dto.fileType);
             const fileSha256 = createHash('sha256').update(file.buffer).digest('hex');
             const existingAttachment = await this.prisma.diagnosticResultAttachment.findFirst({
                 where: {
@@ -468,17 +487,6 @@ export class LabResultService {
             fileUrl = dto.fileUrl;
         } else {
             throw new BadRequestException('Phải cung cấp tệp đính kèm (file) hoặc fileUrl có sẵn.');
-        }
-
-        // Siêu âm tim: phân loại ảnh tĩnh, CHỈ cảnh báo (không chặn). DICOM/video/PDF bỏ qua.
-        const warnings: { severity: 'warning'; code: string; message: string }[] = [];
-        if (file && result.task.orderItem?.service.modality === 'echo' && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
-            const model = await this.imageClassifier?.classify(file.buffer).catch(() => null);
-            if (!model?.imageType) {
-                warnings.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh — KTV xác nhận đây là ảnh siêu âm tim.' });
-            } else if (model.imageType !== 'ECHOCARDIOGRAM') {
-                warnings.push({ severity: 'warning', code: 'IMAGE_TYPE_MISMATCH', message: 'Mô hình cho rằng đây không phải ảnh siêu âm tim — kiểm tra lại ảnh đã chọn.' });
-            }
         }
 
         const attachment = await this.prisma.$transaction(async (tx) => {
