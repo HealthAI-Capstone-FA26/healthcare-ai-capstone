@@ -5,14 +5,14 @@ import { ACTOR_ROLE } from '../../../common/constants/actor-role.constant';
 import { LabTaskService } from '../lab-task-intake/lab-task.service';
 import { BUCKET_NAME, deleteFileFromS3, minioClient } from '../../../common/configs/upload.config';
 import { presignDiagnosticFile, uploadDiagnosticFile } from '../lab-result-entry/diagnostic-upload.config';
-import { LabOcrEngine } from './ocr-engine.port';
 import { ChestXrayClassification, ChestXrayClassifier } from './chest-xray-classifier.port';
 import { ImageClassificationDto } from './dtos/image-classification.dto';
-import { runChestXrayPipeline } from './chest-xray.pipeline';
+import { inspectMedicalImage } from './vlm/image-sanitize';
+import { ScanIssue } from './lab-ocr.types';
 
 /**
- * Bước 1 của luồng X-quang: KTV upload ảnh -> kiểm tra ảnh + OCR chữ cháy -> (đạt) lưu ảnh vào S3/MinIO + trả KHUNG NHẬP các tham số của dịch vụ
- * (CTR, ...); (không đạt) 422, ảnh KHÔNG được lưu. Bước 2: POST /lab-tasks/:id/results kèm ocrScanId -> ảnh được đính kèm làm ảnh chính.
+ * Bước 1 của luồng X-quang: KTV upload ảnh -> VLM phân loại -> (đạt) lưu ảnh vào S3/MinIO + trả KHUNG NHẬP tham số; (bị từ chối) 422, không lưu.
+ * VLM tắt/lỗi -> vẫn nhận ảnh kèm cảnh báo MODEL_CHECK_UNAVAILABLE. Danh tính KHÔNG được kiểm tra từ ảnh (ảnh không có chữ định danh).
  */
 @Injectable()
 export class LabXrayScanService {
@@ -22,7 +22,6 @@ export class LabXrayScanService {
         private readonly prisma: PrismaService,
         private readonly actorRoleService: ActorRoleService,
         private readonly labTaskService: LabTaskService,
-        private readonly engine: LabOcrEngine,
         private readonly classifier: ChestXrayClassifier,
     ) { }
 
@@ -58,70 +57,43 @@ export class LabXrayScanService {
         const service = task.orderItem.service;
         if (service.modality !== 'xray') throw new BadRequestException('Bước này chỉ áp dụng cho dịch vụ X-quang (modality xray).');
         if (task.result?.signedAt) throw new ConflictException('Kết quả đã được ký, không thể thay ảnh.');
-        const patient = task.orderItem.order.encounter.patient;
 
-        // 1) ảnh màu -> xám, thử nhiều góc xoay, OCR chữ cháy, xác thực (xem chest-xray.pipeline.ts)
-        let result;
-        try {
-            result = await runChestXrayPipeline(
-                file.buffer,
-                this.engine,
-                {
-                    patient: { fullName: patient.fullName, dateOfBirth: patient.dateOfBirth, gender: patient.gender },
-                },
-                // Cho phép tái sử dụng ảnh đã quét trước đó (sẽ dùng lại imageObjectName cũ trên S3/MinIO thay vì chặn 422).
-                async () => false,
-            );
-        } catch (e) {
-            const m = (e as Error).message;
-            if (m.startsWith('XRAY_IMAGE_INVALID:')) throw new BadRequestException(m.slice('XRAY_IMAGE_INVALID:'.length));
-            throw e;
-        }
-        const { verdict, orientation, prep, doc, rotationDeg } = result;
+        // 1) ảnh phải giải mã được và đủ lớn
+        const info = await inspectMedicalImage(file.buffer).catch((e) => {
+            throw new BadRequestException((e as Error).message);
+        });
 
-        // 2) mô hình phân loại (nếu có) — có quyền phủ quyết
-        let classifierVerdict: ChestXrayClassification | null = null;
-        if (verdict.accepted) {
-            classifierVerdict = await this.classifier.classify(file.buffer).catch((e) => {
-                this.logger.warn(`Classifier lỗi, bỏ qua: ${(e as Error).message}`);
-                return null;
-            });
-            if (classifierVerdict && !classifierVerdict.isChestXray && classifierVerdict.confidence >= 0.5) {
-                verdict.accepted = false;
-                verdict.rejectCode = null;
-                verdict.rejectMessage = `${this.describeModelRejection(classifierVerdict)} (độ tin cậy ${Math.round(classifierVerdict.confidence * 100)}%).`;
-            } else if (!classifierVerdict && this.classifier.enabled) {
-                // Mô hình đang bật nhưng không kiểm tra được (xử lý ảnh / VLM lỗi) — KTV phải tự đối chiếu.
-                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh bằng mô hình — KTV xác nhận bằng mắt đây là X-quang ngực thẳng.' });
-            } else if (classifierVerdict && !classifierVerdict.isChestXray) {
-                // Mô hình không nhận là phim ngực thẳng nhưng độ tin cậy < 50%: không từ chối, nhưng không được im lặng.
-                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNCERTAIN', message: 'Mô hình không chắc đây là X-quang ngực thẳng — KTV xác nhận bằng mắt trước khi lưu.' });
-            }
-        }
-
-        if (!verdict.accepted) {
+        // 2) VLM phân loại: là lớp kiểm tra nội dung ảnh duy nhất
+        const model: ChestXrayClassification | null = await this.classifier.classify(file.buffer).catch((e) => {
+            this.logger.warn(`Classifier lỗi: ${(e as Error).message}`);
+            return null;
+        });
+        const issues: ScanIssue[] = [];
+        if (!model) {
+            issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh bằng mô hình — KTV xác nhận bằng mắt đây là X-quang ngực thẳng.' });
+        } else if (!model.isChestXray && model.confidence >= 0.5) {
+            const message = `${this.describeModelRejection(model)} (độ tin cậy ${Math.round(model.confidence * 100)}%).`;
             await this.prisma.labOcrScan.create({
                 data: {
-                    taskId, uploadedByUserId: userId, imageObjectName: '-', imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'rejected',
-                    rejectReason: (verdict.rejectMessage ?? '').slice(0, 255),
-                    avgConfidence: Number(doc.avgConfidence.toFixed(2)),
-                    issues: verdict.issues as unknown as object,
+                    taskId, uploadedByUserId: userId, imageObjectName: '-', imageSha256: info.sha256, scanKind: 'chest_xray', status: 'rejected',
+                    rejectReason: message.slice(0, 255), avgConfidence: 0,
+                    issues: [{ severity: 'error', code: 'CLASSIFIER_REJECTED', message }] as unknown as object,
                 },
             });
-            this.logger.warn(`X-quang bị từ chối (${verdict.rejectCode ?? 'CLASSIFIER_REJECTED'}) cho task ${taskId}`);
+            this.logger.warn(`X-quang bị từ chối (CLASSIFIER_REJECTED) cho task ${taskId}`);
             throw new UnprocessableEntityException({
-                statusCode: 422,
-                error: 'XRAY_IMAGE_REJECTED',
-                code: verdict.rejectCode ?? 'CLASSIFIER_REJECTED',
-                message: verdict.rejectMessage,
-                issues: verdict.issues,
-                patientCheck: verdict.patientCheck,
+                statusCode: 422, error: 'XRAY_IMAGE_REJECTED', code: 'CLASSIFIER_REJECTED', message,
+                issues: [{ severity: 'error', code: 'CLASSIFIER_REJECTED', message }],
             });
+        } else if (!model.isChestXray) {
+            issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNCERTAIN', message: 'Mô hình không chắc đây là X-quang ngực thẳng — KTV xác nhận bằng mắt trước khi lưu.' });
         }
+        const view = model?.view === 'PA' || model?.view === 'AP' ? model.view : 'unknown';
+        const score = model?.isChestXray ? Math.round(model.confidence * 100) : 0;
 
         // 3) lưu ảnh vào S3/MinIO (hoặc tái sử dụng địa chỉ ảnh cũ cùng sha256 nếu còn tồn tại trên storage), thay thế các lần quét đạt trước đó
         const existingStored = await this.prisma.labOcrScan.findFirst({
-            where: { imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted', imageObjectName: { not: '-' } },
+            where: { imageSha256: info.sha256, scanKind: 'chest_xray', status: 'accepted', imageObjectName: { not: '-' } },
             select: { imageObjectName: true },
             orderBy: { createdAt: 'desc' },
         });
@@ -134,11 +106,10 @@ export class LabXrayScanService {
         const previous = await this.prisma.labOcrScan.findMany({ where: { taskId, scanKind: 'chest_xray', status: 'accepted' } });
         const scan = await this.prisma.labOcrScan.create({
             data: {
-                taskId, uploadedByUserId: userId, imageObjectName, imageSha256: prep.sha256, scanKind: 'chest_xray', status: 'accepted',
-                avgConfidence: Number(doc.avgConfidence.toFixed(2)),
-                rawText: doc.text.slice(0, 5000),
-                extracted: { mimeType: file.mimetype, sizeBytes: file.size, view: verdict.view, score: verdict.score, studyDate: verdict.studyDate, classifier: classifierVerdict } as unknown as object,
-                issues: verdict.issues as unknown as object,
+                taskId, uploadedByUserId: userId, imageObjectName, imageSha256: info.sha256, scanKind: 'chest_xray', status: 'accepted',
+                avgConfidence: 0,
+                extracted: { mimeType: file.mimetype, sizeBytes: file.size, view, score, classifier: model } as unknown as object,
+                issues: issues as unknown as object,
             },
         });
         for (const old of previous) {
@@ -161,32 +132,30 @@ export class LabXrayScanService {
             orderBy: { displayOrder: 'asc' },
         });
         const imageUrl = await presignDiagnosticFile(imageObjectName);
-        const structureConfidence: 'high' | 'medium' | 'low' = verdict.score >= 70 ? 'high' : verdict.score >= 50 ? 'medium' : 'low';
-        const identityVerified = verdict.patientCheck.status === 'match';
-        this.logger.log(`X-quang đạt cho task ${taskId} (score ${verdict.score}, view ${verdict.view}) -> ${imageObjectName}`);
+        // Giữ nguyên cấu trúc response cũ cho FE; các trường từng lấy từ heuristic/OCR nay trả giá trị trung tính.
+        const structureConfidence: 'high' | 'medium' | 'low' = score >= 70 ? 'high' : score >= 50 ? 'medium' : 'low';
+        this.logger.log(`X-quang đạt cho task ${taskId} (model ${score}, view ${view}) -> ${imageObjectName}`);
 
         return {
             scanId: scan.scanId,
             status: 'accepted' as const,
-            image: { url: imageUrl, expiresInSeconds: 900, width: prep.originalWidth, height: prep.originalHeight, sha256: prep.sha256, suggestedRotationDegrees: rotationDeg, wasColor: orientation.wasColor },
+            image: { url: imageUrl, expiresInSeconds: 900, width: info.width, height: info.height, sha256: info.sha256, suggestedRotationDegrees: 0, wasColor: info.wasColor },
             validation: {
-                score: verdict.score,
-                // `confidence` CHỈ phản ánh mức giống cấu trúc phim ngực thẳng, KHÔNG nói gì về việc ảnh có đúng bệnh nhân hay không.
-                // Khi chưa xác minh được danh tính từ chữ cháy trên phim thì không để hiện 'high' (tránh KTV ỷ lại) — xem identityVerified.
-                confidence: identityVerified ? structureConfidence : structureConfidence === 'high' ? 'medium' : structureConfidence,
+                score,
+                confidence: structureConfidence === 'high' ? ('medium' as const) : structureConfidence, // chưa xác minh danh tính nên không báo 'high'
                 structureConfidence,
-                identityVerified,
-                ...(identityVerified ? {} : { advisory: 'Chưa xác minh được danh tính từ ảnh — BẮT BUỘC đối chiếu họ tên/mã bệnh nhân với phim bằng mắt trước khi lưu.' }),
-                view: verdict.view,
-                evidence: verdict.evidence,
-                studyDate: verdict.studyDate,
-                modelChecked: !!classifierVerdict,
-                modelImageType: classifierVerdict?.imageType ?? null,
-                modelConfidence: classifierVerdict?.confidence ?? null,
-                note: 'Kiểm tra bằng heuristic ảnh + OCR chữ cháy, KHÔNG phải chẩn đoán; KTV đối chiếu bằng mắt trước khi lưu.',
+                identityVerified: false,
+                advisory: 'Chưa xác minh được danh tính từ ảnh — BẮT BUỘC đối chiếu đúng bệnh nhân trước khi lưu.',
+                view,
+                evidence: { structure: !!model?.isChestXray, ocrChestKeywords: [] as string[], ocrViewMarkers: [] as string[], textLines: 0 },
+                studyDate: null,
+                modelChecked: !!model,
+                modelImageType: model?.imageType ?? null,
+                modelConfidence: model?.confidence ?? null,
+                note: 'Phân loại ảnh bằng mô hình, KHÔNG phải chẩn đoán; KTV đối chiếu bằng mắt trước khi lưu.',
             },
-            patientCheck: verdict.patientCheck,
-            issues: verdict.issues,
+            patientCheck: { status: 'unverified' as const, sheetName: null, sheetDobYear: null, sheetGender: null },
+            issues,
             form: {
                 serviceCode: service.serviceCode,
                 serviceName: service.serviceName,

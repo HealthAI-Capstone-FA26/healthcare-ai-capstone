@@ -66,14 +66,10 @@ export class LabOcrController {
     @UseInterceptors(FileInterceptor('file', xrayUploadConfig))
     @ApiConsumes('multipart/form-data')
     @ApiOperation({
-        summary: 'Upload + xác thực ảnh X-quang ngực thẳng -> lưu S3/MinIO + trả khung nhập tham số',
+        summary: 'Upload ảnh X-quang ngực thẳng -> VLM phân loại -> lưu S3/MinIO + trả khung nhập tham số',
         description:
-            'BƯỚC 1 của luồng X-quang. Ảnh -> kiểm tra (xám, không phải tài liệu, cấu trúc 2 phế trường kẹp trung thất) -> OCR chữ cháy trên phim ' +
-            '(PA/AP, CHEST/NGỰC; loại CT/MRI/bộ phận khác/tư thế nghiêng; đối chiếu họ tên/năm sinh/ngày chụp với bệnh nhân; ảnh trùng) -> ' +
-            '[mô hình phân loại nếu được cấu hình]. Đạt: ảnh được lưu vào kho (S3/MinIO) và trả `form.fields` để FE hiện khung nhập (CTR, ...) + `image.url` ' +
-            '(presigned 15 phút). Không đạt: 422 `{code, message, issues}`, ảnh KHÔNG được lưu. BƯỚC 2: POST /lab-tasks/:id/results với `ocrScanId` + ' +
-            'values/findings/overallConclusion (dịch vụ X-quang BẮT BUỘC có ocrScanId hợp lệ), rồi Complete và ký. ' +
-            'GIỚI HẠN: heuristic, không phải mô hình chẩn đoán — CT lát cắt ngực không có chữ chú thích có thể lọt; xem `validation.confidence` + `issues`. Chỉ JPEG/PNG/WebP (chưa nhận DICOM ở bước này).',
+            'Ảnh bị mô hình từ chối (độ tin cậy từ 50%) -> 422, không lưu. Mô hình tắt/lỗi/không chắc -> vẫn lưu kèm cảnh báo trong `issues`. ' +
+            'Không kiểm tra danh tính hay ngày chụp từ ảnh. BƯỚC 2: POST /lab-tasks/:id/results với `ocrScanId`. Chỉ JPEG/PNG/WebP.',
     })
     @ApiParam({ name: 'id', description: 'ID nhiệm vụ (taskId) của dịch vụ X-quang', format: 'uuid' })
     @ApiBody({ schema: { type: 'object', required: ['file'], properties: { file: { type: 'string', format: 'binary', description: 'Ảnh JPEG/PNG/WebP ≤ 20MB' } } } })

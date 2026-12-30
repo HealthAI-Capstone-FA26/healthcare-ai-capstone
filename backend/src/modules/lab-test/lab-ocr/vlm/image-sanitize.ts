@@ -4,15 +4,38 @@
  *
  * LƯU Ý: KHÔNG dò và KHÔNG che chữ nằm giữa ảnh. Chỉ dùng khi nguồn ảnh không in thông tin định danh lên vùng ảnh.
  */
+import { createHash } from 'crypto';
 import sharp = require('sharp');
 
 const MIN_SIDE = 64;
-const MAX_PIXELS = 60_000_000; // chặn ảnh "bom giải nén"
+const MAX_PIXELS = 80_000_000; // chặn ảnh "bom giải nén"
 const OUT_SIDE = 1024;
 
 export interface SanitizedImage {
     imageBase64: string;
     mime: 'image/jpeg';
+}
+
+/** Kiểm tra ảnh gốc trước khi nhận/lưu; kích thước trả về đã tính hướng EXIF. */
+export async function inspectMedicalImage(image: Buffer): Promise<{ width: number; height: number; sha256: string; wasColor: boolean }> {
+    let data: Buffer, info: sharp.OutputInfo, means: number[];
+    try {
+        const { format } = await sharp(image, { limitInputPixels: MAX_PIXELS }).metadata();
+        if (!format || !['jpeg', 'png', 'webp'].includes(format)) throw new Error('format');
+        ({ data, info } = await sharp(image, { limitInputPixels: MAX_PIXELS }).rotate().png().toBuffer({ resolveWithObject: true }));
+        means = (await sharp(data).stats()).channels.slice(0, 3).map((c) => c.mean);
+    } catch {
+        throw new Error('Không đọc được ảnh (chỉ nhận JPEG/PNG/WebP, tệp hỏng hoặc quá lớn).');
+    }
+    if (Math.min(info.width, info.height) < 400 || Math.max(info.width, info.height) > 12000) {
+        throw new Error(`Kích thước ảnh không hợp lệ (${info.width}×${info.height}); cạnh ngắn tối thiểu 400px, cạnh dài tối đa 12000px.`);
+    }
+    return {
+        width: info.width,
+        height: info.height,
+        sha256: createHash('sha256').update(image).digest('hex'),
+        wasColor: means.length === 3 && Math.max(...means) - Math.min(...means) > 2,
+    };
 }
 
 /** Tỉ lệ cắt mép đọc từ env; giá trị ngoài [0, 0.4] dùng mặc định. 0 = không cắt. */
