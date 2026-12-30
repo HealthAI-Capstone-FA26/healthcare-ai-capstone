@@ -30,6 +30,7 @@ DESKEW_MAX_HEIGHT = int(os.environ.get("LAB_OCR_DESKEW_MAX_HEIGHT", "800"))
 # Giới hạn cạnh dài tối đa trong bộ dò chữ DBNet của RapidOCR để tránh spike RAM.
 DET_LIMIT_SIDE_LEN = int(os.environ.get("LAB_OCR_DET_LIMIT_SIDE_LEN", "960"))
 REC_BATCH_SIZE = int(os.environ.get("LAB_OCR_REC_BATCH_SIZE", "2"))
+THREADS = int(os.environ.get("LAB_OCR_THREADS", "1"))
 
 OCR_PARAMS = {
     "Global.use_det": True,
@@ -39,12 +40,13 @@ OCR_PARAMS = {
     "Det.ocr_version": OCRVersion.PPOCRV5,
     "Det.model_type": ModelType.MOBILE,
     "Det.limit_side_len": DET_LIMIT_SIDE_LEN,
+    "Det.limit_type": "max",
     "Rec.engine_type": EngineType.ONNXRUNTIME,
     "Rec.lang_type": LangRec.LATIN,
     "Rec.ocr_version": OCRVersion.PPOCRV5,
     "Rec.model_type": ModelType.MOBILE,
     "Rec.rec_batch_num": REC_BATCH_SIZE,
-    "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+    "EngineConfig.onnxruntime.intra_op_num_threads": THREADS,
     "EngineConfig.onnxruntime.inter_op_num_threads": 1,
 }
 
@@ -68,7 +70,7 @@ def require_internal_token(x_internal_token: str | None = Header(default=None)):
         raise HTTPException(401, "UNAUTHORIZED")
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health():
     return {"status": "ok", "engine": "rapidocr-onnxruntime"}
 

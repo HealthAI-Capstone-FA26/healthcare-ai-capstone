@@ -91,8 +91,11 @@ export class LabXrayScanService {
                 verdict.rejectCode = null;
                 verdict.rejectMessage = `${this.describeModelRejection(classifierVerdict)} (độ tin cậy ${Math.round(classifierVerdict.confidence * 100)}%).`;
             } else if (!classifierVerdict && this.classifier.enabled) {
-                // Mô hình đang bật nhưng không kiểm tra được (che PII thất bại / VLM lỗi) — ảnh KHÔNG bị gửi đi; KTV phải tự đối chiếu.
-                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh bằng mô hình (ảnh không được gửi đi) — KTV xác nhận bằng mắt đây là X-quang ngực thẳng.' });
+                // Mô hình đang bật nhưng không kiểm tra được (xử lý ảnh / VLM lỗi) — KTV phải tự đối chiếu.
+                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh bằng mô hình — KTV xác nhận bằng mắt đây là X-quang ngực thẳng.' });
+            } else if (classifierVerdict && !classifierVerdict.isChestXray) {
+                // Mô hình không nhận là phim ngực thẳng nhưng độ tin cậy < 50%: không từ chối, nhưng không được im lặng.
+                verdict.issues.push({ severity: 'warning', code: 'MODEL_CHECK_UNCERTAIN', message: 'Mô hình không chắc đây là X-quang ngực thẳng — KTV xác nhận bằng mắt trước khi lưu.' });
             }
         }
 
