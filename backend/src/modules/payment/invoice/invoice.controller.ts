@@ -5,6 +5,7 @@ import { PermissionsGuard } from '../../../common/guards/permissions.guard';
 import { RequirePermissions } from '../../../common/decorators/permissions.decorator';
 import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
 import { CurrentUser } from '../../../common/decorators/current-user.decorator';
+import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { InvoiceService } from './invoice.service';
 import { GenerateInvoiceDto } from './dtos/generate-invoice.dto';
 import { ListInvoicesQueryDto } from './dtos/list-invoices-query.dto';
@@ -30,24 +31,26 @@ export class InvoiceController {
   }
 
   @Get()
-  @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.ALL}`)
-  @ApiOperation({ summary: 'Danh sách hoá đơn, lọc theo appointmentId/patientId/encounterId/status — RECEPTIONIST/ADMIN' })
-  findMany(@Query() query: ListInvoicesQueryDto) {
-    return this.invoiceService.findMany(query);
+  @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.OWN}`)
+  @ApiOperation({
+    summary: 'Danh sách hoá đơn, lọc theo appointmentId/patientId/encounterId/status (PATIENT chỉ xem hoá đơn của chính mình)',
+  })
+  findMany(@Query() query: ListInvoicesQueryDto, @CurrentUser() currentUser: RequestUser) {
+    return this.invoiceService.findMany(query, currentUser);
   }
 
   @Get(':id')
   @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.OWN}`)
-  @ApiOperation({ summary: 'Chi tiết hoá đơn + items + payments — đã login' })
-  findOne(@Param('id', ParseUUIDPipe) id: string) {
-    return this.invoiceService.findById(id);
+  @ApiOperation({ summary: 'Chi tiết hoá đơn + items + payments — đã login (PATIENT chỉ xem hoá đơn của chính mình)' })
+  findOne(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser: RequestUser) {
+    return this.invoiceService.findById(id, currentUser);
   }
 
   @Get(':id/pdf')
   @RequirePermissions(`${Resource.INVOICE}:${Action.READ}:${Scope.OWN}`)
-  @ApiOperation({ summary: 'URL PDF hoá đơn (generate on-demand nếu chưa có) — đã login' })
-  getPdf(@Param('id', ParseUUIDPipe) id: string) {
-    return this.invoiceService.getOrGeneratePdfUrl(id);
+  @ApiOperation({ summary: 'URL PDF hoá đơn (generate on-demand nếu chưa có) — đã login (PATIENT chỉ xem hoá đơn của chính mình)' })
+  getPdf(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() currentUser: RequestUser) {
+    return this.invoiceService.getOrGeneratePdfUrl(id, currentUser);
   }
 
   @Post(':id/cancel')

@@ -1,6 +1,9 @@
-import { BadRequestException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Inject, Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { PrismaService } from '../../../../prisma/prisma.service';
+import { Action, Resource, Scope } from '../../../common/constants/permissions.dictionary';
+import { hasPermissionScope } from '../../../common/utils/permission.util';
+import { RequestUser } from '../../identity-access/auth/strategies/jwt.strategy';
 import { generateUniqueCode } from '../../../common/utils/code-generator.util';
 import { assertNotAwaitingPrepay } from '../../../common/utils/online-prepay.util';
 import { ExaminationFeeService } from '../examination-fee/examination-fee.service';
@@ -234,7 +237,12 @@ export class InvoiceService {
     );
   }
 
-  async findById(invoiceId: string) {
+  private canReadAnyInvoice(currentUser?: RequestUser): boolean {
+    if (!currentUser) return true;
+    return hasPermissionScope(currentUser.permissions, Resource.INVOICE, Action.READ, Scope.GROUP);
+  }
+
+  async findById(invoiceId: string, currentUser?: RequestUser) {
     const invoice = await this.prisma.invoice.findUnique({
       where: { invoiceId },
       include: {
@@ -247,10 +255,14 @@ export class InvoiceService {
     if (!invoice) {
       throw new NotFoundException(`Không tìm thấy hoá đơn ${invoiceId}`);
     }
+    if (currentUser && !this.canReadAnyInvoice(currentUser) && invoice.patient?.userId !== currentUser.userId) {
+      throw new ForbiddenException('Bạn không có quyền truy cập hoá đơn này.');
+    }
     return invoice;
   }
 
-  async findMany(query: ListInvoicesQueryDto) {
+  async findMany(query: ListInvoicesQueryDto, currentUser?: RequestUser) {
+    const restrictToOwnUser = Boolean(currentUser && !this.canReadAnyInvoice(currentUser));
     return this.prisma.invoice.findMany({
       where: {
         ...(query.appointmentId
@@ -264,6 +276,7 @@ export class InvoiceService {
         ...(query.patientId ? { patientId: query.patientId } : {}),
         ...(query.encounterId ? { encounterId: query.encounterId } : {}),
         ...(query.status ? { status: query.status } : {}),
+        ...(restrictToOwnUser ? { patient: { userId: currentUser!.userId } } : {}),
       },
       orderBy: { createdAt: 'desc' },
       include: {
@@ -537,7 +550,10 @@ export class InvoiceService {
    * GET /invoices/:id/pdf — §3.5. Đã có pdfFileUrl -> trả luôn; chưa có (VD: hoá đơn chưa 'paid',
    * hoặc muốn xem trước) -> generate on-demand rồi trả.
    */
-  async getOrGeneratePdfUrl(invoiceId: string): Promise<{ url: string }> {
+  async getOrGeneratePdfUrl(invoiceId: string, currentUser?: RequestUser): Promise<{ url: string }> {
+    if (currentUser && !this.canReadAnyInvoice(currentUser)) {
+      await this.findById(invoiceId, currentUser);
+    }
     // Luôn force = true để đảm bảo PDF luôn cập nhật mẫu mới nhất và trạng thái thanh toán mới nhất
     const invoice = await this.ensurePdfGenerated(invoiceId, true);
     const url = await this.invoicePdfGenerator.getPresignedUrl(invoice.invoiceId, 900);
