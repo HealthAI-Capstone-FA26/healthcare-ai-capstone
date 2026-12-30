@@ -18,6 +18,7 @@ import { CompleteLabResultDto } from './dtos/complete-lab-result.dto';
 import { SignLabResultDto } from './dtos/sign-lab-result.dto';
 import { BLOOD_PARAM_BY_CODE } from '../lab-ocr/blood-parameter.catalog';
 import { LabOcrService } from '../lab-ocr/lab-ocr.service';
+import { ChestXrayClassifier } from '../lab-ocr/chest-xray-classifier.port';
 import { BUCKET_NAME, deleteFileFromS3, minioClient } from '../../../common/configs/upload.config';
 import { ECG_SIGNAL_STORAGE, EcgSignalStorage } from '../ecg-recording/ecg-signal-storage.port';
 import { isStreamableFormat, parseEcgSignal } from '../ecg-stream/ecg-signal-reader';
@@ -89,6 +90,7 @@ export class LabResultService {
         private readonly actorRoleService: ActorRoleService,
         private readonly labOcrService: LabOcrService,
         @Optional() @Inject(ECG_SIGNAL_STORAGE) private readonly ecgStorage?: EcgSignalStorage,
+        @Optional() private readonly imageClassifier?: ChestXrayClassifier,
     ) { }
 
     private readonly signFailures = new Map<string, { count: number; first: number }>();
@@ -428,7 +430,7 @@ export class LabResultService {
     async addAttachment(resultId: string, dto: AddLabAttachmentDto, uploadedByUserId: string, file?: Express.Multer.File) {
         await this.actorRoleService.assertActorRole(uploadedByUserId, [ACTOR_ROLE.LAB_STAFF]);
 
-        const result = await this.prisma.diagnosticResult.findUnique({ where: { resultId }, include: { task: { select: { status: true } } } });
+        const result = await this.prisma.diagnosticResult.findUnique({ where: { resultId }, include: { task: { select: { status: true, orderItem: { select: { service: { select: { modality: true } } } } } } } });
         if (!result) throw new NotFoundException(`Không tìm thấy kết quả ${resultId}`);
         this.assertEditable(result);
 
@@ -468,6 +470,17 @@ export class LabResultService {
             throw new BadRequestException('Phải cung cấp tệp đính kèm (file) hoặc fileUrl có sẵn.');
         }
 
+        // Siêu âm tim: phân loại ảnh tĩnh, CHỈ cảnh báo (không chặn). DICOM/video/PDF bỏ qua.
+        const warnings: { severity: 'warning'; code: string; message: string }[] = [];
+        if (file && result.task.orderItem?.service.modality === 'echo' && ['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+            const model = await this.imageClassifier?.classify(file.buffer).catch(() => null);
+            if (!model?.imageType) {
+                warnings.push({ severity: 'warning', code: 'MODEL_CHECK_UNAVAILABLE', message: 'Chưa kiểm tra được loại ảnh — KTV xác nhận đây là ảnh siêu âm tim.' });
+            } else if (model.imageType !== 'ECHOCARDIOGRAM') {
+                warnings.push({ severity: 'warning', code: 'IMAGE_TYPE_MISMATCH', message: 'Mô hình cho rằng đây không phải ảnh siêu âm tim — kiểm tra lại ảnh đã chọn.' });
+            }
+        }
+
         const attachment = await this.prisma.$transaction(async (tx) => {
             const row = await tx.diagnosticResultAttachment.create({
                 data: {
@@ -489,7 +502,7 @@ export class LabResultService {
         });
 
         this.logger.log(`Đã đính kèm tệp ${attachment.attachmentId} vào kết quả ${resultId}`);
-        return attachment;
+        return { ...attachment, warnings };
     }
 
     /**

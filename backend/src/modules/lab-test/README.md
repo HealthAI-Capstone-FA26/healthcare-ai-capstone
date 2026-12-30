@@ -41,21 +41,16 @@ Giữ `LAB_OCR_SIDECAR_URL=http://127.0.0.1:8100` trong môi trường backend l
 - Không tìm thấy bảng thì trả 422 NO_TABLE.
 - Hậu kiểm vẫn đối chiếu giá trị với OCR cục bộ, quy đổi đơn vị và áp dụng khoảng tham chiếu/ngưỡng lâm sàng.
 
-## Phân loại ảnh X-quang / siêu âm tim bằng VLM (sau khi che PII)
+## Phân loại ảnh X-quang / siêu âm tim bằng VLM (không qua sidecar)
 
-Luồng: ảnh gốc -> sidecar `POST /redact-image` (che PII) -> **chỉ ảnh đã che** được gửi tới VLM -> `{image_type, view, confidence}`.
-`image_type` ∈ `CHEST_XRAY` | `ECHOCARDIOGRAM` | `INVALID`; phim nghiêng (`view=LATERAL`) và siêu âm tim bị từ chối ở luồng X-quang ngực thẳng.
+Luồng: ảnh gốc -> `lab-ocr/vlm/image-sanitize.ts` (xoay theo EXIF, cắt mép, chuyển xám, <= 1024px, JPEG mới không metadata) -> VLM -> `{image_type, view, confidence}`.
+`image_type` ∈ `CHEST_XRAY` | `ECHOCARDIOGRAM` | `INVALID`; phim nghiêng và siêu âm tim bị từ chối ở luồng X-quang ngực thẳng.
 
-Các lớp che PII (`ocr-sidecar/step2_redact_image.py`):
-0. Giải mã rồi mã hoá lại chỉ từ pixel -> mất EXIF/metadata nhúng; thu nhỏ về <= 2048px khi xử lý.
-1. Tô đen dải mép (trên 12%, dưới 10%, hai bên 5%) — chữ cháy trên phim/máy siêu âm thường nằm ở đây.
-2. Tô đen QR/barcode.
-3. Dò chữ ở 0°/90°/270° (bắt cả chữ dọc) và tô đen **mọi** khung chữ (không cố lọc "chữ nào là PII").
-4. Xác minh: đọc lại ảnh đã che; còn chữ -> che thêm (tối đa 2 vòng); vẫn còn -> sidecar trả `422 PII_REDACTION_FAILED`.
-5. Chuyển xám, thu về <= 1024px, mã hoá JPEG mới.
+**Giả định:** ảnh không in thông tin định danh. Bước này KHÔNG dò/che chữ giữa ảnh; thêm máy chụp hoặc nguồn ảnh mới thì phải kiểm tra lại.
 
-**Fail-closed:** che thất bại vì bất kỳ lý do nào (sidecar sập, timeout, còn chữ) -> KHÔNG gọi VLM; lần quét vẫn chạy bằng heuristic + OCR hiện có
-và gắn cảnh báo `MODEL_CHECK_UNAVAILABLE` để KTV đối chiếu bằng mắt. VLM lỗi/sai khuôn cũng xử lý như vậy. Log chỉ chứa số đếm, không chứa nội dung ảnh hay chữ.
+VLM tắt/lỗi -> vẫn nhận ảnh, cảnh báo `MODEL_CHECK_UNAVAILABLE`. Siêu âm tim được phân loại khi đính kèm ảnh, chỉ cảnh báo (`IMAGE_TYPE_MISMATCH`), trả trong `warnings`. Mô hình không nhận là phim ngực thẳng với độ tin cậy dưới 50% -> cảnh báo `MODEL_CHECK_UNCERTAIN`.
+
+Tỉ lệ cắt mép (biến môi trường backend, 0–0.4): `LAB_IMG_EDGE_TOP` (0.12), `LAB_IMG_EDGE_BOTTOM` (0.10), `LAB_IMG_EDGE_SIDE` (0.05).
 
 Biến môi trường (backend): mặc định TẮT, hành xử như trước.
 
@@ -68,11 +63,7 @@ Biến môi trường (backend): mặc định TẮT, hành xử như trước.
 | `LAB_VLM_TIMEOUT_MS` | mặc định 30000 |
 | `LAB_VLM_REASONING_EFFORT` | tuỳ chọn (`minimal`/`low`/...); chỉ gửi khi đặt. Dùng cho model suy luận như Gemini 3.x |
 
-Biến môi trường (sidecar, tuỳ chọn): `LAB_IMG_EDGE_TOP` / `LAB_IMG_EDGE_BOTTOM` / `LAB_IMG_EDGE_SIDE` (tỉ lệ dải mép), `LAB_IMG_REDACT_DET_MAX_HEIGHT` (mặc định 1600), `LAB_IMG_REDACT_OUT_SIDE` (mặc định 1024).
-
-Lưu ý: (1) `confidence` do VLM tự báo, không phải xác suất đã hiệu chuẩn; (2) che mép + khung chữ có thể làm đen một phần phim — kiểm tra `stats.maskedFraction`
-trong log sidecar, quá cao thì giảm tỉ lệ mép; (3) ảnh vẫn là dữ liệu y tế dù đã che: chọn nhà cung cấp có cam kết không lưu/không huấn luyện trên dữ liệu API
-và kiểm tra yêu cầu pháp lý (Nghị định 13/2023/NĐ-CP) trước khi bật ở môi trường thật; (4) chưa kiểm thử với model Paddle thật và VLM thật — cần chạy bộ ảnh mẫu trước khi tin kết quả.
+Lưu ý: `confidence` do VLM tự báo, chưa hiệu chuẩn. Ảnh vẫn là dữ liệu y tế: chọn nhà cung cấp không lưu/không huấn luyện trên dữ liệu API và kiểm tra Nghị định 13/2023/NĐ-CP cùng quy định hiện hành trước khi bật ở môi trường thật.
 
 ## Thay đổi hành vi
 - `regions.header/table` trả về null.
@@ -82,7 +73,7 @@ và kiểm tra yêu cầu pháp lý (Nghị định 13/2023/NĐ-CP) trước khi
 
 ## Chưa kiểm thử
 Độ chính xác ghép hàng/cột trên phiếu thật và RapidOCR thật (chất lượng tiếng Việt, hướng 90°/270°), build NestJS đầy đủ.
-X-ray vẫn chạy Tesseract.
+X-quang không còn dùng heuristic hay Tesseract; VLM là lớp kiểm tra nội dung duy nhất.
 
 ## Kiểm thử đã chạy (bản này)
 - `ocr-sidecar`: `pytest` — toán học xoay/chỉnh nghiêng + ma trận `to_original` (ảnh lật ngang + nghiêng), kiểm tra tiện ích che PII, xác thực token (RapidOCR được giả lập, KHÔNG chạy model thật).
