@@ -48,7 +48,7 @@ Luồng: ảnh gốc -> `lab-ocr/vlm/image-sanitize.ts` (xoay theo EXIF, cắt m
 
 **Giả định:** ảnh không in thông tin định danh. Bước này KHÔNG dò/che chữ giữa ảnh; thêm máy chụp hoặc nguồn ảnh mới thì phải kiểm tra lại.
 
-VLM tắt/lỗi -> vẫn nhận ảnh, cảnh báo `MODEL_CHECK_UNAVAILABLE`. Siêu âm tim được phân loại khi đính kèm ảnh, chỉ cảnh báo (`IMAGE_TYPE_MISMATCH`), trả trong `warnings`. Mô hình không nhận là phim ngực thẳng với độ tin cậy dưới 50% -> cảnh báo `MODEL_CHECK_UNCERTAIN`.
+VLM tắt/lỗi -> vẫn nhận ảnh, cảnh báo `MODEL_CHECK_UNAVAILABLE`. Siêu âm tim được phân loại khi đính kèm ảnh, cùng quy tắc với X-quang: loại khác `ECHOCARDIOGRAM` với độ tin cậy từ 50% -> 422; cảnh báo trả trong `warnings`. Mô hình không nhận là phim ngực thẳng với độ tin cậy dưới 50% -> cảnh báo `MODEL_CHECK_UNCERTAIN`.
 
 Tỉ lệ cắt mép (biến môi trường backend, 0–0.4): `LAB_IMG_EDGE_TOP` (0.12), `LAB_IMG_EDGE_BOTTOM` (0.10), `LAB_IMG_EDGE_SIDE` (0.05).
 
