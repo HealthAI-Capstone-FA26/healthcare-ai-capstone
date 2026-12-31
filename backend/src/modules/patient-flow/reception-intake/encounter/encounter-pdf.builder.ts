@@ -658,7 +658,7 @@ export async function buildEncounterSummaryPdf(encounter: EncounterPdfData): Pro
   consultLinesList.push(
     measureMixedLines(
       [
-        { text: 'Chẩn đoán chính (ICD-10):', bold: true, color: COLORS.navy },
+        { text: 'Chẩn đoán chính:', bold: true, color: COLORS.navy },
         { text: diagLabel, color: COLORS.navy },
       ],
       10,
@@ -679,7 +679,7 @@ export async function buildEncounterSummaryPdf(encounter: EncounterPdfData): Pro
   if (consult?.treatmentPlan) {
     consultLinesList.push(
       measureMixedLines(
-        [{ text: 'Hướng xử trí & Phác đồ điều trị:', bold: true }, { text: consult.treatmentPlan }],
+        [{ text: 'Hướng xử lý & Phác đồ điều trị:', bold: true }, { text: consult.treatmentPlan }],
         9.5,
         maxWidth - 20,
       ),
